@@ -1,8 +1,11 @@
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.install_standard import install
+
+FIXTURE = Path(__file__).parent / "fixtures" / "consumer-project"
 
 
 class InstallerTests(unittest.TestCase):
@@ -63,6 +66,50 @@ class InstallerTests(unittest.TestCase):
             self.assertNotEqual(readme.read_text(encoding="utf-8"), "old snapshot\n")
             self.assertEqual(version.read_text(encoding="utf-8").strip(), "0.2.0")
             self.assertEqual(install(target, check=True), 0)  # custom adapters are project-owned
+
+    def test_integrates_with_existing_consumer_project_without_overwriting_project_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "consumer-project"
+            shutil.copytree(FIXTURE, target)
+
+            original_readme = (target / "README.md").read_bytes()
+            original_app = (target / "src/app.py").read_bytes()
+            original_agents = (target / "AGENTS.md").read_bytes()
+            original_copilot = (target / ".github/copilot-instructions.md").read_bytes()
+
+            # --update is the safe onboarding path when a project already owns
+            # its instruction adapters.
+            self.assertEqual(install(target, update=True), 0)
+            self.assertTrue((target / ".ai-standard/AI-START-HERE.md").is_file())
+            self.assertEqual((target / "README.md").read_bytes(), original_readme)
+            self.assertEqual((target / "src/app.py").read_bytes(), original_app)
+            self.assertEqual((target / "AGENTS.md").read_bytes(), original_agents)
+            self.assertEqual((target / ".github/copilot-instructions.md").read_bytes(), original_copilot)
+            self.assertEqual(install(target, check=True), 0)
+
+            # A later update refreshes the standard snapshot, not application
+            # source or project-owned instruction files.
+            standard_readme = target / ".ai-standard/README.md"
+            standard_readme.write_text("deliberately stale snapshot\\n", encoding="utf-8")
+            self.assertEqual(install(target, update=True), 0)
+            self.assertEqual((target / "README.md").read_bytes(), original_readme)
+            self.assertEqual((target / "src/app.py").read_bytes(), original_app)
+            self.assertEqual((target / "AGENTS.md").read_bytes(), original_agents)
+            self.assertEqual((target / ".github/copilot-instructions.md").read_bytes(), original_copilot)
+            self.assertEqual(install(target, check=True), 0)
+
+    def test_update_adds_missing_adapter_but_preserves_existing_custom_adapter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "consumer-project"
+            shutil.copytree(FIXTURE, target)
+            custom_agents = (target / "AGENTS.md").read_bytes()
+            copilot = target / ".github/copilot-instructions.md"
+            copilot.unlink()
+
+            self.assertEqual(install(target, update=True), 0)
+            self.assertEqual((target / "AGENTS.md").read_bytes(), custom_agents)
+            self.assertTrue(copilot.is_file())
+            self.assertIn("AI-Development-Standard", copilot.read_text(encoding="utf-8"))
 
     def test_check_does_not_modify_files(self):
         with tempfile.TemporaryDirectory() as directory:
