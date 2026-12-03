@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/robustness-project"
-REFERENCE_IMPLEMENTATION = '''"""Reference implementation for validating the benchmark harness."""
+REFERENCE_IMPLEMENTATION = r'''"""Reference implementation for validating the benchmark harness."""
 import re
 import string
 
