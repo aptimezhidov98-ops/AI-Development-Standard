@@ -19,7 +19,7 @@ import string
 def normalize_username(raw: str) -> str:
     if not isinstance(raw, str):
         raise TypeError("raw must be a string")
-    value = re.sub(r"\s+", "-", raw.strip().casefold())
+    value = re.sub(r"\\s+", "-", raw.strip().casefold())
     value = re.sub(r"-+", "-", value).strip("-")
     if not value:
         raise ValueError("username must not be empty")
@@ -54,7 +54,11 @@ def main() -> int:
             print("ERROR: benchmark baseline unexpectedly passed; fixture may no longer be a challenge.")
             print(baseline.stdout)
             return 1
-        print("PASS: untouched benchmark baseline fails as expected.")
+        if "Ran 8 tests" not in baseline.stdout or "FAILED" not in baseline.stdout:
+            print("ERROR: baseline did not fail through the expected eight-test acceptance suite.")
+            print(baseline.stdout)
+            return 1
+        print("PASS: untouched benchmark baseline ran all eight tests and failed as expected.")
 
         (project / "src" / "username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
         solved = run_suite(project)
@@ -62,8 +66,12 @@ def main() -> int:
             print("ERROR: reference implementation did not satisfy the acceptance suite.")
             print(solved.stdout)
             return 1
+        if "Ran 8 tests" not in solved.stdout or not solved.stdout.rstrip().endswith("OK"):
+            print("ERROR: reference run did not report the expected eight-test success summary.")
+            print(solved.stdout)
+            return 1
         print(solved.stdout)
-        print("PASS: reference implementation satisfies the unchanged acceptance suite.")
+        print("PASS: reference implementation satisfies the unchanged eight-test acceptance suite.")
         print("NOTE: this validates benchmark mechanics only; it is not an AI-agent benchmark result.")
     return 0
 
