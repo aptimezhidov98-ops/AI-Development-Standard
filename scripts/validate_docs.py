@@ -15,6 +15,7 @@ REQUIRED = [
     "docs/RESULT_ACCEPTANCE.md",
     "docs/ADOPTION.md",
     "docs/AI_AGENT_ACCEPTANCE_TEST.md",
+    "docs/ROBUSTNESS_AND_COMPATIBILITY.md",
     "docs/benchmark-runs/SAFE-DIVIDE-PLAN.md",
     "templates/FEATURE_SPEC.md",
     "templates/BUG_REPORT.md",
@@ -37,6 +38,12 @@ EXTRA_REQUIRED = [
     "tests/fixtures/consumer-project/acceptance_tests/test_safe_divide.py",
     "tests/fixtures/consumer-project/tests/test_app.py",
     "tests/test_agent_benchmark_assets.py",
+    "tests/fixtures/robustness-project/README.md",
+    "tests/fixtures/robustness-project/AGENTS.md",
+    "tests/fixtures/robustness-project/TASK.md",
+    "tests/fixtures/robustness-project/src/username.py",
+    "tests/fixtures/robustness-project/acceptance_tests/test_username.py",
+    "tests/test_robustness_benchmark_assets.py",
 ]
 
 errors = []
@@ -55,7 +62,7 @@ for relative in EXTRA_REQUIRED:
     if not (ROOT / relative).is_file():
         errors.append(f"Missing required file: {relative}")
 
-for folder in ("docs", "templates", "templates/integration", "scripts", "tests", "tests/fixtures/consumer-project", "tests/fixtures/consumer-project/src", "tests/fixtures/consumer-project/.github", "tests/fixtures/consumer-project/acceptance_tests", "tests/fixtures/consumer-project/tests", "docs/benchmark-runs", ".github/workflows"):
+for folder in ("docs", "templates", "templates/integration", "scripts", "tests", "tests/fixtures/consumer-project", "tests/fixtures/consumer-project/src", "tests/fixtures/consumer-project/.github", "tests/fixtures/consumer-project/acceptance_tests", "tests/fixtures/consumer-project/tests", "tests/fixtures/robustness-project", "tests/fixtures/robustness-project/src", "tests/fixtures/robustness-project/acceptance_tests", "docs/benchmark-runs", ".github/workflows"):
     if not (ROOT / folder).is_dir():
         errors.append(f"Missing required directory: {folder}")
 
