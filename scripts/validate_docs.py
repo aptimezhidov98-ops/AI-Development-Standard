@@ -19,6 +19,15 @@ REQUIRED = [
     "templates/ADR.md",
 ]
 
+EXTRA_REQUIRED = [
+    "templates/integration/AGENTS.md",
+    "templates/integration/copilot-instructions.md",
+    "templates/integration/STANDARD-README.md",
+    "templates/integration/STANDARD_VERSION",
+    "scripts/install_standard.py",
+    "tests/test_install_standard.py",
+]
+
 errors = []
 for relative in REQUIRED:
     path = ROOT / relative
@@ -31,7 +40,11 @@ for relative in REQUIRED:
     if not content.startswith("# "):
         errors.append(f"Expected a top-level Markdown heading in: {relative}")
 
-for folder in ("docs", "templates", "scripts", ".github/workflows"):
+for relative in EXTRA_REQUIRED:
+    if not (ROOT / relative).is_file():
+        errors.append(f"Missing required file: {relative}")
+
+for folder in ("docs", "templates", "templates/integration", "scripts", "tests", ".github/workflows"):
     if not (ROOT / folder).is_dir():
         errors.append(f"Missing required directory: {folder}")
 
