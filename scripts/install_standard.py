@@ -70,7 +70,9 @@ def install(target: Path, force: bool = False, dry_run: bool = False,
 
     if check:
         missing = [dst for dst in plan if not dst.exists()]
-        outdated = [dst for dst, src in plan.items()
+        # Compare the versioned snapshot byte-for-byte. Existing adapters are
+        # project-owned and may be customized; only their presence is required.
+        outdated = [dst for dst, src in snapshot.items()
                     if dst.is_file() and dst.read_bytes() != src.read_bytes()]
         if not missing and not outdated:
             version = (target / ".ai-standard/STANDARD_VERSION").read_text(encoding="utf-8").strip()
