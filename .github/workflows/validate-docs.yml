@@ -18,5 +18,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Validate documentation structure
         run: python3 scripts/validate_docs.py
-      - name: Test standard installer
+      - name: Test standard installer and benchmark assets
+        run: python3 -m unittest discover -s tests -v
+      - name: Run consumer-project benchmark acceptance tests
+        working-directory: tests/fixtures/consumer-project
+        env:
+          PYTHONPATH: src
+        run: python3 -m unittest discover -s acceptance_tests -v
+      - name: Run consumer-project unit tests
+        working-directory: tests/fixtures/consumer-project
+        env:
+          PYTHONPATH: src
         run: python3 -m unittest discover -s tests -v
