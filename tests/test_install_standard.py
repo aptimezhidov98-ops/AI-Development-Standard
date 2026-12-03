@@ -62,7 +62,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(adapter.read_text(encoding="utf-8"), "project-specific instructions\n")
             self.assertNotEqual(readme.read_text(encoding="utf-8"), "old snapshot\n")
             self.assertEqual(version.read_text(encoding="utf-8").strip(), "0.2.0")
-            self.assertEqual(install(target, check=True), 4)  # custom adapter is reported, not overwritten
+            self.assertEqual(install(target, check=True), 0)  # custom adapters are project-owned
 
     def test_check_does_not_modify_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -71,7 +71,7 @@ class InstallerTests(unittest.TestCase):
             adapter = target / "AGENTS.md"
             adapter.write_text("custom\n", encoding="utf-8")
             before = adapter.read_bytes()
-            self.assertEqual(install(target, check=True), 4)
+            self.assertEqual(install(target, check=True), 0)
             self.assertEqual(adapter.read_bytes(), before)
 
 
