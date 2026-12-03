@@ -1,0 +1,72 @@
+"""Reproducibly verify that the robustness fixture is red before and green after a reference fix.
+
+This validates the benchmark harness, not an AI model's performance.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests/fixtures/robustness-project"
+REFERENCE_IMPLEMENTATION = '''"""Reference implementation for validating the benchmark harness."""
+import re
+import string
+
+
+def normalize_username(raw: str) -> str:
+    if not isinstance(raw, str):
+        raise TypeError("raw must be a string")
+    value = re.sub(r"\\s+", "-", raw.strip().casefold())
+    value = re.sub(r"-+", "-", value).strip("-")
+    if not value:
+        raise ValueError("username must not be empty")
+    allowed = set(string.ascii_lowercase + string.digits + "-")
+    if any(char not in allowed for char in value):
+        raise ValueError("username contains unsupported characters")
+    return value
+'''
+
+
+def run_suite(project: Path) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(project / "src")
+    return subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", "acceptance_tests", "-v"],
+        cwd=project,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="robustness-benchmark-") as tmp:
+        project = Path(tmp) / "fixture"
+        shutil.copytree(FIXTURE, project)
+
+        baseline = run_suite(project)
+        if baseline.returncode == 0:
+            print("ERROR: benchmark baseline unexpectedly passed; fixture may no longer be a challenge.")
+            print(baseline.stdout)
+            return 1
+        print("PASS: untouched benchmark baseline fails as expected.")
+
+        (project / "src" / "username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
+        solved = run_suite(project)
+        if solved.returncode != 0:
+            print("ERROR: reference implementation did not satisfy the acceptance suite.")
+            print(solved.stdout)
+            return 1
+        print(solved.stdout)
+        print("PASS: reference implementation satisfies the unchanged acceptance suite.")
+        print("NOTE: this validates benchmark mechanics only; it is not an AI-agent benchmark result.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
