@@ -19,7 +19,7 @@ import string
 def normalize_username(raw: str) -> str:
     if not isinstance(raw, str):
         raise TypeError("raw must be a string")
-    value = re.sub(r"\\s+", "-", raw.strip().casefold())
+    value = re.sub(r"\s+", "-", raw.strip().casefold())
     value = re.sub(r"-+", "-", value).strip("-")
     if not value:
         raise ValueError("username must not be empty")
