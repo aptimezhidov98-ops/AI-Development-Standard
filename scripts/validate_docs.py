@@ -26,6 +26,11 @@ EXTRA_REQUIRED = [
     "templates/integration/STANDARD_VERSION",
     "scripts/install_standard.py",
     "tests/test_install_standard.py",
+    "tests/fixtures/consumer-project/README.md",
+    "tests/fixtures/consumer-project/AGENTS.md",
+    "tests/fixtures/consumer-project/.github/copilot-instructions.md",
+    "tests/fixtures/consumer-project/src/app.py",
+    "tests/fixtures/consumer-project/pyproject.toml",
 ]
 
 errors = []
@@ -44,7 +49,7 @@ for relative in EXTRA_REQUIRED:
     if not (ROOT / relative).is_file():
         errors.append(f"Missing required file: {relative}")
 
-for folder in ("docs", "templates", "templates/integration", "scripts", "tests", ".github/workflows"):
+for folder in ("docs", "templates", "templates/integration", "scripts", "tests", "tests/fixtures/consumer-project", "tests/fixtures/consumer-project/src", "tests/fixtures/consumer-project/.github", ".github/workflows"):
     if not (ROOT / folder).is_dir():
         errors.append(f"Missing required directory: {folder}")
 
