@@ -47,6 +47,7 @@ EXTRA_REQUIRED = [
     "tests/fixtures/robustness-project/src/username.py",
     "tests/fixtures/robustness-project/acceptance_tests/test_username.py",
     "tests/test_robustness_benchmark_assets.py",
+    "scripts/run_robustness_benchmark.py",
 ]
 
 errors = []
