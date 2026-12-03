@@ -13,8 +13,8 @@ class RobustnessBenchmarkAssetsTests(unittest.TestCase):
                 self.assertTrue((FIXTURE / relative).is_file())
 
     def test_task_covers_plan_baseline_and_error_contract(self):
-        task = (FIXTURE / "TASK.md").read_text(encoding="utf-8")
-        for phrase in ("план", "до изменения", "acceptance-тесты", "TypeError", "ValueError"):
+        task = (FIXTURE / "TASK.md").read_text(encoding="utf-8").casefold()
+        for phrase in ("план", "до изменения", "acceptance-тесты", "typeerror", "valueerror"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, task)
 
