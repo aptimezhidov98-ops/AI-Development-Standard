@@ -1,0 +1,39 @@
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+REQUIRED = [
+    "README.md",
+    "docs/CORE_RULES.md",
+    "docs/DEVELOPMENT_WORKFLOW.md",
+    "docs/QUALITY_GATES.md",
+    "docs/SECURITY.md",
+    "docs/PROJECT_PROFILES.md",
+    "templates/FEATURE_SPEC.md",
+    "templates/BUG_REPORT.md",
+    "templates/ADR.md",
+]
+
+errors = []
+for relative in REQUIRED:
+    path = ROOT / relative
+    if not path.is_file():
+        errors.append(f"Missing required file: {relative}")
+        continue
+    content = path.read_text(encoding="utf-8").strip()
+    if not content:
+        errors.append(f"Empty required file: {relative}")
+    if not content.startswith("# "):
+        errors.append(f"Expected a top-level Markdown heading in: {relative}")
+
+for folder in ("docs", "templates", "scripts", ".github/workflows"):
+    if not (ROOT / folder).is_dir():
+        errors.append(f"Missing required directory: {folder}")
+
+if errors:
+    print("Documentation validation failed:")
+    for error in errors:
+        print(f"- {error}")
+    sys.exit(1)
+
+print(f"Documentation validation passed ({len(REQUIRED)} required files).")
