@@ -13,6 +13,12 @@ class RobustnessBenchmarkAssetsTests(unittest.TestCase):
             with self.subTest(path=relative):
                 self.assertTrue((FIXTURE / relative).is_file())
 
+    def test_reproducible_runner_checks_red_green_and_disclaims_ai_result(self):
+        runner = (ROOT / "scripts/run_robustness_benchmark.py").read_text(encoding="utf-8")
+        for phrase in ("baseline.returncode == 0", "solved.returncode != 0", "not an AI-agent benchmark result"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, runner)
+
     def test_task_covers_plan_baseline_and_error_contract(self):
         task = (FIXTURE / "TASK.md").read_text(encoding="utf-8").casefold()
         for phrase in ("план", "до изменения", "acceptance-тесты", "typeerror", "valueerror"):
