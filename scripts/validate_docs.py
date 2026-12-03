@@ -14,6 +14,12 @@ REQUIRED = [
     "docs/AUTOMATION.md",
     "docs/RESULT_ACCEPTANCE.md",
     "docs/ADOPTION.md",
+    "templates/integration/AGENTS.md",
+    "templates/integration/copilot-instructions.md",
+    "templates/integration/STANDARD-README.md",
+    "templates/integration/STANDARD_VERSION",
+    "scripts/install_standard.py",
+    "tests/test_install_standard.py",
     "templates/FEATURE_SPEC.md",
     "templates/BUG_REPORT.md",
     "templates/ADR.md",
@@ -31,7 +37,7 @@ for relative in REQUIRED:
     if not content.startswith("# "):
         errors.append(f"Expected a top-level Markdown heading in: {relative}")
 
-for folder in ("docs", "templates", "scripts", ".github/workflows"):
+for folder in ("docs", "templates", "templates/integration", "scripts", "tests", ".github/workflows"):
     if not (ROOT / folder).is_dir():
         errors.append(f"Missing required directory: {folder}")
 
