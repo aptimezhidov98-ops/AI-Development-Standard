@@ -14,15 +14,18 @@ REQUIRED = [
     "docs/AUTOMATION.md",
     "docs/RESULT_ACCEPTANCE.md",
     "docs/ADOPTION.md",
+    "templates/FEATURE_SPEC.md",
+    "templates/BUG_REPORT.md",
+    "templates/ADR.md",
+]
+
+EXTRA_REQUIRED = [
     "templates/integration/AGENTS.md",
     "templates/integration/copilot-instructions.md",
     "templates/integration/STANDARD-README.md",
     "templates/integration/STANDARD_VERSION",
     "scripts/install_standard.py",
     "tests/test_install_standard.py",
-    "templates/FEATURE_SPEC.md",
-    "templates/BUG_REPORT.md",
-    "templates/ADR.md",
 ]
 
 errors = []
@@ -36,6 +39,10 @@ for relative in REQUIRED:
         errors.append(f"Empty required file: {relative}")
     if not content.startswith("# "):
         errors.append(f"Expected a top-level Markdown heading in: {relative}")
+
+for relative in EXTRA_REQUIRED:
+    if not (ROOT / relative).is_file():
+        errors.append(f"Missing required file: {relative}")
 
 for folder in ("docs", "templates", "templates/integration", "scripts", "tests", ".github/workflows"):
     if not (ROOT / folder).is_dir():
