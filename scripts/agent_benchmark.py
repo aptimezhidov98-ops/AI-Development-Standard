@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -322,7 +323,21 @@ def finalize(args: argparse.Namespace) -> int:
     if not run["evidence_complete"] and run["status"] == "HARNESS_PASS":
         run["status"] = "BLOCKED"
     write_json(run_file, run)
-    print(f"Status: {run['status']}")
+    if run["evidence_complete"]:
+        evidence_files = {}
+        for name in ARTIFACT_FILES:
+            path = artifacts / name
+            if path.is_symlink() or not path.is_file():
+                run["status"] = "BLOCKED"
+                run["evidence_complete"] = False
+                run.setdefault("integrity_errors", []).append("Evidence file missing or unsafe while sealing: " + name)
+                break
+            evidence_files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        if run["evidence_complete"]:
+            write_json(artifacts / "evidence-manifest.json", {"schema_version": 1, "algorithm": "sha256", "manifest_excludes_itself": True, "files": evidence_files})
+        else:
+            write_json(run_file, run)
+    print("Status: " + run["status"])
     print(f"Changed files: {', '.join(changed) if changed else '(none)'}")
     if integrity_errors:
         print("Protected-file integrity errors:", file=sys.stderr)
@@ -330,6 +345,46 @@ def finalize(args: argparse.Namespace) -> int:
             print(f"- {error}", file=sys.stderr)
     return 0 if run["status"] == "HARNESS_PASS" else 1
 
+
+def verify_evidence(artifacts_arg: Path) -> int:
+    """Verify finalized evidence against its colocated SHA-256 manifest."""
+    try:
+        artifacts = _external_directory(artifacts_arg, "Artifacts")
+        _validate_artifact_directory(artifacts, require_prepared=False)
+        manifest_path = artifacts / "evidence-manifest.json"
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            raise ValueError("Missing or unsafe evidence-manifest.json.")
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        print("Evidence verification failed: " + str(error), file=sys.stderr)
+        return 2
+    if (not isinstance(data, dict) or data.get("schema_version") != 1 or data.get("algorithm") != "sha256" or data.get("manifest_excludes_itself") is not True or not isinstance(data.get("files"), dict)):
+        print("Evidence verification failed: invalid manifest schema.", file=sys.stderr)
+        return 1
+    expected = set(ARTIFACT_FILES)
+    hashes = data["files"]
+    if set(hashes) != expected:
+        print("Evidence verification failed: manifest file list is incomplete or unexpected.", file=sys.stderr)
+        return 1
+    try:
+        actual_names = {entry.name for entry in artifacts.iterdir()}
+        allowed_names = expected | {"evidence-manifest.json"}
+        if actual_names != allowed_names:
+            raise ValueError("Unexpected or missing directory entries: " + ", ".join(sorted(actual_names ^ allowed_names)))
+        for name in sorted(expected):
+            path, digest = artifacts / name, hashes[name]
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("Invalid SHA-256 value for " + name)
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Missing, non-regular, or symlinked evidence file: " + name)
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError("Evidence hash mismatch: " + name)
+    except (OSError, ValueError) as error:
+        print("Evidence verification failed: " + str(error), file=sys.stderr)
+        return 1
+    print("Evidence integrity verified (" + str(len(expected)) + " files; manifest excluded from its own hash list).")
+    print("This detects inconsistency, not an attacker able to replace both evidence and this manifest.")
+    return 0
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -346,7 +401,11 @@ def main() -> int:
     finish.add_argument("--workspace", type=Path, required=True)
     finish.add_argument("--artifacts", type=Path, required=True)
     finish.set_defaults(func=finalize)
+    verify = commands.add_parser("verify-evidence", help="Verify finalized evidence SHA-256 hashes")
+    verify.add_argument("--artifacts", type=Path, required=True)
     args = parser.parse_args()
+    if args.command == "verify-evidence":
+        return verify_evidence(args.artifacts)
     return args.func(args)
 
 
