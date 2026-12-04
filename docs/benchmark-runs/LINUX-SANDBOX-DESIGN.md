@@ -112,3 +112,52 @@ A further compatibility requirement is that `finalize` currently leaves the work
 - [systemd-run manual](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html)
 - [systemd resource-control manual](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html)
 - [Ubuntu 24.04 Bubblewrap/AppArmor compatibility notes](https://github.com/dfaerch/bubblewrap-on-ubuntu)
+
+
+## Workspace quota lifecycle: required integration protocol
+
+The watchdog experiment is a primitive, not yet a safe run lifecycle. The implementation must follow the protocol below; a best-effort mount/unmount pair is not acceptable.
+
+### State and ownership
+
+Each quota-enabled run has a cryptographically random run token and a root-owned state directory outside both the workspace and artifacts. The state record binds the token to the canonical workspace path, its parent directory identity, the tmpfs mount ID, mount target, filesystem type/source, byte and inode ceilings, systemd timer/unit identity, and lifecycle state. State files and helper executables must be created without following symlinks, with restrictive permissions, and updated atomically with file and parent-directory fsync.
+
+The lifecycle is serialized by one root-owned lock per run. Both the finalizer and watchdog must acquire the same lock before inspecting or changing the mount. A watchdog that cannot acquire the lock must retry or exit without touching the mount; it must never race a snapshot or restore. The timer is a bounded lease, not an unconditional delayed unmount. Finalization must cancel/stop the timer while holding the lock and verify that it cannot run again before beginning preservation. A refreshed lease may only be issued by the trusted helper after validating the existing ownership record and mount identity.
+
+### Prepare and handoff
+
+1. Validate that the requested workspace path is absent, its parent is a real directory, and neither the workspace nor its parent resolves through a symlink. Pin the parent directory identity for subsequent operations.
+2. Create the mountpoint and mount a dedicated tmpfs with both byte and inode ceilings. Do not mount over an existing user directory or an unverified path.
+3. Record and verify the exact mount identity before copying the fixture. The mount must be writable by the candidate's unprivileged UID/GID, while the ownership record and cleanup controls remain inaccessible to the candidate.
+4. Copy the fixture into the mounted workspace, run baseline checks there, and only then return PREPARED. The independent lease must already be armed before the runner hands control to the external agent.
+5. If any prepare step fails, the helper may unmount only the exact mount it created. If identity checks fail, leave it mounted for the watchdog and report failure; never guess which mount to remove.
+
+### Finalize and durable restoration
+
+1. Acquire the per-run lock, validate the state record and mount identity, and stop the watchdog timer. Verify that no watchdog cleanup job is pending or executing.
+2. Freeze the workspace against further writes before snapshotting. A read-only remount (or an equivalently strong, verified write barrier) must be established before copying; merely asking the external agent to stop is not a sufficient boundary.
+3. Create a private staging directory beside the original workspace on the same durable filesystem as its parent. Copy without following symlinks. Preserve regular-file contents, modes, timestamps where supported, directory structure, and symlink text. Reject sockets, device nodes, FIFOs, unexpected hard-link semantics, and any object type the implementation cannot preserve safely. Never traverse a symlink target.
+4. Verify the staging tree against a source inventory captured from the frozen mount. The inventory must include relative path, object type, mode, size/content digest for regular files, and link text for symlinks. Reject path traversal, duplicate normalized paths, unexpected mount crossings, and changes between inventory and copy.
+5. Persist a journal transition indicating that the verified snapshot is durable. Unmount only after revalidating the exact recorded mount ID, target, type, and source. If unmount fails or identity differs, do not replace the original path and do not report success.
+6. Restore by atomically renaming the now-unmounted mountpoint directory aside and renaming the verified staging directory into the original path, using directory-relative operations and fsync on the parent. Remove the displaced empty directory only after verifying the restored tree. The final path must contain the complete candidate workspace.
+7. Mark the lifecycle complete, remove the ownership record, and stop/disable the lease only after restoration is verified. Evidence generation and the final run status must treat any failed preservation or cleanup step as BLOCKED, never HARNESS_PASS.
+
+### Crash recovery and failure semantics
+
+The durable journal must make every transition recoverable: mount created, fixture copied, lease armed, workspace frozen, snapshot copying, snapshot verified, mount removed, workspace restored, and cleanup complete. Recovery is idempotent and must inspect the journal, parent-directory identity, and current mount identity before acting. It must not infer ownership from a path name alone.
+
+If the process crashes before a verified snapshot exists, keep the mount until the watchdog expires; do not silently discard the candidate files during eager cleanup. If it crashes after snapshot verification, recovery may complete the unmount/restore sequence from the durable staging directory after re-verifying its inventory. If it crashes during the two-rename restore window, recovery must reconcile the original path, displaced directory, and staging directory using the journal and inode identities; ambiguous states require manual recovery and a non-success status.
+
+A reboot destroys tmpfs contents. The system must therefore report an interrupted run as incomplete and must not claim that candidate workspace data survived reboot. A lease cannot protect against power loss or reboot; this limitation must be explicit in user-facing documentation.
+
+### Required test matrix before enabling quota profiles
+
+- Full prepare → external writes → finalize → durable restore, including empty and deeply nested trees.
+- Regular files, executable bits, timestamps, relative and absolute symlinks, dangling symlinks, and symlinks whose targets point outside the workspace.
+- Explicit rejection of sockets, FIFOs, device nodes, unsupported hard links, mount points, and path components that change during traversal.
+- Snapshot corruption, disk-full, inode exhaustion, read-only remount failure, unmount failure, and restore rename/fsync failure; none may produce a success status.
+- Watchdog expiry before finalize, watchdog/finalize lock contention, timer cancellation race, duplicate finalize, duplicate watchdog execution, stale ownership record, replaced mount ID, changed mount type/source, and reused workspace path.
+- Crash injection after every journal transition, including each rename in the restore sequence; recovery must be idempotent and must never remove an unowned mount or overwrite an unrelated directory.
+- Verify that artifacts remain outside the candidate mount and that evidence is generated only after the durable workspace path has been restored.
+
+Do not expose a workspace quota setting in shipped profiles until this protocol is implemented and the complete matrix passes on the supported Linux/systemd environment.
