@@ -2,7 +2,7 @@
 
 ## Decision status
 
-**Opt-in integration implemented; resource containment remains incomplete.** `agent_benchmark_generic.py` now supports `sandbox.mode: required` and wraps both baseline and final acceptance commands in Bubblewrap. The mode is opt-in; profiles without the setting retain the legacy unsandboxed behavior and must only be used with trusted code. A required-mode failure never falls back to unsandboxed execution. This is an OS namespace/filesystem boundary, not a VM or a complete resource-control policy.
+**Opt-in integration implemented; optional aggregate cgroup controls are available, while disk quota remains incomplete.** `agent_benchmark_generic.py` now supports `sandbox.mode: required` and wraps both baseline and final acceptance commands in Bubblewrap. Profiles can additionally set `sandbox.cgroup_mode: required` to enforce aggregate CPU, memory, and task ceilings through a transient systemd scope. The mode is opt-in; profiles without the setting retain the legacy unsandboxed behavior and must only be used with trusted code. A required-mode failure never falls back to unsandboxed execution. This is an OS namespace/filesystem boundary plus optional cgroup enforcement, not a VM or a complete resource-control policy.
 
 The first target is GitHub Actions `ubuntu-24.04`. The probe installs Ubuntu's `bubblewrap` and `apparmor-profiles` packages, then tests a private user/PID/network namespace and a minimal filesystem. It must not disable `kernel.apparmor_restrict_unprivileged_userns`.
 
