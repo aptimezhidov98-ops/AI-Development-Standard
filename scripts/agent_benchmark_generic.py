@@ -204,12 +204,15 @@ def tree(root: Path) -> dict[str, tuple[str, str]]:
                 continue
             elif path.is_file():
                 raw = path.read_bytes()
-                try:
-                    content = raw.decode("utf-8")
-                except UnicodeDecodeError:
+                if b"\x00" in raw:
                     result[rel] = ("binary", hashlib.sha256(raw).hexdigest())
                 else:
-                    result[rel] = ("file", content)
+                    try:
+                        content = raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        result[rel] = ("binary", hashlib.sha256(raw).hexdigest())
+                    else:
+                        result[rel] = ("file", content)
     return result
 
 
