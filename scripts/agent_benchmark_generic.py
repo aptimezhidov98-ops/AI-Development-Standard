@@ -492,14 +492,33 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         except (ImportError, KeyError) as error:
             raise RuntimeError("cannot resolve the unprivileged host runner identity") from error
         unit = f"agent-benchmark-{os.getpid()}-{secrets.token_hex(6)}.scope"
+        tasks_max = limits["processes"] + 8
+        cgroup_guard = (
+            "import os, pathlib, sys\\n"
+            "expected_memory, expected_tasks, expected_cpu = map(int, sys.argv[1:4])\\n"
+            "target = sys.argv[4:]\\n"
+            "membership = next(line.split(':', 2)[2].strip() for line in "
+            "pathlib.Path('/proc/self/cgroup').read_text().splitlines() if line.startswith('0::'))\\n"
+            "cgroup = pathlib.Path('/sys/fs/cgroup') / membership.lstrip('/')\\n"
+            "memory_max = int((cgroup / 'memory.max').read_text().strip())\\n"
+            "tasks = int((cgroup / 'pids.max').read_text().strip())\\n"
+            "quota, period = map(int, (cgroup / 'cpu.max').read_text().split())\\n"
+            "assert memory_max == expected_memory, ('memory.max', memory_max)\\n"
+            "assert tasks == expected_tasks, ('pids.max', tasks)\\n"
+            "assert 0 < quota * 100 <= expected_cpu * period, ('cpu.max', quota, period)\\n"
+            "print('PASS: aggregate cgroup limits verified', flush=True)\\n"
+            "os.execvpe(target[0], target, os.environ)\\n"
+        )
         command = [
             sudo, "-n", systemd_run, "--scope", "--quiet",
             "--unit", unit,
             "--expand-environment=no",
             "--property", f"MemoryMax={limits['memory_bytes']}",
-            "--property", f"TasksMax={limits['processes'] + 8}",
+            "--property", f"TasksMax={tasks_max}",
             "--property", f"CPUQuota={limits['cpu_quota_percent']}%",
             runuser, "-u", host_username, "-g", str(os.getgid()), "--",
+            sys.executable, "-S", "-c", cgroup_guard,
+            str(limits["memory_bytes"]), str(tasks_max), str(limits["cpu_quota_percent"]),
             *command,
         ]
         systemd_scope = (sudo, systemctl, unit)
