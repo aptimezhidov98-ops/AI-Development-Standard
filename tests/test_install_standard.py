@@ -113,6 +113,44 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue(copilot.is_file())
             self.assertIn("AI-Development-Standard", copilot.read_text(encoding="utf-8"))
 
+    def test_refuses_symlinked_managed_directory_without_writing_outside_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "project"
+            outside = root / "outside"
+            target.mkdir()
+            outside.mkdir()
+            protected = outside / "AI-START-HERE.md"
+            protected.write_text("do not overwrite\n", encoding="utf-8")
+            (target / ".ai-standard").symlink_to(outside, target_is_directory=True)
+
+            result = install(target)
+
+            self.assertEqual(result, 5)
+            self.assertEqual(protected.read_text(encoding="utf-8"), "do not overwrite\n")
+            self.assertFalse((target / "AGENTS.md").exists())
+
+    def test_refuses_directory_at_managed_file_path_before_any_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            (target / "AGENTS.md").mkdir()
+
+            result = install(target)
+
+            self.assertEqual(result, 5)
+            self.assertFalse((target / ".ai-standard").exists())
+
+    def test_check_rejects_broken_symlink_in_managed_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            snapshot = target / ".ai-standard"
+            snapshot.mkdir()
+            (snapshot / "AI-START-HERE.md").symlink_to(target / "missing-target.md")
+
+            result = install(target, check=True)
+
+            self.assertEqual(result, 5)
+
     def test_check_does_not_modify_files(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
