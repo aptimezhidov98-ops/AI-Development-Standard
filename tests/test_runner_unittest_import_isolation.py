@@ -22,17 +22,17 @@ class TrustedUnittestImportIsolationTests(unittest.TestCase):
 
             marker = workspace / "untrusted-unittest-imported.txt"
             (source / "unittest.py").write_text(
-                "from pathlib import Path\\n"
-                + f"Path({str(marker)!r}).write_text('loaded')\\n",
+                "from pathlib import Path\n"
+                + f"Path({str(marker)!r}).write_text('loaded')\n",
                 encoding="utf-8",
             )
-            (source / "candidate.py").write_text("VALUE = 42\\n", encoding="utf-8")
+            (source / "candidate.py").write_text("VALUE = 42\n", encoding="utf-8")
             (acceptance / "test_candidate.py").write_text(
-                "import unittest\\n"
-                "from candidate import VALUE\\n"
-                "class CandidateTests(unittest.TestCase):\\n"
-                "    def test_candidate_value(self):\\n"
-                "        self.assertEqual(VALUE, 42)\\n",
+                "import unittest\n"
+                "from candidate import VALUE\n"
+                "class CandidateTests(unittest.TestCase):\n"
+                "    def test_candidate_value(self):\n"
+                "        self.assertEqual(VALUE, 42)\n",
                 encoding="utf-8",
             )
 
