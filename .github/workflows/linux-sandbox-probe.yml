@@ -211,7 +211,7 @@ jobs:
           echo "PASS: timeout terminated the sandbox and its descendant"
 
 
-      - name: Test the benchmark runner's required Bubblewrap mode
+      - name: Test required Bubblewrap mode and enforced resource ceilings
         run: python3 -m unittest discover -s tests -p test_benchmark_sandbox.py -v
       - name: Run the complete repository unit-test suite
         run: python3 -m unittest discover -s tests -v
