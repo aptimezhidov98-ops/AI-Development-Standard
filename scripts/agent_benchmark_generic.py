@@ -644,7 +644,7 @@ def tree(root: Path) -> dict[str, tuple[str, str]]:
     return result
 
 
-def make_diff(fixture: Path, workspace: Path, output: Path) -> list[str]:
+def make_diff(fixture: Path, workspace: Path, output: Path, output_dir_fd: int | None = None) -> list[str]:
     before, after = tree(fixture), tree(workspace)
     changed, chunks = [], []
     for relative in sorted(set(before) | set(after)):
@@ -668,7 +668,7 @@ def make_diff(fixture: Path, workspace: Path, output: Path) -> list[str]:
             render(old), render(new),
             fromfile="a/" + relative, tofile="b/" + relative,
         ))
-    atomic_write(output, "".join(chunks))
+    atomic_write(output, "".join(chunks), directory_fd=output_dir_fd)
     return changed
 
 
