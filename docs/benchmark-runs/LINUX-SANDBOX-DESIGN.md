@@ -24,7 +24,7 @@ The intended candidate process should receive only:
 
 - the copied benchmark workspace, mounted read/write at a fixed path;
 - the required language runtime and explicitly declared runtime dependencies, mounted read-only;
-- a private temporary filesystem, mounted read/write;
+- a private temporary filesystem, mounted read/write at `/tmp`, with an explicit byte-size ceiling (`sandbox.tmpfs_bytes`, default 64 MiB; allowed range 1 MiB–1 GiB);
 - isolated `/proc` and a minimal `/dev` supplied by Bubblewrap.
 
 The candidate must not receive mounts for the host home directory, repository checkout, Git credentials, Actions token, runner temporary directory, artifact directory, host `/run`, or host `/var`. Evidence files remain outside the candidate's mount namespace and are written by the trusted parent process.
@@ -48,6 +48,7 @@ The runner enforces and tests:
 - per-file size via `RLIMIT_FSIZE` (default 64 MiB);
 - per-process open-file descriptors via `RLIMIT_NOFILE` (default 128);
 - per-sandbox-UID process/thread count via `RLIMIT_NPROC` (default 128);
+- private `/tmp` tmpfs byte size via Bubblewrap `--size` (default 64 MiB; configurable 1 MiB–1 GiB); this does not impose a separate inode ceiling.
 - combined captured stdout/stderr via bounded incremental capture (default 8 MiB), terminating the sandbox process group on overflow.
 
 ### Optional aggregate cgroup controls
@@ -61,7 +62,7 @@ The scope applies:
 
 Before Bubblewrap starts, a trusted host-side guard reads `memory.max`, `pids.max`, and `cpu.max` and verifies that the requested limits are actually active. On timeout or output overflow, the runner kills every process in the systemd scope, stops the unit, and verifies that `pids.current` is zero. If the required scope cannot be created or cleanup cannot be verified, the command fails; there is no fallback to weaker execution.
 
-`cgroup_mode` defaults to `disabled`. Without it, the runner still enforces the per-process and per-sandbox-UID limits above, but does not claim aggregate CPU or memory containment. Total workspace disk quota is not currently enforced. The hosted runner does not delegate a writable cgroup directory to the job; the privileged transient systemd scope is the tested alternative on Ubuntu 24.04.
+`cgroup_mode` defaults to `disabled`. Without it, the runner still enforces the per-process and per-sandbox-UID limits above, but does not claim aggregate CPU or memory containment. The private `/tmp` byte size is capped, but its inode count is not separately capped. Total writable workspace disk quota is not currently enforced; the current workspace remains a host bind mount. The CI probe demonstrates that a privileged host tmpfs with both byte and inode ceilings can be mounted and cleaned up, but the runner does not yet own that mount lifecycle across `prepare` and `finalize`. The hosted runner does not delegate a writable cgroup directory to the job; the privileged transient systemd scope is the tested alternative on Ubuntu 24.04.
 
 ## Acceptance tests and remaining gaps
 
