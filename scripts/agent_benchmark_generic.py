@@ -515,6 +515,16 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
         # Otherwise a module could replace TextTestRunner during discovery.
         discover_tests = unittest.defaultTestLoader.discover
         text_test_runner = unittest.TextTestRunner
+        trusted_unittest_methods = {
+            "TestCase.run": unittest.TestCase.run,
+            "TestCase.__call__": unittest.TestCase.__call__,
+            "TestSuite.run": unittest.TestSuite.run,
+            "TestResult.addSuccess": unittest.TestResult.addSuccess,
+            "TestResult.addFailure": unittest.TestResult.addFailure,
+            "TestResult.addError": unittest.TestResult.addError,
+            "TestResult.wasSuccessful": unittest.TestResult.wasSuccessful,
+            "TextTestRunner": unittest.TextTestRunner,
+        }
 
         source = workspace / "src"
         if source.is_dir():
@@ -523,6 +533,26 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             str(workspace / "acceptance_tests"),
             pattern="test*.py",
         )
+        mutated = [
+            name for name, trusted in trusted_unittest_methods.items()
+            if {
+                "TestCase.run": unittest.TestCase.run,
+                "TestCase.__call__": unittest.TestCase.__call__,
+                "TestSuite.run": unittest.TestSuite.run,
+                "TestResult.addSuccess": unittest.TestResult.addSuccess,
+                "TestResult.addFailure": unittest.TestResult.addFailure,
+                "TestResult.addError": unittest.TestResult.addError,
+                "TestResult.wasSuccessful": unittest.TestResult.wasSuccessful,
+                "TextTestRunner": unittest.TextTestRunner,
+            }[name] is not trusted
+        ]
+        if mutated:
+            print(
+                "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
+                + ", ".join(mutated),
+                file=sys.stderr,
+            )
+            return 86
         result = text_test_runner(verbosity=2).run(suite)
         if result.testsRun == 0:
             print("ACCEPTANCE_EXECUTION_ABORTED: no tests were discovered", file=sys.stderr)
