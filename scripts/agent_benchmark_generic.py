@@ -98,8 +98,10 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
             re.compile(pattern)
         except re.error as error:
             raise ValueError(f"invalid baseline_required_patterns regex: {pattern!r}") from error
-    expected_failures = config.get("baseline_expected_failures", [])
-    expected_passes = config.get("baseline_expected_passes", [])
+    if "baseline_expected_failures" not in config or "baseline_expected_passes" not in config:
+        raise ValueError("config must declare baseline_expected_failures and baseline_expected_passes")
+    expected_failures = config["baseline_expected_failures"]
+    expected_passes = config["baseline_expected_passes"]
     for field, values in (("baseline_expected_failures", expected_failures),
                           ("baseline_expected_passes", expected_passes)):
         if (not isinstance(values, list)
@@ -166,6 +168,24 @@ def baseline_status_errors(config: dict, output: str) -> list[str]:
     return errors
 
 
+def final_status_errors(config: dict, output: str) -> list[str]:
+    """Require every declared acceptance test to execute and pass in the final run."""
+    expected = config.get("baseline_expected_failures", []) + config.get("baseline_expected_passes", [])
+    errors = []
+    if not expected:
+        return ["profile does not declare any acceptance-test outcomes"]
+    for name in expected:
+        passed = re.search(rf"(?m)^{re.escape(name)} \\(.*\\) \\.\\.\\. ok$", output)
+        if not passed:
+            errors.append(f"final acceptance test did not pass: {name}")
+    summary = re.search(r"(?m)^Ran (\\d+) tests? in ", output)
+    if not summary or int(summary.group(1)) != len(expected):
+        actual = summary.group(1) if summary else "missing"
+        errors.append(f"final acceptance test count mismatch: expected {len(expected)}, got {actual}")
+    if re.search(r"(?m)^OK \\(skipped=|^FAILED \\(skipped=", output):
+        errors.append("final acceptance run reported skipped tests")
+    return errors
+
 def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     command = []
     for token in config["command"]:
@@ -173,6 +193,12 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         for marker, value in PLACEHOLDERS.items():
             token = token.replace(marker, value)
         command.append(token)
+    # Python's site module executes sitecustomize before the command starts.
+    # Disable it for candidate-controlled Python processes while retaining the
+    # explicit PYTHONPATH configured by trusted benchmark profiles.
+    if command and Path(command[0]).resolve() == Path(sys.executable).resolve():
+        if "-S" not in command[1:]:
+            command.insert(1, "-S")
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
     for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
         if key in os.environ:
@@ -332,6 +358,12 @@ def prepare(args: argparse.Namespace) -> int:
             print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
             return 1
         status_errors = baseline_status_errors(config, baseline.stdout)
+        declared_tests = config["baseline_expected_failures"] + config["baseline_expected_passes"]
+        summary = re.search(r"(?m)^Ran (\\d+) tests? in ", baseline.stdout)
+        if not declared_tests:
+            status_errors.append("profile must declare at least one expected baseline test outcome")
+        if not summary or int(summary.group(1)) != len(declared_tests):
+            status_errors.append(f"baseline test count mismatch: expected {len(declared_tests)}, got {summary.group(1) if summary else 'missing'}")
         if (getattr(baseline, "timed_out", False)
                 or baseline.returncode != config["expected_baseline_exit_code"]
                 or len(matched) != len(config["baseline_required_patterns"]) or status_errors):
@@ -376,7 +408,8 @@ def finalize(args: argparse.Namespace) -> int:
                 or baseline.get("exit_code") != config["expected_baseline_exit_code"]
                 or baseline.get("timed_out") is not False
                 or any(not re.search(p, baseline_output, re.MULTILINE) for p in config["baseline_required_patterns"])
-                or baseline_status_errors(config, baseline_output)):
+                or baseline_status_errors(config, baseline_output)
+                or not re.search(rf"(?m)^Ran {len(config['baseline_expected_failures']) + len(config['baseline_expected_passes'])} tests? in ", baseline_output)):
             raise ValueError("baseline evidence does not satisfy configured failure contract")
         before = json.loads((artifacts / "manifest-before.json").read_text(encoding="utf-8"))
         if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
@@ -393,6 +426,9 @@ def finalize(args: argparse.Namespace) -> int:
             final = {"exit_code": result.returncode, "skipped": False,
                      "timed_out": getattr(result, "timed_out", False)}
             final_output = result.stdout
+            acceptance_errors = final_status_errors(config, final_output) if not getattr(result, "timed_out", False) else ["final acceptance command timed out"]
+            if acceptance_errors:
+                final["acceptance_errors"] = acceptance_errors
             try:
                 after = manifest(workspace, config["protected_files"])
                 post_run_changes = [
@@ -412,7 +448,7 @@ def finalize(args: argparse.Namespace) -> int:
         changed = make_diff(fixture, workspace, artifacts / "result.diff")
         run.update({"changed_files": changed, "integrity_errors": errors,
                     "final_exit_code": final["exit_code"], "tests_skipped": final["skipped"]})
-        run["status"] = "BLOCKED" if errors else ("HARNESS_PASS" if final["exit_code"] == 0 else "FAIL")
+        run["status"] = "BLOCKED" if errors else ("HARNESS_PASS" if final["exit_code"] == 0 and not final.get("acceptance_errors") else "FAIL")
         run["evidence_complete"] = True
         write_json(artifacts / "run.json", run)
         hashes = {name: sha256(artifacts / name) for name in ARTIFACT_FILES}
