@@ -147,9 +147,18 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             raise ValueError("environment values must be strings")
         value = value.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
         env[key] = value
-    return subprocess.run(command, cwd=workspace, env=env, shell=False, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          check=False, timeout=config.get("timeout_seconds", 300))
+    try:
+        return subprocess.run(command, cwd=workspace, env=env, shell=False, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              check=False, timeout=config.get("timeout_seconds", 300))
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        output += f"\\n[benchmark command timed out after {config.get('timeout_seconds', 300)} seconds]\\n"
+        timed_out = subprocess.CompletedProcess(command, 124, stdout=output)
+        timed_out.timed_out = True
+        return timed_out
 
 
 def tree(root: Path) -> dict[str, tuple[str, str]]:
@@ -243,7 +252,8 @@ def prepare(args: argparse.Namespace) -> int:
             if before["files"].get(name) != after_baseline["files"].get(name)
         ]
         write_json(artifacts / "baseline.json", {"command": config["command"],
-                    "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"]})
+                    "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"],
+                    "timed_out": getattr(baseline, "timed_out", False)})
         prepare_seal = prepared_evidence_hash(artifacts)
         write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
                     "profile": config["name"], "agent": args.agent, "model": args.model,
@@ -261,6 +271,11 @@ def prepare(args: argparse.Namespace) -> int:
             print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
             return 1
         if baseline.returncode != config["expected_baseline_exit_code"] or len(matched) != len(config["baseline_required_patterns"]):
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            run.update({"status": "BLOCKED", "evidence_complete": True,
+                        "integrity_errors": ["Baseline did not match its configured failure contract"
+                                             + (" (timeout)" if getattr(baseline, "timed_out", False) else "")]})
+            write_json(artifacts / "run.json", run)
             print("Baseline did not match its configured failure contract; do not start an agent run.", file=sys.stderr)
             return 1
         return 0
@@ -306,7 +321,8 @@ def finalize(args: argparse.Namespace) -> int:
             final_output = "Acceptance command skipped: protected files changed before acceptance.\\n"
         else:
             result = run_command(config, workspace)
-            final = {"exit_code": result.returncode, "skipped": False}
+            final = {"exit_code": result.returncode, "skipped": False,
+                     "timed_out": getattr(result, "timed_out", False)}
             final_output = result.stdout
             try:
                 after = manifest(workspace, config["protected_files"])
