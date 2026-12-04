@@ -433,7 +433,15 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                 sandbox_env[key] = value
         wrapped = [
             bwrap,
-            "--unshare-all",
+            # Require a user namespace explicitly so Bubblewrap can also
+            # prevent candidate code from creating nested user namespaces.
+            "--unshare-user",
+            "--unshare-ipc",
+            "--unshare-pid",
+            "--unshare-net",
+            "--unshare-uts",
+            "--unshare-cgroup-try",
+            "--disable-userns",
             "--die-with-parent",
             "--new-session",
             "--ro-bind", "/usr", "/usr",
