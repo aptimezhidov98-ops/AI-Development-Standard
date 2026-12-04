@@ -306,8 +306,8 @@ def validate_artifacts(path: Path, prepared: bool) -> None:
 
 
 
-def prepared_evidence_hash(artifacts: Path) -> str:
-    """Fingerprint immutable prepare-stage evidence before handing off the workspace."""
+def prepared_evidence_hash(artifacts: Path, identity: dict) -> str:
+    """Fingerprint prepare evidence and the run identity before handoff."""
     names = ("config.json", "manifest-before.json", "baseline.json",
              "baseline.stdout.txt", "plan-before-run.md")
     digest = hashlib.sha256()
@@ -316,7 +316,17 @@ def prepared_evidence_hash(artifacts: Path) -> str:
         digest.update(b"\\0")
         digest.update((artifacts / name).read_bytes())
         digest.update(b"\\0")
+    digest.update(b"run-identity\\0")
+    digest.update(json.dumps(identity, ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":")).encode("utf-8"))
     return digest.hexdigest()
+
+
+def run_identity(run: dict) -> dict:
+    """Fields identifying the run that must remain unchanged after handoff."""
+    keys = ("profile", "agent", "model", "source_fixture",
+            "config_sha256", "workspace", "artifacts")
+    return {key: run[key] for key in keys}
 
 def prepare(args: argparse.Namespace) -> int:
     try:
@@ -346,12 +356,12 @@ def prepare(args: argparse.Namespace) -> int:
         write_json(artifacts / "baseline.json", {"command": config["command"],
                     "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"],
                     "timed_out": getattr(baseline, "timed_out", False)})
-        prepare_seal = prepared_evidence_hash(artifacts)
-        write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
-                    "profile": config["name"], "agent": args.agent, "model": args.model,
+        identity = {"profile": config["name"], "agent": args.agent, "model": args.model,
                     "source_fixture": str(fixture), "config_sha256": config_hash,
-                    "prepare_evidence_sha256": prepare_seal,
-                    "workspace": str(workspace), "artifacts": str(artifacts)})
+                    "workspace": str(workspace), "artifacts": str(artifacts)}
+        prepare_seal = prepared_evidence_hash(artifacts, identity)
+        write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
+                    **identity, "prepare_evidence_sha256": prepare_seal})
         matched = [pattern for pattern in config["baseline_required_patterns"]
                    if re.search(pattern, baseline.stdout, re.MULTILINE)]
         print(f"Profile: {config['name']}\nWorkspace: {workspace}\nBaseline exit code: {baseline.returncode}")
@@ -401,7 +411,7 @@ def finalize(args: argparse.Namespace) -> int:
         expected_prepare_seal = run.get("prepare_evidence_sha256")
         if (not isinstance(expected_prepare_seal, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", expected_prepare_seal)
-                or prepared_evidence_hash(artifacts) != expected_prepare_seal):
+                or prepared_evidence_hash(artifacts, run_identity(run)) != expected_prepare_seal):
             raise ValueError("prepared evidence changed after handoff; refusing finalization")
         if (run.get("workspace") != str(workspace) or run.get("artifacts") != str(artifacts)
                 or run.get("source_fixture") != str(fixture) or run.get("config_sha256") != config_hash
