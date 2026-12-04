@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -409,10 +410,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "BLOCKED")
-        self.assertTrue(any("timeout" in error for error in run["integrity_errors"]))
-
-
-    def test_generic_runner_does_not_load_candidate_sitecustomize(self):
+        self.assertTrue(any("timeout" in error for error in run["integrity_err    def test_generic_runner_does_not_load_candidate_sitecustomize(self):
         source = self.workspace / "src"
         source.mkdir(parents=True)
         marker = self.root / "sitecustomize-was-executed"
@@ -421,11 +419,28 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             + f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\\n",
             encoding="utf-8",
         )
+
+        # Prove the fixture is active: a normal Python startup executes the hook.
+        control = subprocess.run(
+            [sys.executable, "-c", "print('control')"],
+            cwd=self.workspace,
+            env={**os.environ, "PYTHONPATH": str(source)},
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(control.returncode, 0, control.stdout)
+        self.assertTrue(marker.exists(), "control process must load candidate sitecustomize")
+
+        marker.unlink()
         config = {"command": ["{python}", "-c", "print('safe')"],
                   "environment": {"PYTHONPATH": "{workspace}/src"}, "timeout_seconds": 10}
         result = run_command(config, self.workspace)
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertFalse(marker.exists(), "candidate sitecustomize must not execute at interpreter startup")
+        self.assertFalse(marker.exists(), "runner must prevent candidate sitecustomize at interpreter startup")
+
+tartup")
 
     def test_zero_test_success_cannot_produce_harness_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
