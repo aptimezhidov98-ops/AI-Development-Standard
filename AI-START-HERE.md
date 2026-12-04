@@ -1,5 +1,7 @@
 # AI-START-HERE — точка входа для ИИ
 
+- [Project status and continuation checkpoint](PROJECT_STATUS.md) — current state, fixed constraints, verified results and remaining work.
+
 Этот файл — первая инструкция для любого ИИ-ассистента, который подключается к разработке проекта по стандарту AI-Development-Standard.
 
 **Главный принцип:** не считать работу выполненной на основании собственного заявления. Каждый существенный результат подтверждается проверками, а непроверенное явно обозначается.
