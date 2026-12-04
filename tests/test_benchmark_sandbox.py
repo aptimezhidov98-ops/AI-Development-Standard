@@ -15,11 +15,13 @@ from unittest import mock
 
 from scripts.agent_benchmark_generic import (
     acquire_finalization_lock,
+    atomic_write,
     finalize,
     load_config,
     manifest,
     prepare,
     prepared_evidence_hash,
+    read_protected_file,
     run_command,
     run_identity,
 )
@@ -878,6 +880,31 @@ with patch("scripts.agent_benchmark_generic.run_command", slow_acceptance):
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "FINALIZING")
         self.assertFalse((self.artifacts / "evidence-manifest.json").exists())
+
+    @unittest.skipUnless(hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"), "requires POSIX directory descriptors")
+    def test_artifact_io_remains_pinned_after_directory_path_replacement(self):
+        pinned = os.open(
+            self.artifacts,
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+        )
+        self.addCleanup(os.close, pinned)
+        moved = Path(self.temp.name) / "artifacts-original"
+        self.artifacts.rename(moved)
+        self.artifacts.mkdir()
+
+        atomic_write(self.artifacts / "pinned.txt", "written to pinned directory", directory_fd=pinned)
+        self.assertEqual(
+            (moved / "pinned.txt").read_text(encoding="utf-8"),
+            "written to pinned directory",
+        )
+        self.assertFalse((self.artifacts / "pinned.txt").exists())
+
+        (moved / "read-me.txt").write_text("original directory", encoding="utf-8")
+        self.assertEqual(
+            read_protected_file(self.artifacts, "read-me.txt", root_fd=pinned),
+            b"original directory",
+        )
+        self.assertFalse((self.artifacts / "read-me.txt").exists())
 
     def test_lock_rejects_a_symlink_artifacts_directory(self):
         link = Path(self.temp.name) / "artifacts-link"
