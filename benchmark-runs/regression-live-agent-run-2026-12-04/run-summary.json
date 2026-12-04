@@ -1,0 +1,16 @@
+{
+  "benchmark": "regression-live-agent-run",
+  "date": "2026-12-04",
+  "mode": "live isolated execution by ChatGPT; no external model API",
+  "baseline_exit_code": 1,
+  "baseline_acceptance_methods": 7,
+  "baseline_failing_methods": 6,
+  "final_exit_code": 0,
+  "acceptance_tests_passed": 7,
+  "acceptance_tests_total": 7,
+  "focused_regression_checks": "PASS",
+  "test_file_unchanged_during_implementation": true,
+  "only_implementation_file_changed": "src/report.py",
+  "third_party_dependencies": false,
+  "scope_note": "Behavioral benchmark evidence for this recorded run; not a claim of general model reliability."
+}
