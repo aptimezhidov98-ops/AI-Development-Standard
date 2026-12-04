@@ -238,6 +238,13 @@ def prepare(args: argparse.Namespace) -> int:
         matched = [pattern for pattern in config["baseline_required_patterns"]
                    if re.search(pattern, baseline.stdout, re.MULTILINE)]
         print(f"Profile: {config['name']}\nWorkspace: {workspace}\nBaseline exit code: {baseline.returncode}")
+        if baseline_changes:
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            run.update({"status": "BLOCKED", "evidence_complete": False,
+                        "integrity_errors": ["Baseline command modified protected files: " + ", ".join(baseline_changes)]})
+            write_json(artifacts / "run.json", run)
+            print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
+            return 1
         if baseline.returncode != config["expected_baseline_exit_code"] or len(matched) != len(config["baseline_required_patterns"]):
             print("Baseline did not match its configured failure contract; do not start an agent run.", file=sys.stderr)
             return 1
