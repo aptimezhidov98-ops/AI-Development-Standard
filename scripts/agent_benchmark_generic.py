@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import secrets
 import subprocess
 import stat
 import sys
@@ -30,17 +31,69 @@ def sha256(path: Path) -> str:
 
 
 def atomic_write(path: Path, data: str) -> None:
-    fd, temporary_name = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=path.parent)
-    temporary = Path(temporary_name)
+    # Pin the destination directory before creating or replacing anything.
+    # A path-based replace can be redirected if an attacker swaps the parent
+    # directory for a symlink between tempfile creation and os.replace().
+    supports_dir_fd = (
+        os.open in os.supports_dir_fd
+        and os.unlink in os.supports_dir_fd
+        and os.rename in os.supports_dir_fd
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+    )
+    if not supports_dir_fd:
+        fd, temporary_name = tempfile.mkstemp(
+            prefix="." + path.name + ".", suffix=".tmp", dir=path.parent
+        )
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+        return
+
+    directory_fd = os.open(
+        path.parent,
+        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+    )
+    temporary_name = "." + path.name + "." + secrets.token_hex(12) + ".tmp"
+    file_fd = None
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+        if not stat.S_ISDIR(os.fstat(directory_fd).st_mode):
+            raise ValueError("atomic-write parent is not a directory")
+        file_fd = os.open(
+            temporary_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=directory_fd,
+        )
+        with os.fdopen(file_fd, "w", encoding="utf-8", newline="") as stream:
+            file_fd = None
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        os.replace(
+            temporary_name,
+            path.name,
+            src_dir_fd=directory_fd,
+            dst_dir_fd=directory_fd,
+        )
+        os.fsync(directory_fd)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        if file_fd is not None:
+            os.close(file_fd)
+        try:
+            os.unlink(temporary_name, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
         raise
+    finally:
+        os.close(directory_fd)
 
 
 def write_json(path: Path, value: dict) -> None:

@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from scripts.agent_benchmark_generic import make_diff, run_command
+from scripts.agent_benchmark_generic import atomic_write, make_diff, run_command
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -88,6 +88,36 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "--model", "test-model", "--plan-file", self.plan,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_atomic_write_replaces_symlink_without_modifying_target(self):
+        target = self.root / "outside.txt"
+        target.write_text("original", encoding="utf-8")
+        destination = self.root / "result.txt"
+        try:
+            destination.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are unavailable on this platform")
+
+        atomic_write(destination, "replacement")
+
+        self.assertEqual(target.read_text(encoding="utf-8"), "original")
+        self.assertFalse(destination.is_symlink())
+        self.assertEqual(destination.read_text(encoding="utf-8"), "replacement")
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+                         and os.open in os.supports_dir_fd, "requires POSIX dir_fd protections")
+    def test_atomic_write_rejects_symlink_parent_directory(self):
+        real_dir = self.root / "real-dir"
+        real_dir.mkdir()
+        link_dir = self.root / "linked-dir"
+        try:
+            link_dir.symlink_to(real_dir, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks are unavailable on this platform")
+
+        with self.assertRaises(OSError):
+            atomic_write(link_dir / "result.txt", "must not be written")
+        self.assertFalse((real_dir / "result.txt").exists())
 
     def test_generic_profile_prepare_finalize_and_verify(self):
         self.prepare()
