@@ -320,6 +320,7 @@ def finalize(args: argparse.Namespace) -> int:
         write_json(artifacts / "evidence-manifest.json", {"schema_version": 1, "algorithm": "sha256",
                     "manifest_excludes_itself": True, "files": hashes})
         print("Status: " + run["status"])
+        print("Evidence manifest SHA-256: " + sha256(artifacts / "evidence-manifest.json"))
         print("Changed files: " + (", ".join(changed) if changed else "(none)"))
         if errors:
             print("Protected files changed: " + ", ".join(errors), file=sys.stderr)
@@ -333,7 +334,13 @@ def verify(args: argparse.Namespace) -> int:
     try:
         artifacts = external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, False)
-        data = json.loads((artifacts / "evidence-manifest.json").read_text(encoding="utf-8"))
+        manifest_path = artifacts / "evidence-manifest.json"
+        manifest_digest = sha256(manifest_path)
+        if args.expected_manifest_sha256 is not None:
+            if (not re.fullmatch(r"[0-9a-f]{64}", args.expected_manifest_sha256)
+                    or manifest_digest != args.expected_manifest_sha256):
+                raise ValueError("evidence manifest does not match the independently stored SHA-256")
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("schema_version") != 1 or data.get("algorithm") != "sha256":
             raise ValueError("invalid evidence manifest schema")
         expected = set(ARTIFACT_FILES)
@@ -345,7 +352,9 @@ def verify(args: argparse.Namespace) -> int:
             if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or sha256(artifacts / name) != digest:
                 raise ValueError("evidence hash mismatch: " + name)
         print(f"Evidence integrity verified ({len(expected)} files).")
-        print("A colocated hash manifest detects corruption, not an attacker replacing both files and manifest.")
+        print("Evidence manifest SHA-256: " + manifest_digest)
+        if args.expected_manifest_sha256 is None:
+            print("No external digest supplied; verification checks internal consistency only.")
         return 0
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print("Evidence verification failed: " + str(error), file=sys.stderr)
@@ -368,6 +377,7 @@ def main() -> int:
     finish.set_defaults(func=finalize)
     check = commands.add_parser("verify-evidence")
     check.add_argument("--artifacts", type=Path, required=True)
+    check.add_argument("--expected-manifest-sha256", help="Digest stored independently of the artifacts directory")
     check.set_defaults(func=verify)
     args = parser.parse_args()
     return args.func(args)
