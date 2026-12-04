@@ -24,6 +24,8 @@ python3 -m compileall -q scripts tests
 python3 scripts/validate_docs.py
 python3 -m unittest discover -s tests -v
 python3 scripts/run_robustness_benchmark.py
+python3 scripts/fixture_manifest.py --output /tmp/robustness-fixture-before.json
+python3 scripts/fixture_manifest.py --verify /tmp/robustness-fixture-before.json
 (cd tests/fixtures/consumer-project && PYTHONPATH=src python3 -m unittest discover -s acceptance_tests -v)
 (cd tests/fixtures/consumer-project && PYTHONPATH=src python3 -m unittest discover -s tests -v)
 ```
