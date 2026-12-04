@@ -184,3 +184,12 @@
 - Изменены только `docs/CORE_RULES.md`, `AGENTS.md` и `AI-START-HERE.md`; предыдущие три коммита — только эти правки. `main` не изменялась.
 - CI run #209 (ID 47325112928) для HEAD `18b1c9672b564c67143b5de05f63539a6506fbaf` завершился SUCCESS: компиляция Python, проверка документации, тесты установщика/benchmark assets, robustness baseline/reference solution, consumer acceptance и unit tests.
 - PR #9 открыт, не объединён. Полный diff review большого PR и независимая проверка полноты live-run evidence остаются отдельными этапами.
+
+
+## 14. Усиление проверки NUL в security fixture — 2026-12-04
+
+- При полном diff review обнаружено, что эталонная реализация security fixture искала буквальную последовательность `\\x00`, а не NUL-байт. Существующий тест проходил из-за более позднего исключения файловой системы (`embedded null byte`), поэтому не доказывал явную проверку входа.
+- Тест усилен: теперь он требует раннее исключение `ValueError("invalid path")`. На test-only commit `77c2e91b91340c5065f7af7d1b2b38d33ed59441` CI #211 ожидаемо упал именно на этом различии: получено `embedded null byte` вместо `invalid path`. Это подтвердило дефект до исправления.
+- Эталонная реализация исправлена на проверку фактического NUL-символа (`"\\x00" in user_path` в Python-исходнике), тест теперь проверяет требуемую ветвь валидации.
+- CI #212 (ID 47325555358) для HEAD `98ae388d0f3b9c62b0f211f5620c35d1315d8d97` завершился SUCCESS: все этапы прошли, включая 68 unit-тестов, robustness baseline/reference, consumer acceptance и unit tests.
+- Изменения относятся к benchmark fixture; они не являются live-run внешнего ИИ. PR #9 остаётся открытым, `main` не изменялась.
