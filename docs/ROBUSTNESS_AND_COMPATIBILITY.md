@@ -57,18 +57,18 @@
 | Клиент | Документированный файл инструкций | Что подтверждает документация | Статус совместимости в этом проекте |
 |---|---|---|---|
 | Инструменты, поддерживающие AGENTS.md | `AGENTS.md` | Формат общего файла инструкций; фактическое поведение зависит от клиента | Требует отдельного запуска |
-| GitHub Copilot | `.github/copilot-instructions.md`; также `.github/instructions/**/*.instructions.md`; агентам доступны `AGENTS.md`, `CLAUDE.md` и `GEMINI.md` | GitHub описывает repository-wide, path-specific и agent instructions, а также способы проверить подключение файла через References | Формат документирован; выполнение теста не подтверждено |
-| Claude Code | `CLAUDE.md` или `AGENTS.md` | Anthropic указывает, что Claude Code читает `AGENTS.md` вместо `CLAUDE.md`, если он есть в репозитории | Формат документирован; выполнение теста не подтверждено |
-| Gemini CLI | `GEMINI.md` | Документация Gemini CLI описывает иерархическую загрузку глобальных, проектных и вложенных файлов | Формат документирован; выполнение теста не подтверждено |
+| GitHub Copilot | `.github/copilot-instructions.md`; path-specific `.github/instructions/**/*.instructions.md`; agent instructions via `AGENTS.md` (and documented root `CLAUDE.md`/`GEMINI.md` alternatives on GitHub) | GitHub documentation distinguishes Copilot on GitHub, Copilot CLI and IDE surfaces; repository-wide, path-specific and agent instructions are not interchangeable across every surface | Формат документирован; выполнение теста для конкретного клиента/поверхности не подтверждено |
+| Claude Code | `CLAUDE.md` / `.claude/CLAUDE.md`; `AGENTS.md` is also documented as a project-instruction source | Current Anthropic documentation describes `AGENTS.md` as usable instead of or alongside `CLAUDE.md`; `/context all` can verify which memory files loaded in a session | Формат документирован; выполнение теста не подтверждено |
+| Gemini CLI | `GEMINI.md` by default; `context.fileName` can be configured with one or more names, including `AGENTS.md` | Official documentation describes hierarchical context loading, `/memory show`, and custom context filenames | Формат документирован; выполнение теста не подтверждено |
 | Cursor | Не фиксируется до проверки актуальной официальной документации целевой версии | Не добавлять адаптер на основании сторонних руководств или предположений | Не подтверждено; требуется дополнительная проверка |
 | Другие ИИ-клиенты | Клиент-специфичный файл или ручное указание | Определяется только по документации конкретного клиента | Не подтверждено |
 
-Ссылки на документацию (проверены 2026-12-03):
+Ссылки на официальную документацию (проверены 2026-12-04):
 - [GitHub Copilot — repository custom instructions](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/add-custom-instructions/add-repository-instructions)
 - [GitHub Copilot — custom instructions and precedence](https://docs.github.com/en/copilot/concepts/prompting-and-context/custom-instructions)
 - [GitHub Copilot — supported instruction file types](https://docs.github.com/en/copilot/reference/custom-instructions-support)
-- [Claude Code — CLAUDE.md and project context](https://code.claude.com/docs/en/how-claude-code-works)
-- [Gemini CLI — GEMINI.md context files](https://google-gemini.github.io/gemini-cli/docs/cli/gemini-md.html)
+- [Claude Code — project memory and AGENTS.md](https://code.claude.com/docs/en/memory)
+- [Gemini CLI — GEMINI.md context files and custom filenames](https://google-gemini.github.io/gemini-cli/docs/cli/gemini-md.html)
 
 Документация подтверждает заявленный механизм обнаружения файлов, но не подтверждает, что клиент применил инструкции в конкретном запуске. Для этого нужны артефакты отдельного испытания. Не добавляй клиент-специфичные файлы по догадке: сначала проверь официальную документацию, приоритеты и поведение целевой версии.
 
