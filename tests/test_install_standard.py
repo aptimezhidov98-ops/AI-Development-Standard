@@ -9,6 +9,15 @@ FIXTURE = Path(__file__).parent / "fixtures" / "consumer-project"
 
 
 class InstallerTests(unittest.TestCase):
+    def test_repository_hygiene_and_version_metadata_are_present(self):
+        root = Path(__file__).resolve().parents[1]
+        version = (root / "templates/integration/STANDARD_VERSION").read_text(encoding="utf-8").strip()
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"Версия: **{version}", readme)
+        self.assertTrue((root / ".gitignore").is_file())
+        self.assertTrue((root / "CHANGELOG.md").is_file())
+        self.assertTrue((root / "CONTRIBUTING.md").is_file())
+
     def test_installs_into_empty_target(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
