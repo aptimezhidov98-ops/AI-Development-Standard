@@ -138,11 +138,11 @@ def manifest(root: Path, protected: list[str]) -> dict:
 def baseline_status_errors(config: dict, output: str) -> list[str]:
     errors = []
     for name in config.get("baseline_expected_failures", []):
-        pattern = rf"(?m)^{re.escape(name)}(?:\\s|\\().*\\.\\.\\. (?:FAIL|ERROR)$"
+        pattern = rf"(?m)^{re.escape(name)}(?:\s|\().*\.\.\. (?:FAIL|ERROR)$"
         if not re.search(pattern, output):
             errors.append(f"expected baseline test failure not observed: {name}")
     for name in config.get("baseline_expected_passes", []):
-        pattern = rf"(?m)^{re.escape(name)}(?:\\s|\\().*\\.\\.\\. ok$"
+        pattern = rf"(?m)^{re.escape(name)}(?:\s|\().*\.\.\. ok$"
         if not re.search(pattern, output):
             errors.append(f"expected baseline test success not observed: {name}")
     return errors
