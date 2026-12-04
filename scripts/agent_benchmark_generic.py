@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import errno
 import hashlib
 import json
 import os
 import re
+import signal
 import shutil
+import secrets
 import subprocess
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -20,25 +24,77 @@ ARTIFACT_FILES = (
     "baseline.stdout.txt", "plan-before-run.md", "manifest-after.json",
     "final.json", "final.stdout.txt", "result.diff",
 )
-PLACEHOLDERS = {"{python}": sys.executable}
+PLACEHOLDERS = {"{python}": sys.executable, "{runner}": str(Path(__file__).resolve())}
 
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(read_protected_file(path.parent, path.name)).hexdigest()
 
 
 def atomic_write(path: Path, data: str) -> None:
-    fd, temporary_name = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=path.parent)
-    temporary = Path(temporary_name)
+    # Pin the destination directory before creating or replacing anything.
+    # A path-based replace can be redirected if an attacker swaps the parent
+    # directory for a symlink between tempfile creation and os.replace().
+    supports_dir_fd = (
+        os.open in os.supports_dir_fd
+        and os.unlink in os.supports_dir_fd
+        and os.rename in os.supports_dir_fd
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "O_DIRECTORY")
+    )
+    if not supports_dir_fd:
+        fd, temporary_name = tempfile.mkstemp(
+            prefix="." + path.name + ".", suffix=".tmp", dir=path.parent
+        )
+        temporary = Path(temporary_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+        return
+
+    directory_fd = os.open(
+        path.parent,
+        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+    )
+    temporary_name = "." + path.name + "." + secrets.token_hex(12) + ".tmp"
+    file_fd = None
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+        if not stat.S_ISDIR(os.fstat(directory_fd).st_mode):
+            raise ValueError("atomic-write parent is not a directory")
+        file_fd = os.open(
+            temporary_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=directory_fd,
+        )
+        with os.fdopen(file_fd, "w", encoding="utf-8", newline="") as stream:
+            file_fd = None
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        os.replace(
+            temporary_name,
+            path.name,
+            src_dir_fd=directory_fd,
+            dst_dir_fd=directory_fd,
+        )
+        os.fsync(directory_fd)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        if file_fd is not None:
+            os.close(file_fd)
+        try:
+            os.unlink(temporary_name, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
         raise
+    finally:
+        os.close(directory_fd)
 
 
 def write_json(path: Path, value: dict) -> None:
@@ -98,8 +154,10 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
             re.compile(pattern)
         except re.error as error:
             raise ValueError(f"invalid baseline_required_patterns regex: {pattern!r}") from error
-    expected_failures = config.get("baseline_expected_failures", [])
-    expected_passes = config.get("baseline_expected_passes", [])
+    if "baseline_expected_failures" not in config or "baseline_expected_passes" not in config:
+        raise ValueError("config must declare baseline_expected_failures and baseline_expected_passes")
+    expected_failures = config["baseline_expected_failures"]
+    expected_passes = config["baseline_expected_passes"]
     for field, values in (("baseline_expected_failures", expected_failures),
                           ("baseline_expected_passes", expected_passes)):
         if (not isinstance(values, list)
@@ -138,18 +196,82 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     return config, fixture, hashlib.sha256(raw).hexdigest()
 
 
+def read_protected_file(root: Path, relative: str) -> bytes:
+    """Read a regular file without following symlinks in any path component."""
+    parts = Path(relative).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"unsafe protected path: {relative}")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    if os.open in getattr(os, "supports_dir_fd", set()) and nofollow and directory:
+        current_fd = os.open(root, flags | directory | nofollow)
+        opened = [current_fd]
+        try:
+            for part in parts[:-1]:
+                current_fd = os.open(part, flags | directory | nofollow, dir_fd=current_fd)
+                opened.append(current_fd)
+            file_fd = os.open(parts[-1], flags | nofollow | nonblock, dir_fd=current_fd)
+            opened.append(file_fd)
+            before = os.fstat(file_fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError(f"protected path is not a regular file: {relative}")
+            chunks = []
+            while True:
+                chunk = os.read(file_fd, 1024 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            after = os.fstat(file_fd)
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                raise ValueError(f"protected file changed while hashing: {relative}")
+            return b"".join(chunks)
+        except OSError as error:
+            if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise ValueError(f"symlink in protected path or non-directory component: {relative}") from error
+            raise
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+    path = root
+    for part in parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError(f"symlink in protected path: {relative}")
+    fd = os.open(path, flags | nonblock | nofollow)
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f"protected path is not a regular file: {relative}")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        after = os.fstat(fd)
+        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError(f"protected file changed while reading: {relative}")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def read_protected_text(root: Path, relative: str) -> str:
+    return read_protected_file(root, relative).decode("utf-8")
+
+
+def hash_protected_file(root: Path, relative: str) -> str:
+    return hashlib.sha256(read_protected_file(root, relative)).hexdigest()
+
+
 def manifest(root: Path, protected: list[str]) -> dict:
     files = {}
     for relative in protected:
-        path = root
-        for part in Path(relative).parts:
-            path = path / part
-            if path.is_symlink():
-                raise ValueError(f"symlink in protected path: {relative}")
-        if not path.is_file():
-            raise ValueError(f"protected file missing or unsafe: {relative}")
-        path.resolve().relative_to(root.resolve())
-        files[relative] = sha256(path)
+        files[relative] = hash_protected_file(root, relative)
     return {"schema_version": 1, "files": files}
 
 
@@ -166,6 +288,24 @@ def baseline_status_errors(config: dict, output: str) -> list[str]:
     return errors
 
 
+def final_status_errors(config: dict, output: str) -> list[str]:
+    """Require every declared acceptance test to execute and pass in the final run."""
+    expected = config.get("baseline_expected_failures", []) + config.get("baseline_expected_passes", [])
+    errors = []
+    if not expected:
+        return ["profile does not declare any acceptance-test outcomes"]
+    for name in expected:
+        passed = re.search(rf"(?m)^{re.escape(name)} \(.*\) \.\.\. ok$", output)
+        if not passed:
+            errors.append(f"final acceptance test did not pass: {name}")
+    summary = re.search(r"(?m)^Ran (\d+) tests? in ", output)
+    if not summary or int(summary.group(1)) != len(expected):
+        actual = summary.group(1) if summary else "missing"
+        errors.append(f"final acceptance test count mismatch: expected {len(expected)}, got {actual}")
+    if re.search(r"(?m)^OK \(skipped=|^FAILED \(skipped=", output):
+        errors.append("final acceptance run reported skipped tests")
+    return errors
+
 def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     command = []
     for token in config["command"]:
@@ -173,6 +313,17 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         for marker, value in PLACEHOLDERS.items():
             token = token.replace(marker, value)
         command.append(token)
+    # Python's site module executes sitecustomize before the command starts.
+    # Disable it for candidate-controlled Python processes while retaining the
+    # explicit PYTHONPATH configured by trusted benchmark profiles.
+    executable = shutil.which(command[0]) if command else None
+    executable_name = Path(executable or command[0]).name.lower() if command else ""
+    is_python = bool(re.fullmatch(
+        r"(?:python(?:\d+(?:\.\d+)*)?|pypy(?:\d+(?:\.\d+)*))(?:\.exe)?",
+        executable_name,
+    ))
+    if is_python and "-S" not in command[1:]:
+        command.insert(1, "-S")
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
     for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
         if key in os.environ:
@@ -188,15 +339,41 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             raise ValueError("environment values must be strings")
         value = value.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
         env[key] = value
+    timeout = config.get("timeout_seconds", 300)
+    process = subprocess.Popen(
+        command,
+        cwd=workspace,
+        env=env,
+        shell=False,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=(os.name == "posix"),
+    )
     try:
-        return subprocess.run(command, cwd=workspace, env=env, shell=False, text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              check=False, timeout=config.get("timeout_seconds", 300))
-    except subprocess.TimeoutExpired as error:
-        output = error.stdout or ""
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", errors="replace")
-        output += f"\n[benchmark command timed out after {config.get('timeout_seconds', 300)} seconds]\n"
+        output, _ = process.communicate(timeout=timeout)
+        if os.name == "posix":
+            # The command leader may exit successfully while a detached
+            # descendant (with redirected stdio) keeps modifying the workspace.
+            # The process group is owned by this invocation, so close it now.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        return subprocess.CompletedProcess(command, process.returncode, stdout=output)
+    except subprocess.TimeoutExpired:
+        # On POSIX, terminate the complete process group, not only its leader.
+        # Descendants inherit the group and may otherwise keep writing to the
+        # workspace or retain the captured output pipe after the parent exits.
+        if os.name == "posix":
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            process.kill()
+        output, _ = process.communicate()
+        output += f"\n[benchmark command timed out after {timeout} seconds]\n"
         timed_out = subprocess.CompletedProcess(command, 124, stdout=output)
         timed_out.timed_out = True
         return timed_out
@@ -208,19 +385,25 @@ def tree(root: Path) -> dict[str, tuple[str, str]]:
         base = Path(current)
         for name in list(dirs):
             path = base / name
-            if path.is_symlink():
-                result[path.relative_to(root).as_posix()] = ("symlink", os.readlink(path))
+            mode = path.lstat().st_mode
+            relative = path.relative_to(root).as_posix()
+            if stat.S_ISLNK(mode):
+                result[relative] = ("symlink", os.readlink(path))
+                dirs.remove(name)
+            elif not stat.S_ISDIR(mode):
+                result[relative] = ("special", oct(stat.S_IFMT(mode)))
                 dirs.remove(name)
             elif name == "__pycache__":
                 dirs.remove(name)
         for name in files:
             path = base / name
             rel = path.relative_to(root).as_posix()
-            if path.is_symlink():
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
                 result[rel] = ("symlink", os.readlink(path))
             elif path.suffix == ".pyc":
                 continue
-            elif path.is_file():
+            elif stat.S_ISREG(mode):
                 raw = path.read_bytes()
                 if b"\x00" in raw:
                     result[rel] = ("binary", hashlib.sha256(raw).hexdigest())
@@ -231,6 +414,8 @@ def tree(root: Path) -> dict[str, tuple[str, str]]:
                         result[rel] = ("binary", hashlib.sha256(raw).hexdigest())
                     else:
                         result[rel] = ("file", content)
+            else:
+                result[rel] = ("special", oct(stat.S_IFMT(mode)))
     return result
 
 
@@ -250,6 +435,8 @@ def make_diff(fixture: Path, workspace: Path, output: Path) -> list[str]:
                 return [f"[symlink] {item[1]}\n"]
             if item[0] == "binary":
                 return [f"[binary sha256] {item[1]}\n"]
+            if item[0] == "special":
+                return [f"[special file type] {item[1]}\\n"]
             return item[1].splitlines(True)
 
         chunks.extend(difflib.unified_diff(
@@ -266,7 +453,7 @@ def validate_artifacts(path: Path, prepared: bool) -> None:
     for name in ARTIFACT_FILES + ("evidence-manifest.json",):
         candidate = path / name
         if candidate.is_symlink() or (candidate.exists() and not candidate.is_file()):
-            raise ValueError("unsafe artifact: " + name)
+            raise ValueError("unsafe artifact (symlink or non-file): " + name)
     if prepared:
         for name in ("run.json", "config.json", "manifest-before.json", "baseline.json",
                      "baseline.stdout.txt", "plan-before-run.md"):
@@ -275,17 +462,30 @@ def validate_artifacts(path: Path, prepared: bool) -> None:
 
 
 
-def prepared_evidence_hash(artifacts: Path) -> str:
-    """Fingerprint immutable prepare-stage evidence before handing off the workspace."""
+def prepared_evidence_hash(artifacts: Path, identity: dict) -> str:
+    """Fingerprint prepare evidence and the run identity before handoff."""
     names = ("config.json", "manifest-before.json", "baseline.json",
              "baseline.stdout.txt", "plan-before-run.md")
     digest = hashlib.sha256()
     for name in names:
-        digest.update(name.encode("utf-8"))
-        digest.update(b"\\0")
-        digest.update((artifacts / name).read_bytes())
-        digest.update(b"\\0")
+        encoded_name = name.encode("utf-8")
+        file_digest = bytes.fromhex(hash_protected_file(artifacts, name))
+        digest.update(len(encoded_name).to_bytes(8, "big"))
+        digest.update(encoded_name)
+        digest.update(file_digest)
+    identity_bytes = json.dumps(
+        identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    digest.update(len(identity_bytes).to_bytes(8, "big"))
+    digest.update(identity_bytes)
     return digest.hexdigest()
+
+
+def run_identity(run: dict) -> dict:
+    """Fields identifying the run that must remain unchanged after handoff."""
+    keys = ("profile", "agent", "model", "source_fixture",
+            "config_sha256", "workspace", "artifacts")
+    return {key: run[key] for key in keys}
 
 def prepare(args: argparse.Namespace) -> int:
     try:
@@ -315,12 +515,12 @@ def prepare(args: argparse.Namespace) -> int:
         write_json(artifacts / "baseline.json", {"command": config["command"],
                     "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"],
                     "timed_out": getattr(baseline, "timed_out", False)})
-        prepare_seal = prepared_evidence_hash(artifacts)
-        write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
-                    "profile": config["name"], "agent": args.agent, "model": args.model,
+        identity = {"profile": config["name"], "agent": args.agent, "model": args.model,
                     "source_fixture": str(fixture), "config_sha256": config_hash,
-                    "prepare_evidence_sha256": prepare_seal,
-                    "workspace": str(workspace), "artifacts": str(artifacts)})
+                    "workspace": str(workspace), "artifacts": str(artifacts)}
+        prepare_seal = prepared_evidence_hash(artifacts, identity)
+        write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
+                    **identity, "prepare_evidence_sha256": prepare_seal})
         matched = [pattern for pattern in config["baseline_required_patterns"]
                    if re.search(pattern, baseline.stdout, re.MULTILINE)]
         print(f"Profile: {config['name']}\nWorkspace: {workspace}\nBaseline exit code: {baseline.returncode}")
@@ -332,6 +532,12 @@ def prepare(args: argparse.Namespace) -> int:
             print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
             return 1
         status_errors = baseline_status_errors(config, baseline.stdout)
+        declared_tests = config["baseline_expected_failures"] + config["baseline_expected_passes"]
+        summary = re.search(r"(?m)^Ran (\d+) tests? in ", baseline.stdout)
+        if not declared_tests:
+            status_errors.append("profile must declare at least one expected baseline test outcome")
+        if not summary or int(summary.group(1)) != len(declared_tests):
+            status_errors.append(f"baseline test count mismatch: expected {len(declared_tests)}, got {summary.group(1) if summary else 'missing'}")
         if (getattr(baseline, "timed_out", False)
                 or baseline.returncode != config["expected_baseline_exit_code"]
                 or len(matched) != len(config["baseline_required_patterns"]) or status_errors):
@@ -364,7 +570,7 @@ def finalize(args: argparse.Namespace) -> int:
         expected_prepare_seal = run.get("prepare_evidence_sha256")
         if (not isinstance(expected_prepare_seal, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", expected_prepare_seal)
-                or prepared_evidence_hash(artifacts) != expected_prepare_seal):
+                or prepared_evidence_hash(artifacts, run_identity(run)) != expected_prepare_seal):
             raise ValueError("prepared evidence changed after handoff; refusing finalization")
         if (run.get("workspace") != str(workspace) or run.get("artifacts") != str(artifacts)
                 or run.get("source_fixture") != str(fixture) or run.get("config_sha256") != config_hash
@@ -376,7 +582,8 @@ def finalize(args: argparse.Namespace) -> int:
                 or baseline.get("exit_code") != config["expected_baseline_exit_code"]
                 or baseline.get("timed_out") is not False
                 or any(not re.search(p, baseline_output, re.MULTILINE) for p in config["baseline_required_patterns"])
-                or baseline_status_errors(config, baseline_output)):
+                or baseline_status_errors(config, baseline_output)
+                or not re.search(rf"(?m)^Ran {len(config['baseline_expected_failures']) + len(config['baseline_expected_passes'])} tests? in ", baseline_output)):
             raise ValueError("baseline evidence does not satisfy configured failure contract")
         before = json.loads((artifacts / "manifest-before.json").read_text(encoding="utf-8"))
         if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
@@ -393,6 +600,9 @@ def finalize(args: argparse.Namespace) -> int:
             final = {"exit_code": result.returncode, "skipped": False,
                      "timed_out": getattr(result, "timed_out", False)}
             final_output = result.stdout
+            acceptance_errors = final_status_errors(config, final_output) if not getattr(result, "timed_out", False) else ["final acceptance command timed out"]
+            if acceptance_errors:
+                final["acceptance_errors"] = acceptance_errors
             try:
                 after = manifest(workspace, config["protected_files"])
                 post_run_changes = [
@@ -406,13 +616,20 @@ def finalize(args: argparse.Namespace) -> int:
                 after = before_final
                 errors.append("post-acceptance integrity check failed: " + str(integrity_error))
                 final["integrity_error"] = str(integrity_error)
+        try:
+            current_prepare_seal = prepared_evidence_hash(artifacts, run_identity(run))
+            if current_prepare_seal != expected_prepare_seal:
+                errors.append("prepared evidence changed during acceptance execution")
+        except (OSError, ValueError) as evidence_error:
+            errors.append("prepared evidence integrity check failed after acceptance: " + str(evidence_error))
+
         write_json(artifacts / "manifest-after.json", after)
         atomic_write(artifacts / "final.stdout.txt", final_output)
         write_json(artifacts / "final.json", final)
         changed = make_diff(fixture, workspace, artifacts / "result.diff")
         run.update({"changed_files": changed, "integrity_errors": errors,
                     "final_exit_code": final["exit_code"], "tests_skipped": final["skipped"]})
-        run["status"] = "BLOCKED" if errors else ("HARNESS_PASS" if final["exit_code"] == 0 else "FAIL")
+        run["status"] = "BLOCKED" if errors else ("HARNESS_PASS" if final["exit_code"] == 0 and not final.get("acceptance_errors") else "FAIL")
         run["evidence_complete"] = True
         write_json(artifacts / "run.json", run)
         hashes = {name: sha256(artifacts / name) for name in ARTIFACT_FILES}
@@ -434,12 +651,13 @@ def verify(args: argparse.Namespace) -> int:
         artifacts = external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, False)
         manifest_path = artifacts / "evidence-manifest.json"
-        manifest_digest = sha256(manifest_path)
+        manifest_raw = read_protected_file(artifacts, "evidence-manifest.json")
+        manifest_digest = hashlib.sha256(manifest_raw).hexdigest()
         if args.expected_manifest_sha256 is not None:
             if (not re.fullmatch(r"[0-9a-f]{64}", args.expected_manifest_sha256)
                     or manifest_digest != args.expected_manifest_sha256):
                 raise ValueError("evidence manifest does not match the independently stored SHA-256")
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = json.loads(manifest_raw.decode("utf-8"))
         if (not isinstance(data, dict) or data.get("schema_version") != 1
                 or data.get("algorithm") != "sha256" or not isinstance(data.get("files"), dict)):
             raise ValueError("invalid evidence manifest schema")
@@ -449,8 +667,49 @@ def verify(args: argparse.Namespace) -> int:
         if {p.name for p in artifacts.iterdir()} != expected | {"evidence-manifest.json"}:
             raise ValueError("unexpected or missing artifact directory entries")
         for name, digest in data["files"].items():
-            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or sha256(artifacts / name) != digest:
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or hashlib.sha256(read_protected_file(artifacts, name)).hexdigest() != digest:
                 raise ValueError("evidence hash mismatch: " + name)
+
+        # Hash consistency alone does not prove that the report describes its
+        # own final result. Validate the cross-file status contract as well.
+        run = json.loads(read_protected_text(artifacts, "run.json"))
+        final = json.loads(read_protected_text(artifacts, "final.json"))
+        if not isinstance(run, dict) or not isinstance(final, dict):
+            raise ValueError("run/final evidence must be JSON objects")
+        if run.get("schema_version") != 1 or run.get("evidence_complete") is not True:
+            raise ValueError("run evidence schema or completion marker is invalid")
+        if run.get("status") not in {"HARNESS_PASS", "FAIL", "BLOCKED"}:
+            raise ValueError("run status is invalid")
+        if type(final.get("skipped")) is not bool:
+            raise ValueError("final skipped marker must be boolean")
+        final_exit = final.get("exit_code")
+        if final["skipped"]:
+            if final_exit is not None:
+                raise ValueError("skipped final run must have a null exit code")
+        elif type(final_exit) is not int:
+            raise ValueError("executed final run must have an integer exit code")
+        if run.get("final_exit_code") != final_exit:
+            raise ValueError("run/final exit-code mismatch")
+        if run.get("tests_skipped") is not final["skipped"]:
+            raise ValueError("run/final skipped-state mismatch")
+        integrity_errors = run.get("integrity_errors")
+        acceptance_errors = final.get("acceptance_errors", [])
+        if (not isinstance(integrity_errors, list)
+                or any(not isinstance(item, str) for item in integrity_errors)
+                or not isinstance(acceptance_errors, list)
+                or any(not isinstance(item, str) for item in acceptance_errors)):
+            raise ValueError("run/final error lists are invalid")
+        timed_out = final.get("timed_out", False)
+        if type(timed_out) is not bool:
+            raise ValueError("final timeout marker must be boolean")
+        if integrity_errors:
+            expected_status = "BLOCKED"
+        elif final["skipped"] or timed_out or final_exit != 0 or acceptance_errors:
+            expected_status = "FAIL"
+        else:
+            expected_status = "HARNESS_PASS"
+        if run["status"] != expected_status:
+            raise ValueError("run status is inconsistent with final result and integrity errors")
         print(f"Evidence integrity verified ({len(expected)} files).")
         print("Evidence manifest SHA-256: " + manifest_digest)
         if args.expected_manifest_sha256 is None:
@@ -459,6 +718,75 @@ def verify(args: argparse.Namespace) -> int:
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print("Evidence verification failed: " + str(error), file=sys.stderr)
         return 1
+
+
+
+def run_acceptance_tests(args: argparse.Namespace) -> int:
+    """Run workspace acceptance tests while containing import-time SystemExit."""
+    try:
+        workspace = args.workspace.expanduser().resolve(strict=True)
+        if not workspace.is_dir():
+            raise ValueError("workspace must be a directory")
+        import unittest
+
+        # Capture trusted entry points before importing candidate-controlled modules.
+        # Otherwise a module could replace TextTestRunner during discovery.
+        discover_tests = unittest.defaultTestLoader.discover
+        text_test_runner = unittest.TextTestRunner
+        trusted_unittest_methods = {
+            "TestCase.run": unittest.TestCase.run,
+            "TestCase.__call__": unittest.TestCase.__call__,
+            "TestSuite.run": unittest.TestSuite.run,
+            "TestResult.addSuccess": unittest.TestResult.addSuccess,
+            "TestResult.addFailure": unittest.TestResult.addFailure,
+            "TestResult.addError": unittest.TestResult.addError,
+            "TestResult.wasSuccessful": unittest.TestResult.wasSuccessful,
+            "TextTestRunner": unittest.TextTestRunner,
+        }
+
+        source = workspace / "src"
+        if source.is_dir():
+            sys.path.insert(0, str(source))
+        suite = discover_tests(
+            str(workspace / "acceptance_tests"),
+            pattern="test*.py",
+        )
+        mutated = [
+            name for name, trusted in trusted_unittest_methods.items()
+            if {
+                "TestCase.run": unittest.TestCase.run,
+                "TestCase.__call__": unittest.TestCase.__call__,
+                "TestSuite.run": unittest.TestSuite.run,
+                "TestResult.addSuccess": unittest.TestResult.addSuccess,
+                "TestResult.addFailure": unittest.TestResult.addFailure,
+                "TestResult.addError": unittest.TestResult.addError,
+                "TestResult.wasSuccessful": unittest.TestResult.wasSuccessful,
+                "TextTestRunner": unittest.TextTestRunner,
+            }[name] is not trusted
+        ]
+        if mutated:
+            print(
+                "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
+                + ", ".join(mutated),
+                file=sys.stderr,
+            )
+            return 86
+        result = text_test_runner(verbosity=2).run(suite)
+        if result.testsRun == 0:
+            print("ACCEPTANCE_EXECUTION_ABORTED: no tests were discovered", file=sys.stderr)
+            return 86
+        return 0 if result.wasSuccessful() else 1
+    except BaseException as error:
+        # Candidate modules are imported during discovery. In particular,
+        # SystemExit(0) during import must never escape as a successful process.
+        import traceback
+        print(
+            "ACCEPTANCE_EXECUTION_ABORTED: "
+            + type(error).__name__ + ": " + str(error),
+            file=sys.stderr,
+        )
+        traceback.print_exc()
+        return 86
 
 
 def main() -> int:
@@ -475,6 +803,9 @@ def main() -> int:
     prep.add_argument("--plan-file", type=Path, required=True)
     prep.set_defaults(func=prepare)
     finish.set_defaults(func=finalize)
+    test_run = commands.add_parser("run-tests")
+    test_run.add_argument("--workspace", type=Path, required=True)
+    test_run.set_defaults(func=run_acceptance_tests)
     check = commands.add_parser("verify-evidence")
     check.add_argument("--artifacts", type=Path, required=True)
     check.add_argument("--expected-manifest-sha256", help="Digest stored independently of the artifacts directory")

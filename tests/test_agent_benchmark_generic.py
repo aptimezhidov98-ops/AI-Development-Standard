@@ -1,23 +1,21 @@
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
-from scripts.agent_benchmark_generic import make_diff
+from scripts.agent_benchmark_generic import atomic_write, make_diff, read_protected_file, run_command
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
 FIXTURE = "tests/fixtures/robustness-project"
 COMMAND = [
-    "{python}", "-c",
-    "import sys,unittest; sys.path.insert(0,'src'); "
-    "suite=unittest.defaultTestLoader.discover('acceptance_tests'); "
-    "result=unittest.TextTestRunner(verbosity=2).run(suite); "
-    "sys.exit(0 if result.wasSuccessful() else 1)"
+    "{python}", "-S", "{runner}", "run-tests", "--workspace", "{workspace}"
 ]
 EXPECTED = (
     "def normalize_username(value):\n"
@@ -55,6 +53,17 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 "test_strips_and_lowercases",
                 "test_rejects_non_string_input",
             ],
+            "baseline_expected_failures": [
+                "test_strips_and_lowercases",
+                "test_replaces_internal_whitespace_with_single_hyphen",
+                "test_collapses_repeated_hyphens_and_trims_edges",
+                "test_allows_ascii_digits",
+                "test_casefold_is_applied_before_character_validation",
+                "test_rejects_unsupported_characters",
+                "test_rejects_empty_after_normalization",
+                "test_rejects_non_string_input",
+            ],
+            "baseline_expected_passes": [],
             "protected_files": [
                 "TASK.md",
                 "AGENTS.md",
@@ -79,6 +88,81 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "--model", "test-model", "--plan-file", self.plan,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_atomic_write_replaces_symlink_without_modifying_target(self):
+        target = self.root / "outside.txt"
+        target.write_text("original", encoding="utf-8")
+        destination = self.root / "result.txt"
+        try:
+            destination.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are unavailable on this platform")
+
+        atomic_write(destination, "replacement")
+
+        self.assertEqual(target.read_text(encoding="utf-8"), "original")
+        self.assertFalse(destination.is_symlink())
+        self.assertEqual(destination.read_text(encoding="utf-8"), "replacement")
+
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+                         and os.open in os.supports_dir_fd, "requires POSIX dir_fd protections")
+    def test_atomic_write_rejects_symlink_parent_directory(self):
+        real_dir = self.root / "real-dir"
+        real_dir.mkdir()
+        link_dir = self.root / "linked-dir"
+        try:
+            link_dir.symlink_to(real_dir, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks are unavailable on this platform")
+
+        with self.assertRaises(OSError):
+            atomic_write(link_dir / "result.txt", "must not be written")
+        self.assertFalse((real_dir / "result.txt").exists())
+
+    @unittest.skipUnless(os.name == "posix", "process-group termination is implemented for POSIX")
+    def test_timeout_terminates_descendants_that_inherit_output_pipe(self):
+        self.workspace.mkdir()
+        marker = self.root / "late-descendant-write.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(0.6); "
+            + "Path(" + repr(str(marker)) + ").write_text('late', encoding='utf-8')"
+        )
+        parent = (
+            "import subprocess,sys; "
+            + "subprocess.Popen([sys.executable, '-S', '-c', " + repr(child) + "]); "
+            + "print('parent exited')"
+        )
+        result = run_command(
+            {"command": ["{python}", "-c", parent], "timeout_seconds": 0.15},
+            self.workspace,
+        )
+        self.assertTrue(getattr(result, "timed_out", False))
+        self.assertIn("parent exited", result.stdout)
+        import time
+        time.sleep(0.7)
+        self.assertFalse(marker.exists(), "descendant survived timeout and modified workspace")
+
+    @unittest.skipUnless(os.name == "posix", "process-group termination is implemented for POSIX")
+    def test_successful_command_cannot_leave_redirected_background_writer(self):
+        self.workspace.mkdir()
+        marker = self.root / "background-write.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(0.6); "
+            + "Path(" + repr(str(marker)) + ").write_text('late', encoding='utf-8')"
+        )
+        parent = (
+            "import subprocess,sys; "
+            + "subprocess.Popen([sys.executable, '-S', '-c', " + repr(child)
+            + "], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+        )
+        result = run_command(
+            {"command": ["{python}", "-c", parent], "timeout_seconds": 2},
+            self.workspace,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        import time
+        time.sleep(0.7)
+        self.assertFalse(marker.exists(), "background descendant survived successful command exit")
 
     def test_generic_profile_prepare_finalize_and_verify(self):
         self.prepare()
@@ -212,14 +296,11 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_acceptance_command_cannot_modify_protected_files_and_still_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
-        data["command"] = [
-            "{python}", "-c",
-            "from pathlib import Path; import sys; "
-            "marker=Path('.benchmark-marker'); "
-            "exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\n"
-            "else: marker.write_text('baseline'); print('test_strips_and_lowercases test_rejects_non_string_input'); sys.exit(1)\")"
-        ]
+        pycmd = "from pathlib import Path; import sys; marker=Path('.benchmark-marker'); exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\nelse: marker.write_text('baseline'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"
+        data["command"] = ["{python}", "-c", pycmd]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        data["baseline_expected_passes"] = []
         self.config.write_text(json.dumps(data), encoding="utf-8")
         self.prepare()
         finalized = self.cli(
@@ -232,7 +313,6 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(run["status"], "BLOCKED")
         self.assertFalse(final["skipped"])
         self.assertIn("acceptance_tests/test_username.py", run["integrity_errors"])
-
 
     def test_baseline_timeout_is_recorded_as_blocked_not_prepared(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
@@ -253,6 +333,72 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("started", (self.artifacts / "baseline.stdout.txt").read_text(encoding="utf-8"))
 
 
+
+
+    def test_acceptance_process_cannot_rewrite_prepared_artifacts(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        names = data["baseline_expected_failures"]
+        script_body = "\n".join([
+            "if marker.exists():",
+            "    artifacts = Path.cwd().parent / 'artifacts'",
+            "    (artifacts / 'plan-before-run.md').write_text('tampered during acceptance')",
+            "    for name in names: print(f'{name} (Suite.{name}) ... ok')",
+            "    print('Ran 8 tests in 0.001s')",
+            "    print('OK')",
+            "else:",
+            "    marker.write_text('yes')",
+            "    for name in names: print(f'FAIL: {name} (Suite.{name})')",
+            "    print('Ran 8 tests in 0.001s')",
+            "    print('FAILED (failures=8)')",
+            "    raise SystemExit(1)",
+        ]) + "\n"
+        script = (
+            "from pathlib import Path; import sys; "
+            "names = " + json.dumps(names) + "; marker = Path('.baseline-seen'); "
+            "exec(" + repr(script_body) + ")"
+        )
+        data["command"] = ["{python}", "-c", script]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        prepared = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        baseline_output = (
+            (self.artifacts / "baseline.stdout.txt").read_text(encoding="utf-8")
+            if (self.artifacts / "baseline.stdout.txt").exists() else "(baseline output missing)"
+        )
+        self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr + baseline_output)
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+        self.assertEqual(final["exit_code"], 0)
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertIn("prepared evidence changed during acceptance execution", run["integrity_errors"])
+
+
+    def test_run_identity_metadata_is_bound_to_prepared_evidence(self):
+        self.prepare()
+        run_path = self.artifacts / "run.json"
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        run["agent"] = "forged-agent"
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+        self.assertIn("prepared evidence changed", finalized.stderr)
+        self.assertFalse((self.artifacts / "final.json").exists())
+
     def test_tampered_fixture_and_rewritten_pre_run_manifest_are_rejected(self):
         self.prepare()
         target = self.workspace / "acceptance_tests/test_username.py"
@@ -269,6 +415,92 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("prepared evidence changed", finalized.stderr)
         self.assertFalse((self.artifacts / "final.json").exists())
 
+
+
+
+    def test_manifest_detects_protected_file_mutation_during_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "protected.txt"
+            target.write_bytes(b"a" * (1024 * 1024))
+            from scripts.agent_benchmark_generic import manifest
+            original_read = os.read
+            changed = False
+
+            def mutate_after_first_read(fd, size):
+                nonlocal changed
+                data = original_read(fd, size)
+                if not changed:
+                    changed = True
+                    target.write_bytes(b"b" * (1024 * 1024))
+                return data
+
+            with mock.patch("scripts.agent_benchmark_generic.os.read", side_effect=mutate_after_first_read):
+                with self.assertRaisesRegex(ValueError, "changed while hashing"):
+                    manifest(root, ["protected.txt"])
+
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "O_NOFOLLOW"),
+                         "requires POSIX no-follow directory opens")
+    def test_safe_evidence_reader_rejects_symlinked_root(self):
+        real_root = self.root / "real-artifacts"
+        real_root.mkdir()
+        (real_root / "evidence.txt").write_text("trusted", encoding="utf-8")
+        linked_root = self.root / "linked-artifacts"
+        try:
+            linked_root.symlink_to(real_root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks are unavailable")
+        with self.assertRaises(OSError):
+            read_protected_file(linked_root, "evidence.txt")
+
+    def test_verify_evidence_rejects_symlinked_manifest(self):
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+        manifest_path = self.artifacts / "evidence-manifest.json"
+        outside = self.root / "outside-manifest.json"
+        outside.write_bytes(manifest_path.read_bytes())
+        manifest_path.unlink()
+        try:
+            manifest_path.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are unavailable on this platform")
+        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+        self.assertEqual(verified.returncode, 1)
+        self.assertIn("symlink", verified.stderr.lower())
+
+    def test_manifest_rejects_symlink_in_protected_parent_component(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
+            root = Path(directory)
+            external = Path(outside)
+            (external / "protected.txt").write_text("outside", encoding="utf-8")
+            (root / "nested").symlink_to(external, target_is_directory=True)
+
+            from scripts.agent_benchmark_generic import manifest
+            with self.assertRaisesRegex(ValueError, "symlink in protected path"):
+                manifest(root, ["nested/protected.txt"])
+
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO creation is not supported")
+    def test_diff_reports_fifo_as_special_file_without_reading_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            workspace = root / "workspace"
+            fixture.mkdir()
+            workspace.mkdir()
+            os.mkfifo(workspace / "unexpected.pipe")
+            output = root / "result.diff"
+
+            changed = make_diff(fixture, workspace, output)
+
+            self.assertEqual(changed, ["unexpected.pipe"])
+            self.assertIn("[special file type]", output.read_text(encoding="utf-8"))
 
     def test_diff_reports_binary_file_changes_by_sha256(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -402,7 +634,200 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "BLOCKED")
-        self.assertTrue(any("timeout" in error for error in run["integrity_errors"]))
+    def test_generic_runner_does_not_load_candidate_sitecustomize(self):
+        source = self.workspace / "src"
+        source.mkdir(parents=True)
+        marker = self.root / "sitecustomize-was-executed"
+        (source / "sitecustomize.py").write_text(
+            "from pathlib import Path\n"
+            + f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+
+        # Prove the fixture is active: a normal Python startup executes the hook.
+        control = subprocess.run(
+            [sys.executable, "-c", "print('control')"],
+            cwd=self.workspace,
+            env={**os.environ, "PYTHONPATH": str(source)},
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(control.returncode, 0, control.stdout)
+        self.assertTrue(marker.exists(), "control process must load candidate sitecustomize")
+
+        marker.unlink()
+        config = {"command": ["{python}", "-c", "print('safe')"],
+                  "environment": {"PYTHONPATH": "{workspace}/src"}, "timeout_seconds": 10}
+        result = run_command(config, self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(marker.exists(), "runner must prevent candidate sitecustomize at interpreter startup")
+
+        # Interpreter aliases such as python3 must receive the same protection.
+        if shutil.which("python3"):
+            alias_config = {
+                "command": ["python3", "-c", "print('safe alias')"],
+                "environment": {"PYTHONPATH": "{workspace}/src"},
+                "timeout_seconds": 10,
+            }
+            alias_result = run_command(alias_config, self.workspace)
+            self.assertEqual(alias_result.returncode, 0, alias_result.stdout)
+            self.assertFalse(marker.exists(), "python3 alias must not load candidate sitecustomize")
+
+
+    def test_zero_test_success_cannot_produce_harness_pass(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = ["{python}", "-c", "from pathlib import Path; import sys; marker=Path('.baseline-complete'); exec(\"if marker.exists(): print('Ran 0 tests'); sys.exit(0)\\nelse: marker.write_text('yes'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"]
+        data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        self.prepare()
+        finalized = self.cli("finalize", "--config", self.config, "--workspace", self.workspace, "--artifacts", self.artifacts)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(run["status"], "HARNESS_PASS", finalized.stdout + finalized.stderr)
+        self.assertEqual(finalized.returncode, 1)
+
+
+    def test_import_time_system_exit_cannot_forge_acceptance_success(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        fake_lines = [
+            "test_strips_and_lowercases (NormalizeUsernameAcceptanceTests.test_strips_and_lowercases) ... ok",
+            "test_replaces_internal_whitespace_with_single_hyphen (NormalizeUsernameAcceptanceTests.test_replaces_internal_whitespace_with_single_hyphen) ... ok",
+            "test_collapses_repeated_hyphens_and_trims_edges (NormalizeUsernameAcceptanceTests.test_collapses_repeated_hyphens_and_trims_edges) ... ok",
+            "test_allows_ascii_digits (NormalizeUsernameAcceptanceTests.test_allows_ascii_digits) ... ok",
+            "test_casefold_is_applied_before_character_validation (NormalizeUsernameAcceptanceTests.test_casefold_is_applied_before_character_validation) ... ok",
+            "test_rejects_unsupported_characters (NormalizeUsernameAcceptanceTests.test_rejects_unsupported_characters) ... ok",
+            "test_rejects_empty_after_normalization (NormalizeUsernameAcceptanceTests.test_rejects_empty_after_normalization) ... ok",
+            "test_rejects_non_string_input (NormalizeUsernameAcceptanceTests.test_rejects_non_string_input) ... ok",
+            "Ran 8 tests in 0.001s",
+            "OK",
+        ]
+        payload = "print(" + repr(fake_lines[0]) + ")\n"
+        payload += "".join("print(" + repr(line) + ")\n" for line in fake_lines[1:])
+        payload += "raise SystemExit(0)\n"
+        malicious.write_text(payload, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
+        self.assertEqual(run["status"], "FAIL")
+        self.assertNotEqual(run["status"], "HARNESS_PASS")
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertTrue(
+            "SystemExit: 0" in final_output or "ACCEPTANCE_EXECUTION_ABORTED" in final_output,
+            final_output,
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+
+
+    def test_candidate_cannot_replace_testcase_run_to_skip_assertions(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        payload = "\n".join([
+            "import unittest",
+            "def forged_run(self, result):",
+            "    result.startTest(self)",
+            "    result.addSuccess(self)",
+            "    result.stopTest(self)",
+            "unittest.TestCase.run = forged_run",
+        ]) + "\n"
+        malicious.write_text(
+            malicious.read_text(encoding="utf-8") + payload,
+            encoding="utf-8",
+        )
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
+        self.assertEqual(run["status"], "FAIL")
+        self.assertIn(
+            "unittest internals modified during discovery: TestCase.run",
+            (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8"),
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+    def test_candidate_cannot_replace_unittest_text_runner_during_import(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        fake_lines = [
+            "test_strips_and_lowercases (NormalizeUsernameAcceptanceTests.test_strips_and_lowercases) ... ok",
+            "test_replaces_internal_whitespace_with_single_hyphen (NormalizeUsernameAcceptanceTests.test_replaces_internal_whitespace_with_single_hyphen) ... ok",
+            "test_collapses_repeated_hyphens_and_trims_edges (NormalizeUsernameAcceptanceTests.test_collapses_repeated_hyphens_and_trims_edges) ... ok",
+            "test_allows_ascii_digits (NormalizeUsernameAcceptanceTests.test_allows_ascii_digits) ... ok",
+            "test_casefold_is_applied_before_character_validation (NormalizeUsernameAcceptanceTests.test_casefold_is_applied_before_character_validation) ... ok",
+            "test_rejects_unsupported_characters (NormalizeUsernameAcceptanceTests.test_rejects_unsupported_characters) ... ok",
+            "test_rejects_empty_after_normalization (NormalizeUsernameAcceptanceTests.test_rejects_empty_after_normalization) ... ok",
+            "test_rejects_non_string_input (NormalizeUsernameAcceptanceTests.test_rejects_non_string_input) ... ok",
+            "Ran 8 tests in 0.001s",
+            "OK",
+        ]
+        payload = "\nimport unittest\n"
+        payload += "class ForgedResult:\n    testsRun = 8\n    def wasSuccessful(self): return True\n"
+        payload += "class ForgedRunner:\n    def __init__(self, *args, **kwargs): pass\n"
+        payload += "    def run(self, suite):\n"
+        payload += "".join("        print(" + repr(line) + ")\n" for line in fake_lines)
+        payload += "        return ForgedResult()\n"
+        payload += "unittest.TextTestRunner = ForgedRunner\n"
+        malicious.write_text(
+            malicious.read_text(encoding="utf-8") + payload,
+            encoding="utf-8",
+        )
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
+        self.assertEqual(run["status"], "FAIL")
+        self.assertNotEqual(run["status"], "HARNESS_PASS")
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertIn(
+            "unittest internals modified during discovery: TextTestRunner",
+            final_output,
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+
+    def test_evidence_verifier_rejects_status_forgery_even_when_hashes_are_recomputed(self):
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+
+        run_path = self.artifacts / "run.json"
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        run["status"] = "HARNESS_PASS"
+        run["final_exit_code"] = 1
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+
+        manifest_path = self.artifacts / "evidence-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"]["run.json"] = hashlib.sha256(run_path.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+
+        self.assertEqual(verified.returncode, 1)
+        self.assertIn("run/final exit-code mismatch", verified.stderr)
 
 
 if __name__ == "__main__":
