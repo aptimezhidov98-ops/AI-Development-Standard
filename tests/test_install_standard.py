@@ -2,7 +2,9 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from scripts import install_standard
 from scripts.install_standard import install
 
 FIXTURE = Path(__file__).parent / "fixtures" / "consumer-project"
@@ -37,10 +39,10 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
             existing = target / "AGENTS.md"
-            existing.write_text("project-specific rules\n", encoding="utf-8")
+            existing.write_text("project-specific rules\\n", encoding="utf-8")
             result = install(target)
             self.assertEqual(result, 3)
-            self.assertEqual(existing.read_text(encoding="utf-8"), "project-specific rules\n")
+            self.assertEqual(existing.read_text(encoding="utf-8"), "project-specific rules\\n")
             self.assertFalse((target / ".ai-standard").exists())
 
     def test_rejects_nonexistent_target(self):
@@ -82,7 +84,7 @@ class InstallerTests(unittest.TestCase):
             target = Path(directory)
             self.assertEqual(install(target), 0)
             version = target / ".ai-standard/STANDARD_VERSION"
-            version.write_text("0.0.1\n", encoding="utf-8")
+            version.write_text("0.0.1\\n", encoding="utf-8")
             self.assertEqual(install(target, check=True), 4)
 
     def test_update_refreshes_snapshot_but_preserves_custom_adapters(self):
@@ -90,15 +92,15 @@ class InstallerTests(unittest.TestCase):
             target = Path(directory)
             self.assertEqual(install(target), 0)
             adapter = target / "AGENTS.md"
-            adapter.write_text("project-specific instructions\n", encoding="utf-8")
+            adapter.write_text("project-specific instructions\\n", encoding="utf-8")
             readme = target / ".ai-standard/README.md"
-            readme.write_text("old snapshot\n", encoding="utf-8")
+            readme.write_text("old snapshot\\n", encoding="utf-8")
             version = target / ".ai-standard/STANDARD_VERSION"
-            version.write_text("0.0.1\n", encoding="utf-8")
+            version.write_text("0.0.1\\n", encoding="utf-8")
 
             self.assertEqual(install(target, update=True), 0)
-            self.assertEqual(adapter.read_text(encoding="utf-8"), "project-specific instructions\n")
-            self.assertNotEqual(readme.read_text(encoding="utf-8"), "old snapshot\n")
+            self.assertEqual(adapter.read_text(encoding="utf-8"), "project-specific instructions\\n")
+            self.assertNotEqual(readme.read_text(encoding="utf-8"), "old snapshot\\n")
             self.assertEqual(version.read_text(encoding="utf-8").strip(), "1.0.0")
             self.assertEqual(install(target, check=True), 0)  # custom adapters are project-owned
 
@@ -142,13 +144,13 @@ class InstallerTests(unittest.TestCase):
             copilot = target / ".github/copilot-instructions.md"
             copilot.unlink()
             gemini = target / "GEMINI.md"
-            gemini.write_text("custom Gemini instructions\n", encoding="utf-8")
+            gemini.write_text("custom Gemini instructions\\n", encoding="utf-8")
 
             self.assertEqual(install(target, update=True), 0)
             self.assertEqual((target / "AGENTS.md").read_bytes(), custom_agents)
             self.assertTrue(copilot.is_file())
             self.assertIn("AI-Development-Standard", copilot.read_text(encoding="utf-8"))
-            self.assertEqual(gemini.read_text(encoding="utf-8"), "custom Gemini instructions\n")
+            self.assertEqual(gemini.read_text(encoding="utf-8"), "custom Gemini instructions\\n")
             self.assertEqual(install(target, check=True), 0)
 
     def test_refuses_symlinked_managed_directory_without_writing_outside_target(self):
@@ -159,13 +161,13 @@ class InstallerTests(unittest.TestCase):
             target.mkdir()
             outside.mkdir()
             protected = outside / "AI-START-HERE.md"
-            protected.write_text("do not overwrite\n", encoding="utf-8")
+            protected.write_text("do not overwrite\\n", encoding="utf-8")
             (target / ".ai-standard").symlink_to(outside, target_is_directory=True)
 
             result = install(target)
 
             self.assertEqual(result, 5)
-            self.assertEqual(protected.read_text(encoding="utf-8"), "do not overwrite\n")
+            self.assertEqual(protected.read_text(encoding="utf-8"), "do not overwrite\\n")
             self.assertFalse((target / "AGENTS.md").exists())
 
     def test_refuses_directory_at_managed_file_path_before_any_writes(self):
@@ -189,12 +191,32 @@ class InstallerTests(unittest.TestCase):
 
             self.assertEqual(result, 5)
 
+    def test_write_failure_is_reported_and_install_can_be_resumed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            real_atomic_copy = install_standard.atomic_copy
+            with patch(
+                "scripts.install_standard.atomic_copy",
+                side_effect=[real_atomic_copy, OSError("simulated disk full")],
+            ):
+                self.assertEqual(install(target), 6)
+
+            first_file = target / ".ai-standard/AI-START-HERE.md"
+            second_file = target / ".ai-standard/docs/CORE_RULES.md"
+            self.assertTrue(first_file.is_file())
+            self.assertFalse(second_file.exists())
+
+            # A retry skips the already-correct first file and completes the rest.
+            self.assertEqual(install(target), 0)
+            self.assertTrue(second_file.is_file())
+            self.assertEqual(install(target, check=True), 0)
+
     def test_check_does_not_modify_files(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
             self.assertEqual(install(target), 0)
             adapter = target / "AGENTS.md"
-            adapter.write_text("custom\n", encoding="utf-8")
+            adapter.write_text("custom\\n", encoding="utf-8")
             before = adapter.read_bytes()
             self.assertEqual(install(target, check=True), 0)
             self.assertEqual(adapter.read_bytes(), before)

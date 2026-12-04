@@ -3,7 +3,9 @@
 
 Uses only the Python standard library. The default install refuses to overwrite
 changed files. --check is read-only. --update refreshes only .ai-standard and
-never overwrites project-specific instruction adapters.
+never overwrites project-specific instruction adapters. A filesystem write
+failure returns 6; files already replaced remain complete and the operation
+can be safely resumed by rerunning the same command.
 """
 from __future__ import annotations
 
@@ -161,15 +163,25 @@ def install(target: Path, force: bool = False, dry_run: bool = False,
             print("Review the files; use --update for the standard snapshot or --force only when replacement is intended.", file=sys.stderr)
             return 3
 
-    for destination, source in write_plan.items():
-        if destination.exists() and destination.read_bytes() == source.read_bytes():
-            print(f"OK {destination.relative_to(target)}")
-            continue
-        action = "UPDATE" if destination.exists() else "CREATE"
-        print(f"{action} {destination.relative_to(target)}")
-        if not dry_run:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            atomic_copy(source, destination)
+    try:
+        for destination, source in write_plan.items():
+            if destination.exists() and destination.read_bytes() == source.read_bytes():
+                print(f"OK {destination.relative_to(target)}")
+                continue
+            action = "UPDATE" if destination.exists() else "CREATE"
+            print(f"{action} {destination.relative_to(target)}")
+            if not dry_run:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                atomic_copy(source, destination)
+    except OSError as error:
+        failed_path = destination.relative_to(target)
+        print(f"Installation stopped while processing {failed_path}: {error}", file=sys.stderr)
+        print(
+            "Some earlier files may already have been installed. Each replaced file is complete; "
+            "rerun the same command to resume safely.",
+            file=sys.stderr,
+        )
+        return 6
 
     if dry_run:
         print(f"Dry run complete: {len(write_plan)} managed files examined; no files written.")
