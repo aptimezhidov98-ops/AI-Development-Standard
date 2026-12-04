@@ -2,7 +2,7 @@ from pathlib import Path
 
 
 def resolve_under(root, user_path):
-    if not isinstance(user_path, str) or "\\x00" in user_path:
+    if not isinstance(user_path, str) or "\x00" in user_path:
         raise ValueError("invalid path")
     candidate_text = Path(user_path)
     if candidate_text.is_absolute():
