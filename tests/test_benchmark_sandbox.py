@@ -703,7 +703,7 @@ class FinalizationLockTests(unittest.TestCase):
         self.assertIn("BUSY:", contender.stdout)
 
         holder.kill()
-        holder.wait(timeout=5)
+        holder.communicate(timeout=5)
 
         recovered = subprocess.Popen(
             [sys.executable, "-c", code, str(self.artifacts)],
@@ -715,7 +715,7 @@ class FinalizationLockTests(unittest.TestCase):
         self.addCleanup(lambda: recovered.poll() is None and recovered.kill())
         self.assertEqual(recovered.stdout.readline().strip(), "LOCKED")
         recovered.kill()
-        recovered.wait(timeout=5)
+        recovered.communicate(timeout=5)
 
     def test_finalize_serializes_competing_processes_and_keeps_crash_state(self):
         config_path = ROOT / "examples/benchmark-profiles/python-robustness.json"
@@ -799,7 +799,12 @@ with patch("scripts.agent_benchmark_generic.run_command", slow_acceptance):
         deadline = time.monotonic() + 10
         while not marker.exists() and first.poll() is None and time.monotonic() < deadline:
             time.sleep(0.02)
-        self.assertTrue(marker.exists(), "first finalizer never reached the acceptance command")
+        if not marker.exists():
+            stdout, stderr = first.communicate(timeout=5)
+            self.fail(
+                "first finalizer never reached the acceptance command; "
+                + "stdout=" + stdout + "; stderr=" + stderr
+            )
 
         competing = subprocess.run(
             command, cwd=ROOT, text=True, capture_output=True, check=False
