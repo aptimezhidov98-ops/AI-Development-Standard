@@ -13,7 +13,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.agent_benchmark_generic import (acquire_finalization_lock, finalize, load_config, manifest,\n                                             prepare, prepared_evidence_hash, run_command, run_identity)
+from scripts.agent_benchmark_generic import (
+    acquire_finalization_lock,
+    finalize,
+    load_config,
+    manifest,
+    prepare,
+    prepared_evidence_hash,
+    run_command,
+    run_identity,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
