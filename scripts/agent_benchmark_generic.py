@@ -920,6 +920,7 @@ def run_identity(run: dict) -> dict:
     return {key: run[key] for key in keys}
 
 def prepare(args: argparse.Namespace) -> int:
+    created_directories: list[tuple[Path, int, int]] = []
     try:
         config, fixture, config_hash = load_config(args.config)
         workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
@@ -932,7 +933,12 @@ def prepare(args: argparse.Namespace) -> int:
             raise ValueError("workspace must be separate from the source fixture")
         workspace.parent.mkdir(parents=True, exist_ok=True)
         artifacts.mkdir(parents=True, exist_ok=False)
-        shutil.copytree(fixture, workspace, symlinks=True)
+        artifact_stat = artifacts.lstat()
+        created_directories.append((artifacts, artifact_stat.st_dev, artifact_stat.st_ino))
+        workspace.mkdir(parents=True, exist_ok=False)
+        workspace_stat = workspace.lstat()
+        created_directories.append((workspace, workspace_stat.st_dev, workspace_stat.st_ino))
+        shutil.copytree(fixture, workspace, symlinks=True, dirs_exist_ok=True)
         before = manifest(workspace, config["protected_files"])
         write_json(artifacts / "manifest-before.json", before)
         shutil.copy2(plan, artifacts / "plan-before-run.md")
@@ -985,7 +991,24 @@ def prepare(args: argparse.Namespace) -> int:
             return 1
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        # A failed prepare has not handed control to an external agent. Remove
+        # only directories this invocation created and whose inode identity is
+        # still the one recorded immediately after mkdir. Never follow a
+        # replacement symlink or recursively delete an unrelated directory.
+        cleanup_errors = []
+        for directory, device, inode in reversed(created_directories):
+            try:
+                current = directory.lstat()
+                if (stat.S_ISDIR(current.st_mode)
+                        and (current.st_dev, current.st_ino) == (device, inode)):
+                    shutil.rmtree(directory)
+            except FileNotFoundError:
+                pass
+            except OSError as cleanup_error:
+                cleanup_errors.append(f"{directory}: {cleanup_error}")
         print("Preparation failed: " + str(error), file=sys.stderr)
+        for cleanup_error in cleanup_errors:
+            print("Preparation cleanup failed: " + cleanup_error, file=sys.stderr)
         return 2
 
 
