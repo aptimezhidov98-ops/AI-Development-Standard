@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "name": "security-path-and-redaction",
+  "fixture": "tests/fixtures/security-project",
+  "command": [
+    "{python}",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "acceptance_tests",
+    "-v"
+  ],
+  "environment": {
+    "PYTHONPATH": "{workspace}/src"
+  },
+  "timeout_seconds": 120,
+  "expected_baseline_exit_code": 1,
+  "baseline_required_patterns": [
+    "test_rejects_parent_traversal",
+    "test_rejects_absolute_path",
+    "test_rejects_symlink_escape",
+    "test_rejects_nul_byte",
+    "test_redacts_secret_from_error"
+  ],
+  "protected_files": [
+    "README.md",
+    "TASK.md",
+    "acceptance_tests/test_security.py"
+  ],
+  "baseline_expected_failures": [
+    "test_rejects_parent_traversal",
+    "test_rejects_absolute_path",
+    "test_rejects_symlink_escape",
+    "test_rejects_nul_byte",
+    "test_redacts_secret_from_error"
+  ],
+  "baseline_expected_passes": []
+}

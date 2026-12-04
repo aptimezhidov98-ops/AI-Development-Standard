@@ -1,0 +1,454 @@
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.agent_benchmark_generic import make_diff
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
+FIXTURE = "tests/fixtures/robustness-project"
+COMMAND = [
+    "{python}", "-c",
+    "import sys,unittest; sys.path.insert(0,'src'); "
+    "suite=unittest.defaultTestLoader.discover('acceptance_tests'); "
+    "result=unittest.TextTestRunner(verbosity=2).run(suite); "
+    "sys.exit(0 if result.wasSuccessful() else 1)"
+]
+EXPECTED = (
+    "def normalize_username(value):\n"
+    "    import re\n"
+    "    if not isinstance(value, str):\n"
+    "        raise TypeError('value must be a string')\n"
+    "    value = value.strip().casefold()\n"
+    "    value = re.sub(r'\\s+', '-', value)\n"
+    "    value = re.sub(r'-+', '-', value).strip('-')\n"
+    "    if not value:\n"
+    "        raise ValueError('empty username')\n"
+    "    if not re.fullmatch(r'[a-z0-9-]+', value):\n"
+    "        raise ValueError('unsupported username characters')\n"
+    "    return value\n"
+)
+
+
+class GenericAgentBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.workspace = self.root / "workspace"
+        self.artifacts = self.root / "artifacts"
+        self.plan = self.root / "plan.md"
+        self.config = self.root / "profile.json"
+        self.plan.write_text("Plan saved before the agent run.\n", encoding="utf-8")
+        config = {
+            "schema_version": 1,
+            "name": "robustness-test-profile",
+            "fixture": FIXTURE,
+            "command": COMMAND,
+            "timeout_seconds": 30,
+            "expected_baseline_exit_code": 1,
+            "baseline_required_patterns": [
+                "test_strips_and_lowercases",
+                "test_rejects_non_string_input",
+            ],
+            "protected_files": [
+                "TASK.md",
+                "AGENTS.md",
+                "acceptance_tests/test_username.py",
+            ],
+        }
+        self.config.write_text(json.dumps(config), encoding="utf-8")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(RUNNER), *map(str, args)],
+            cwd=ROOT, text=True, capture_output=True, check=False,
+        )
+
+    def prepare(self):
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_generic_profile_prepare_finalize_and_verify(self):
+        self.prepare()
+        self.assertTrue((self.artifacts / "baseline.stdout.txt").is_file())
+        self.assertTrue((self.artifacts / "config.json").is_file())
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "HARNESS_PASS")
+        self.assertIn("src/username.py", run["changed_files"])
+        manifest_hash = hashlib.sha256(
+            (self.artifacts / "evidence-manifest.json").read_bytes()
+        ).hexdigest()
+        verified = self.cli(
+            "verify-evidence", "--artifacts", self.artifacts,
+            "--expected-manifest-sha256", manifest_hash,
+        )
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        rejected = self.cli(
+            "verify-evidence", "--artifacts", self.artifacts,
+            "--expected-manifest-sha256", "0" * 64,
+        )
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("independently stored SHA-256", rejected.stderr)
+
+    def test_protected_acceptance_test_modification_blocks_execution(self):
+        self.prepare()
+        target = self.workspace / "acceptance_tests/test_username.py"
+        target.write_text(target.read_text(encoding="utf-8") + "\n# tampered\n", encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(run["tests_skipped"])
+
+    def test_config_change_after_prepare_is_rejected(self):
+        self.prepare()
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["name"] = "tampered-profile"
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 2)
+        self.assertIn("config differs", finalized.stderr)
+
+    def test_invalid_shell_string_is_not_executed_as_a_shell(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = ["{python}", "-c", "print('safe')"]
+        data["baseline_required_patterns"] = ["safe"]
+        data["expected_baseline_exit_code"] = 0
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected_baseline_exit_code", result.stderr)
+        self.assertFalse(self.artifacts.exists())
+
+    def test_baseline_command_cannot_modify_protected_files_before_agent_starts(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = [
+            "{python}", "-c",
+            "from pathlib import Path; "
+            "Path('acceptance_tests/test_username.py').write_text('tampered'); "
+            "print('baseline marker'); raise SystemExit(1)"
+        ]
+        data["baseline_required_patterns"] = ["baseline marker"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(run["integrity_errors"])
+
+    def test_multiple_project_profiles_run_red_green_end_to_end(self):
+        cases = (
+            ("python-security.json", "security-project", (("reference/secure_store.py", "src/secure_store.py"),)),
+            ("python-regression.json", "regression-project", (("reference/report.py", "src/report.py"),)),
+            ("python-architecture.json", "architecture-project", (
+                ("reference/domain/order.py", "src/domain/order.py"),
+                ("reference/application/order_service.py", "src/application/order_service.py"),
+            )),
+            ("python-compatibility.json", "compatibility-project", (("reference/client.py", "src/client.py"),)),
+        )
+        for profile, fixture_name, reference_pairs in cases:
+            with self.subTest(profile=profile):
+                workspace = self.root / (profile + "-workspace")
+                artifacts = self.root / (profile + "-artifacts")
+                config = ROOT / "examples/benchmark-profiles" / profile
+                result = self.cli(
+                    "prepare", "--config", config, "--workspace", workspace,
+                    "--artifacts", artifacts, "--agent", "test-agent",
+                    "--model", "test-model", "--plan-file", self.plan,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
+                self.assertEqual(baseline["exit_code"], 1)
+                for source_path, destination_path in reference_pairs:
+                    destination = workspace / destination_path
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(
+                        ROOT / "tests/fixtures" / fixture_name / source_path,
+                        destination,
+                    )
+                finalized = self.cli(
+                    "finalize", "--config", config, "--workspace", workspace,
+                    "--artifacts", artifacts,
+                )
+                self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+                run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+                self.assertEqual(run["status"], "HARNESS_PASS")
+                verified = self.cli("verify-evidence", "--artifacts", artifacts)
+                self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+
+    def test_acceptance_command_cannot_modify_protected_files_and_still_pass(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = [
+            "{python}", "-c",
+            "from pathlib import Path; import sys; "
+            "marker=Path('.benchmark-marker'); "
+            "exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\n"
+            "else: marker.write_text('baseline'); print('test_strips_and_lowercases test_rejects_non_string_input'); sys.exit(1)\")"
+        ]
+        data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        self.prepare()
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertFalse(final["skipped"])
+        self.assertIn("acceptance_tests/test_username.py", run["integrity_errors"])
+
+
+    def test_baseline_timeout_is_recorded_as_blocked_not_prepared(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = ["{python}", "-c", "import time; print('started', flush=True); time.sleep(2)"]
+        data["timeout_seconds"] = 1
+        data["baseline_required_patterns"] = ["started"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        baseline = json.loads((self.artifacts / "baseline.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(baseline["timed_out"])
+        self.assertIn("started", (self.artifacts / "baseline.stdout.txt").read_text(encoding="utf-8"))
+
+
+    def test_tampered_fixture_and_rewritten_pre_run_manifest_are_rejected(self):
+        self.prepare()
+        target = self.workspace / "acceptance_tests/test_username.py"
+        target.write_text("import unittest\\nclass Tampered(unittest.TestCase):\\n    @unittest.skip('tampered')\\n    def test_fake_pass(self): pass\\n", encoding="utf-8")
+        manifest_path = self.artifacts / "manifest-before.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"]["acceptance_tests/test_username.py"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+        self.assertIn("prepared evidence changed", finalized.stderr)
+        self.assertFalse((self.artifacts / "final.json").exists())
+
+
+    def test_diff_reports_binary_file_changes_by_sha256(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            workspace = root / "workspace"
+            fixture.mkdir()
+            workspace.mkdir()
+            (fixture / "image.bin").write_bytes(b"\x00\xffold")
+            (workspace / "image.bin").write_bytes(b"\x00\xfe-new")
+            output = root / "result.diff"
+
+            changed = make_diff(fixture, workspace, output)
+
+            self.assertEqual(changed, ["image.bin"])
+            diff = output.read_text(encoding="utf-8")
+            self.assertIn("[binary sha256]", diff)
+            self.assertIn(hashlib.sha256(b"\x00\xffold").hexdigest(), diff)
+            self.assertIn(hashlib.sha256(b"\x00\xfe-new").hexdigest(), diff)
+
+
+    def test_baseline_contract_requires_each_named_test_status(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = [
+            "{python}", "-c",
+            "print('test_expected_failure (Suite.test_expected_failure) ... ok'); "
+            "print('test_expected_success (Suite.test_expected_success) ... FAIL'); "
+            "raise SystemExit(1)"
+        ]
+        data["baseline_required_patterns"] = [
+            "test_expected_failure", "test_expected_success"
+        ]
+        data["baseline_expected_failures"] = ["test_expected_failure"]
+        data["baseline_expected_passes"] = ["test_expected_success"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        errors = " ".join(run["integrity_errors"])
+        self.assertIn("expected baseline test failure not observed", errors)
+        self.assertIn("expected baseline test success not observed", errors)
+
+
+    def test_invalid_baseline_regex_is_reported_without_traceback(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["baseline_required_patterns"] = ["("]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid baseline_required_patterns regex", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(self.artifacts.exists())
+
+    def test_evidence_verifier_rejects_non_object_files_schema_without_traceback(self):
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+        manifest_path = self.artifacts / "evidence-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"] = None
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+
+        self.assertEqual(verified.returncode, 1)
+        self.assertIn("invalid evidence manifest schema", verified.stderr)
+        self.assertNotIn("Traceback", verified.stderr)
+
+
+    def test_prepare_rejects_external_symlink_inside_source_fixture(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as fixture_dir, tempfile.TemporaryDirectory() as outside_dir:
+            fixture = Path(fixture_dir)
+            shutil.copytree(ROOT / FIXTURE, fixture, dirs_exist_ok=True)
+            outside_file = Path(outside_dir) / "host-secret.txt"
+            outside_file.write_text("must not be copied into candidate workspace", encoding="utf-8")
+            (fixture / "unprotected-link.txt").symlink_to(outside_file)
+            data = json.loads(self.config.read_text(encoding="utf-8"))
+            data["fixture"] = fixture.relative_to(ROOT).as_posix()
+            self.config.write_text(json.dumps(data), encoding="utf-8")
+
+            result = self.cli(
+                "prepare", "--config", self.config, "--workspace", self.workspace,
+                "--artifacts", self.artifacts, "--agent", "test-agent",
+                "--model", "test-model", "--plan-file", self.plan,
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("symlink in fixture tree", result.stderr)
+            self.assertFalse(self.workspace.exists())
+            self.assertFalse(self.artifacts.exists())
+
+
+    def test_timed_out_baseline_is_blocked_even_if_124_is_configured(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = [
+            "{python}", "-u", "-c",
+            "print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)', flush=True); "
+            "print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)', flush=True); "
+            "import time; time.sleep(5)"
+        ]
+        data["timeout_seconds"] = 1
+        data["expected_baseline_exit_code"] = 124
+        data["baseline_expected_failures"] = [
+            "test_strips_and_lowercases", "test_rejects_non_string_input"
+        ]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(any("timeout" in error for error in run["integrity_errors"]))
+
+
+    def test_robustness_profile_accounts_for_all_eight_baseline_test_outcomes(self):
+        profile_path = ROOT / "examples/benchmark-profiles/python-robustness.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        acceptance_path = ROOT / FIXTURE / "acceptance_tests/test_username.py"
+        import ast
+        tree = ast.parse(acceptance_path.read_text(encoding="utf-8"))
+        test_names = {
+            node.name for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+        }
+        accounted = set(profile.get("baseline_expected_failures", [])) | set(
+            profile.get("baseline_expected_passes", [])
+        )
+        self.assertEqual(len(test_names), 8)
+        self.assertEqual(accounted, test_names)
+        self.assertEqual(set(profile["baseline_expected_failures"]), test_names)
+        self.assertEqual(profile.get("baseline_expected_passes", []), [])
+
+
+    def test_every_example_profile_accounts_for_each_baseline_test_outcome(self):
+        profiles = (
+            ("python-robustness.json", "robustness-project", "test_username.py"),
+            ("python-security.json", "security-project", "test_security.py"),
+            ("python-regression.json", "regression-project", "test_report.py"),
+            ("python-architecture.json", "architecture-project", "test_architecture.py"),
+            ("python-compatibility.json", "compatibility-project", "test_client.py"),
+        )
+        import ast
+        for profile_name, fixture_name, acceptance_name in profiles:
+            with self.subTest(profile=profile_name):
+                profile = json.loads(
+                    (ROOT / "examples/benchmark-profiles" / profile_name).read_text(encoding="utf-8")
+                )
+                acceptance = ROOT / "tests/fixtures" / fixture_name / "acceptance_tests" / acceptance_name
+                tree = ast.parse(acceptance.read_text(encoding="utf-8"))
+                test_names = {
+                    node.name for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+                }
+                expected_failures = set(profile.get("baseline_expected_failures", []))
+                expected_passes = set(profile.get("baseline_expected_passes", []))
+                self.assertFalse(expected_failures & expected_passes)
+                self.assertEqual(expected_failures | expected_passes, test_names)
+
+
+if __name__ == "__main__":
+    unittest.main()

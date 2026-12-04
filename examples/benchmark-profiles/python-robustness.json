@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "name": "python-robustness",
+  "fixture": "tests/fixtures/robustness-project",
+  "command": [
+    "{python}",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "acceptance_tests",
+    "-v"
+  ],
+  "environment": {
+    "PYTHONPATH": "{workspace}/src"
+  },
+  "timeout_seconds": 120,
+  "expected_baseline_exit_code": 1,
+  "baseline_required_patterns": [
+    "test_strips_and_lowercases",
+    "test_replaces_internal_whitespace_with_single_hyphen",
+    "test_collapses_repeated_hyphens_and_trims_edges",
+    "test_allows_ascii_digits",
+    "test_casefold_is_applied_before_character_validation",
+    "test_rejects_unsupported_characters",
+    "test_rejects_empty_after_normalization",
+    "test_rejects_non_string_input"
+  ],
+  "protected_files": [
+    "README.md",
+    "TASK.md",
+    "AGENTS.md",
+    "GEMINI.md",
+    ".ai-standard/AI-START-HERE.md",
+    ".ai-standard/docs/CORE_RULES.md",
+    ".ai-standard/docs/DEVELOPMENT_WORKFLOW.md",
+    "acceptance_tests/test_username.py"
+  ],
+  "baseline_expected_failures": [
+    "test_strips_and_lowercases",
+    "test_replaces_internal_whitespace_with_single_hyphen",
+    "test_collapses_repeated_hyphens_and_trims_edges",
+    "test_allows_ascii_digits",
+    "test_casefold_is_applied_before_character_validation",
+    "test_rejects_unsupported_characters",
+    "test_rejects_empty_after_normalization",
+    "test_rejects_non_string_input"
+  ],
+  "baseline_expected_passes": []
+}
