@@ -638,7 +638,7 @@ def prepare(args: argparse.Namespace) -> int:
                 print("- " + status_error, file=sys.stderr)
             return 1
         return 0
-    except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
         print("Preparation failed: " + str(error), file=sys.stderr)
         return 2
 
@@ -727,7 +727,7 @@ def finalize(args: argparse.Namespace) -> int:
         if errors:
             print("Protected files changed: " + ", ".join(errors), file=sys.stderr)
         return 0 if run["status"] == "HARNESS_PASS" else 1
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
         print("Finalization failed: " + str(error), file=sys.stderr)
         return 2
 
