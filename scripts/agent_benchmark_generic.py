@@ -6,6 +6,10 @@ import argparse
 import difflib
 import errno
 import hashlib
+try:
+    import fcntl
+except ImportError:  # Windows does not provide flock; finalization must fail closed.
+    fcntl = None
 import json
 import os
 import re
@@ -799,6 +803,36 @@ def validate_artifacts(path: Path, prepared: bool) -> None:
 
 
 
+
+def acquire_finalization_lock(artifacts: Path) -> int:
+    """Acquire a non-blocking exclusive lock on the real artifacts directory."""
+    if fcntl is None or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
+        raise RuntimeError("safe finalization locking is unavailable on this platform")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        directory_fd = os.open(artifacts, flags)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ValueError("artifacts must be a real directory, not a symbolic link") from error
+        raise
+    try:
+        opened = os.fstat(directory_fd)
+        if not stat.S_ISDIR(opened.st_mode):
+            raise ValueError("artifacts must be a real directory")
+        try:
+            fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("another finalization is already active for this artifacts directory") from error
+        current = os.stat(artifacts, follow_symlinks=False)
+        pinned = os.fstat(directory_fd)
+        if (not stat.S_ISDIR(current.st_mode)
+                or (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino)):
+            raise RuntimeError("artifacts directory identity changed while acquiring finalization lock")
+        return directory_fd
+    except BaseException:
+        os.close(directory_fd)
+        raise
+
 def prepared_evidence_hash(artifacts: Path, identity: dict) -> str:
     """Fingerprint prepare evidence and the run identity before handoff."""
     names = ("config.json", "manifest-before.json", "baseline.json",
@@ -896,6 +930,19 @@ def prepare(args: argparse.Namespace) -> int:
 
 def finalize(args: argparse.Namespace) -> int:
     try:
+        artifacts = external_dir(args.artifacts, "artifacts")
+        lock_fd = acquire_finalization_lock(artifacts)
+        try:
+            return _finalize_locked(args)
+        finally:
+            os.close(lock_fd)
+    except (OSError, ValueError, RuntimeError) as error:
+        print("Finalization failed: " + str(error), file=sys.stderr)
+        return 2
+
+
+def _finalize_locked(args: argparse.Namespace) -> int:
+    try:
         config, fixture, config_hash = load_config(args.config)
         workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, True)
@@ -922,6 +969,13 @@ def finalize(args: argparse.Namespace) -> int:
                 or baseline_status_errors(config, baseline_output)
                 or not re.search(rf"(?m)^Ran {len(config['baseline_expected_failures']) + len(config['baseline_expected_passes'])} tests? in ", baseline_output)):
             raise ValueError("baseline evidence does not satisfy configured failure contract")
+
+        # Persist the one-way transition before running candidate-controlled acceptance code.
+        # If the process crashes, a retry sees FINALIZING and cannot execute tests twice.
+        run["status"] = "FINALIZING"
+        run["finalization_started_at_ns"] = time.time_ns()
+        write_json(artifacts / "run.json", run)
+
         before = json.loads((artifacts / "manifest-before.json").read_text(encoding="utf-8"))
         if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
             raise ValueError("pre-run manifest schema is invalid")
