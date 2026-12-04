@@ -210,6 +210,24 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
                 run_command(self.config("print('must not run')"), self.workspace)
 
 
+    def test_required_mode_caps_private_tmpfs_size(self):
+        script = """
+import os
+from pathlib import Path
+
+stats = os.statvfs("/tmp")
+size_bytes = stats.f_blocks * stats.f_frsize
+if not 0 < size_bytes <= 8 * 1024 * 1024:
+    raise SystemExit("FAIL: private tmpfs size is not capped: " + str(size_bytes))
+Path("/tmp/tmpfs-size-probe.txt").write_text("bounded")
+print("PASS: private tmpfs has an explicit size ceiling")
+"""
+        config = self.config(script)
+        config["sandbox"]["tmpfs_bytes"] = 8 * 1024 * 1024
+        result = run_command(config, self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASS: private tmpfs has an explicit size ceiling", result.stdout)
+
     def test_required_mode_applies_per_process_limits_and_caps_captured_output(self):
         script = (
             "import resource; "
