@@ -107,8 +107,8 @@
 
 ## 9. Дополнительная сверка 2026-12-04
 
-- Актуальный PR #9 открыт, направлен в `main`, GitHub сообщает `mergeable=true` / `mergeable_state=clean`; HEAD — `4d9c23b867b3a677857d70d13df6063c8f4414bc`.
-- PR #9: 67 изменённых файлов, 2936 добавлений и 44 удаления относительно текущей `main`; 188 коммитов впереди, 0 позади. Это требует вдумчивого полного diff review перед любым решением о merge.
+- Актуальный PR #9 открыт, направлен в `main`, GitHub сообщает `mergeable=true` / `mergeable_state=clean`; HEAD — `9229b095fc1e9cbb8bf0cb9021fb3e2e531e8061` (на момент последней сверки 2026-12-04).
+- PR #9: 67 изменённых файлов, 2974 добавления и 44 удаления относительно текущей `main`; 188 коммитов впереди, 0 позади. Это требует вдумчивого полного diff review перед любым решением о merge.
 - Последний CI run #173: SUCCESS; job полностью завершён. Логи подтверждают 59 repository tests, 8 consumer acceptance tests и 5 consumer unit tests; runner также подтвердил неизменённый красный baseline и эталонную реализацию. Лог прямо указывает: это проверка механики benchmark, не результат испытания ИИ.
 - Ветка `main` и все 14 остальных видимых веток GitHub на момент проверки имеют `protected=false`. Интеграция не разрешает читать branch-protection settings (403), поэтому нельзя утверждать, какие правила защиты настроены вне доступного API. Рекомендация: отдельно включить защиту `main`, обязательный CI и запрет прямых push через настройки GitHub.
 - Workflow `.github/workflows/validate-docs.yml` имеет минимальное `permissions: contents: read`, использует `pull_request` (не `pull_request_target`), закрепляет `actions/checkout` на полном commit SHA и отключает `persist-credentials`. Проверен единственный workflow в дереве PR.
