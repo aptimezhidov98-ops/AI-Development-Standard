@@ -28,19 +28,19 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             source.mkdir(parents=True)
             acceptance.mkdir()
             marker = root / "sitecustomize-was-executed"
-            (source / "username.py").write_text("def normalize_username(value):\\n    return value\\n",
+            (source / "username.py").write_text("def normalize_username(value):\n    return value\n",
                                                 encoding="utf-8")
             (source / "sitecustomize.py").write_text(
-                "from pathlib import Path\\n"
-                f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\\n",
+                "from pathlib import Path\n"
+                f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n",
                 encoding="utf-8",
             )
             (acceptance / "test_candidate.py").write_text(
-                "import unittest\\n"
-                "from username import normalize_username\\n"
-                "class CandidateTest(unittest.TestCase):\\n"
-                "    def test_imports_candidate_code(self):\\n"
-                "        self.assertEqual(normalize_username('ok'), 'ok')\\n",
+                "import unittest\n"
+                "from username import normalize_username\n"
+                "class CandidateTest(unittest.TestCase):\n"
+                "    def test_imports_candidate_code(self):\n"
+                "        self.assertEqual(normalize_username('ok'), 'ok')\n",
                 encoding="utf-8",
             )
 
