@@ -91,22 +91,45 @@ def prepare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _tree_entries(root: Path) -> dict[str, tuple[str, str]]:
+    """Inventory files and symlinks without following symlink targets."""
+    entries: dict[str, tuple[str, str]] = {}
+    for current, directories, filenames in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        for name in list(directories):
+            path = current_path / name
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                entries[relative] = ("symlink", os.readlink(path))
+                directories.remove(name)
+        for name in filenames:
+            path = current_path / name
+            relative = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                entries[relative] = ("symlink", os.readlink(path))
+            elif path.is_file():
+                entries[relative] = ("file", path.read_text(encoding="utf-8", errors="replace"))
+    return entries
+
+
 def make_diff(workspace: Path, output: Path) -> list[str]:
     changed, chunks = [], []
-    paths = sorted(
-        {p.relative_to(FIXTURE).as_posix() for p in FIXTURE.rglob("*") if p.is_file()} |
-        {p.relative_to(workspace).as_posix() for p in workspace.rglob("*") if p.is_file()}
-    )
-    for relative in paths:
-        original, changed_file = FIXTURE / relative, workspace / relative
-        old = original.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True) if original.is_file() else []
-        new = changed_file.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True) if changed_file.is_file() else []
-        if old != new:
-            changed.append(relative)
-            chunks.extend(difflib.unified_diff(old, new, fromfile=f"a/{relative}", tofile=f"b/{relative}"))
+    original_entries = _tree_entries(FIXTURE)
+    changed_entries = _tree_entries(workspace)
+    for relative in sorted(set(original_entries) | set(changed_entries)):
+        old_entry = original_entries.get(relative)
+        new_entry = changed_entries.get(relative)
+        if old_entry == new_entry:
+            continue
+        changed.append(relative)
+        old_lines = ([f"[symlink] {old_entry[1]}\\n"] if old_entry and old_entry[0] == "symlink"
+                     else old_entry[1].splitlines(keepends=True) if old_entry else [])
+        new_lines = ([f"[symlink] {new_entry[1]}\\n"] if new_entry and new_entry[0] == "symlink"
+                     else new_entry[1].splitlines(keepends=True) if new_entry else [])
+        chunks.extend(difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{relative}",
+                                           tofile=f"b/{relative}"))
     output.write_text("".join(chunks), encoding="utf-8")
     return changed
-
 
 def finalize(args: argparse.Namespace) -> int:
     workspace = args.workspace.expanduser().absolute()
