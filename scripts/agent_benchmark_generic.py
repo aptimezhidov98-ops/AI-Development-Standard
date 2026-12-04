@@ -902,7 +902,7 @@ def _acquire_windows_finalization_lock(artifacts: Path):
         if not kernel32.GetFileInformationByHandle(directory_handle, ctypes.byref(info)):
             raise ctypes.WinError(ctypes.get_last_error())
         if not (info.dwFileAttributes & 0x10) or (info.dwFileAttributes & 0x400):
-            raise ValueError("artifacts must be a real directory, not a reparse point")
+            raise ValueError("artifacts must be a real directory, not a symbolic link or reparse point")
         file_id = (info.nFileIndexHigh << 32) | info.nFileIndexLow
         mutex_name = (
             "Local\\AgentBenchmarkFinalize-"
