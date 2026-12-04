@@ -217,6 +217,7 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
         "open_files": (16, 1024),
         "processes": (16, 1024),
         "cpu_quota_percent": (1, 800),
+        "tmpfs_bytes": (1024 * 1024, 1024 * 1024 * 1024),
         "max_output_bytes": (1024, 64 * 1024 * 1024),
     }
     unknown_limits = set(sandbox) - {"mode", "cgroup_mode"} - set(allowed_limits)
@@ -360,6 +361,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         "open_files": (16, 1024, 128),
         "processes": (16, 1024, 128),
         "cpu_quota_percent": (1, 800, 100),
+        "tmpfs_bytes": (1024 * 1024, 1024 * 1024 * 1024, 64 * 1024 * 1024),
         "max_output_bytes": (1024, 64 * 1024 * 1024, 8 * 1024 * 1024),
     }
     allowed_sandbox_keys = {"mode", "cgroup_mode"} | set(allowed_limits)
@@ -471,6 +473,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             "--ro-bind", "/lib64", "/lib64",
             "--proc", "/proc",
             "--dev", "/dev",
+            "--size", str(limits["tmpfs_bytes"]),
             "--tmpfs", "/tmp",
             "--dir", "/opt",
             "--dir", "/opt/benchmark",
