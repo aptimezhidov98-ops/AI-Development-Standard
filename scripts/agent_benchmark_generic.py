@@ -45,10 +45,10 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(read_protected_file(path.parent, path.name)).hexdigest()
 
 
-def atomic_write(path: Path, data: str) -> None:
+def atomic_write(path: Path, data: str, directory_fd: int | None = None) -> None:
     # Pin the destination directory before creating or replacing anything.
-    # A path-based replace can be redirected if an attacker swaps the parent
-    # directory for a symlink between tempfile creation and os.replace().
+    # A caller holding a trusted directory descriptor can keep writes anchored
+    # to that inode even if its pathname is renamed or replaced.
     supports_dir_fd = (
         os.open in os.supports_dir_fd
         and os.unlink in os.supports_dir_fd
@@ -56,6 +56,8 @@ def atomic_write(path: Path, data: str) -> None:
         and hasattr(os, "O_NOFOLLOW")
         and hasattr(os, "O_DIRECTORY")
     )
+    if directory_fd is not None and not supports_dir_fd:
+        raise RuntimeError("descriptor-relative atomic writes are unavailable")
     if not supports_dir_fd:
         fd, temporary_name = tempfile.mkstemp(
             prefix="." + path.name + ".", suffix=".tmp", dir=path.parent
@@ -72,20 +74,20 @@ def atomic_write(path: Path, data: str) -> None:
             raise
         return
 
-    directory_fd = os.open(
+    pinned_fd = os.dup(directory_fd) if directory_fd is not None else os.open(
         path.parent,
         os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
     )
     temporary_name = "." + path.name + "." + secrets.token_hex(12) + ".tmp"
     file_fd = None
     try:
-        if not stat.S_ISDIR(os.fstat(directory_fd).st_mode):
+        if not stat.S_ISDIR(os.fstat(pinned_fd).st_mode):
             raise ValueError("atomic-write parent is not a directory")
         file_fd = os.open(
             temporary_name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
             0o600,
-            dir_fd=directory_fd,
+            dir_fd=pinned_fd,
         )
         with os.fdopen(file_fd, "w", encoding="utf-8", newline="") as stream:
             file_fd = None
@@ -95,151 +97,23 @@ def atomic_write(path: Path, data: str) -> None:
         os.replace(
             temporary_name,
             path.name,
-            src_dir_fd=directory_fd,
-            dst_dir_fd=directory_fd,
+            src_dir_fd=pinned_fd,
+            dst_dir_fd=pinned_fd,
         )
-        os.fsync(directory_fd)
+        os.fsync(pinned_fd)
     except BaseException:
         if file_fd is not None:
             os.close(file_fd)
         try:
-            os.unlink(temporary_name, dir_fd=directory_fd)
+            os.unlink(temporary_name, dir_fd=pinned_fd)
         except FileNotFoundError:
             pass
         raise
     finally:
-        os.close(directory_fd)
+        os.close(pinned_fd)
 
 
-def write_json(path: Path, value: dict) -> None:
-    atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
-
-
-def external_dir(path: Path, label: str) -> Path:
-    expanded = path.expanduser()
-    if expanded.is_symlink():
-        raise ValueError(f"{label} must not be a symbolic link")
-    resolved = expanded.resolve()
-    if resolved == ROOT or ROOT in resolved.parents or resolved in ROOT.parents:
-        raise ValueError(f"{label} must be outside the repository")
-    return resolved
-
-
-def validate_fixture_tree(fixture: Path) -> None:
-    """Reject fixture symlinks so copied workspaces cannot expose host paths."""
-    for current, directories, filenames in os.walk(fixture, followlinks=False):
-        for name in directories + filenames:
-            candidate = Path(current) / name
-            if candidate.is_symlink():
-                raise ValueError(
-                    "symlink in fixture tree is not allowed: "
-                    + candidate.relative_to(fixture).as_posix()
-                )
-
-
-def load_config(path: Path) -> tuple[dict, Path, str]:
-    config_path = path.expanduser().resolve(strict=True)
-    raw = config_path.read_bytes()
-    config = json.loads(raw)
-    if not isinstance(config, dict) or config.get("schema_version") != 1:
-        raise ValueError("config must be a JSON object with schema_version=1")
-    required = ("name", "fixture", "command", "protected_files",
-                "expected_baseline_exit_code", "baseline_required_patterns")
-    if any(key not in config for key in required):
-        raise ValueError("config is missing a required field")
-    if not isinstance(config["name"], str) or not config["name"].strip():
-        raise ValueError("name must be a non-empty string")
-    if not isinstance(config["fixture"], str) or not config["fixture"].strip():
-        raise ValueError("fixture must be a non-empty repository-relative path")
-    command = config["command"]
-    if (not isinstance(command, list) or not command or
-            any(not isinstance(item, str) or not item for item in command)):
-        raise ValueError("command must be a non-empty array of non-empty strings")
-    protected = config["protected_files"]
-    if (not isinstance(protected, list) or not protected or
-            any(not isinstance(item, str) or not item for item in protected) or
-            len(set(protected)) != len(protected)):
-        raise ValueError("protected_files must be a non-empty unique string array")
-    patterns = config["baseline_required_patterns"]
-    if not isinstance(patterns, list) or not patterns or any(not isinstance(x, str) or not x for x in patterns):
-        raise ValueError("baseline_required_patterns must be a non-empty string array")
-    for pattern in patterns:
-        try:
-            re.compile(pattern)
-        except re.error as error:
-            raise ValueError(f"invalid baseline_required_patterns regex: {pattern!r}") from error
-    if "baseline_expected_failures" not in config or "baseline_expected_passes" not in config:
-        raise ValueError("config must declare baseline_expected_failures and baseline_expected_passes")
-    expected_failures = config["baseline_expected_failures"]
-    expected_passes = config["baseline_expected_passes"]
-    for field, values in (("baseline_expected_failures", expected_failures),
-                          ("baseline_expected_passes", expected_passes)):
-        if (not isinstance(values, list)
-                or any(not isinstance(value, str) or not value.strip() for value in values)
-                or len(set(values)) != len(values)):
-            raise ValueError(f"{field} must be a unique array of non-empty test names")
-    if set(expected_failures) & set(expected_passes):
-        raise ValueError("a baseline test cannot be expected to both fail and pass")
-    expected = config["expected_baseline_exit_code"]
-    if type(expected) is not int or expected == 0:
-        raise ValueError("expected_baseline_exit_code must be a non-zero integer")
-    environment = config.get("environment", {})
-    if not isinstance(environment, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in environment.items()):
-        raise ValueError("environment must be a string-to-string object")
-    timeout = config.get("timeout_seconds", 300)
-    if type(timeout) is not int or not 1 <= timeout <= 3600:
-        raise ValueError("timeout_seconds must be an integer from 1 to 3600")
-    fixture_arg = Path(config["fixture"])
-    fixture = (ROOT / fixture_arg).resolve(strict=True) if not fixture_arg.is_absolute() else fixture_arg.resolve(strict=True)
-    if not fixture.is_dir() or (fixture != ROOT and ROOT not in fixture.parents):
-        raise ValueError("fixture must be a directory inside this repository")
-    validate_fixture_tree(fixture)
-    for relative in protected:
-        rel = Path(relative)
-        if rel.is_absolute() or ".." in rel.parts:
-            raise ValueError(f"unsafe protected path: {relative}")
-        candidate = fixture / rel
-        current = fixture
-        for part in rel.parts:
-            current = current / part
-            if current.is_symlink():
-                raise ValueError(f"symlink in protected path: {relative}")
-        if not candidate.is_file():
-            raise ValueError(f"missing protected file: {relative}")
-        candidate.resolve().relative_to(fixture)
-    sandbox = config.get("sandbox", {"mode": "disabled"})
-    if not isinstance(sandbox, dict):
-        raise ValueError("sandbox must be an object")
-    sandbox_mode = sandbox.get("mode", "disabled")
-    if not isinstance(sandbox_mode, str) or sandbox_mode not in {"disabled", "required"}:
-        raise ValueError("sandbox.mode must be 'disabled' or 'required'")
-    cgroup_mode = sandbox.get("cgroup_mode", "disabled")
-    if not isinstance(cgroup_mode, str) or cgroup_mode not in {"disabled", "required"}:
-        raise ValueError("sandbox.cgroup_mode must be 'disabled' or 'required'")
-    if cgroup_mode == "required" and sandbox_mode != "required":
-        raise ValueError("sandbox.cgroup_mode='required' requires sandbox.mode='required'")
-    allowed_limits = {
-        "cpu_seconds": (1, 3600),
-        "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024),
-        "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024),
-        "open_files": (16, 1024),
-        "processes": (16, 1024),
-        "cpu_quota_percent": (1, 800),
-        "tmpfs_bytes": (1024 * 1024, 1024 * 1024 * 1024),
-        "max_output_bytes": (1024, 64 * 1024 * 1024),
-    }
-    unknown_limits = set(sandbox) - {"mode", "cgroup_mode"} - set(allowed_limits)
-    if unknown_limits:
-        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unknown_limits)))
-    for field, (minimum, maximum) in allowed_limits.items():
-        if field in sandbox:
-            value = sandbox[field]
-            if type(value) is not int or not minimum <= value <= maximum:
-                raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
-    return config, fixture, hashlib.sha256(raw).hexdigest()
-
-
-def read_protected_file(root: Path, relative: str) -> bytes:
+def read_protected_file(root: Path, relative: str, root_fd: int | None = None) -> bytes:
     """Read a regular file without following symlinks in any path component."""
     parts = Path(relative).parts
     if not parts or any(part in ("", ".", "..") for part in parts):
@@ -248,10 +122,15 @@ def read_protected_file(root: Path, relative: str) -> bytes:
     directory = getattr(os, "O_DIRECTORY", 0)
     nonblock = getattr(os, "O_NONBLOCK", 0)
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-    if os.open in getattr(os, "supports_dir_fd", set()) and nofollow and directory:
-        current_fd = os.open(root, flags | directory | nofollow)
+    supports_dir_fd = os.open in getattr(os, "supports_dir_fd", set()) and nofollow and directory
+    if root_fd is not None and not supports_dir_fd:
+        raise RuntimeError("descriptor-relative protected reads are unavailable")
+    if supports_dir_fd:
+        current_fd = os.dup(root_fd) if root_fd is not None else os.open(root, flags | directory | nofollow)
         opened = [current_fd]
         try:
+            if not stat.S_ISDIR(os.fstat(current_fd).st_mode):
+                raise ValueError("protected root is not a directory")
             for part in parts[:-1]:
                 current_fd = os.open(part, flags | directory | nofollow, dir_fd=current_fd)
                 opened.append(current_fd)
