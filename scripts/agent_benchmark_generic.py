@@ -10,10 +10,6 @@ try:
     import fcntl
 except ImportError:  # Windows uses a byte-range lock on a sibling lock file.
     fcntl = None
-try:
-    import msvcrt
-except ImportError:
-    msvcrt = None
 import json
 import os
 import re
