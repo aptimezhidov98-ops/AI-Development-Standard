@@ -8,8 +8,12 @@ import errno
 import hashlib
 try:
     import fcntl
-except ImportError:  # Windows does not provide flock; finalization must fail closed.
+except ImportError:  # Windows uses a byte-range lock on a sibling lock file.
     fcntl = None
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
 import json
 import os
 import re
@@ -805,33 +809,62 @@ def validate_artifacts(path: Path, prepared: bool) -> None:
 
 
 def acquire_finalization_lock(artifacts: Path) -> int:
-    """Acquire a non-blocking exclusive lock on the real artifacts directory."""
-    if fcntl is None or not hasattr(os, "O_DIRECTORY") or not hasattr(os, "O_NOFOLLOW"):
-        raise RuntimeError("safe finalization locking is unavailable on this platform")
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    try:
-        directory_fd = os.open(artifacts, flags)
-    except OSError as error:
-        if error.errno in (errno.ELOOP, errno.ENOTDIR):
-            raise ValueError("artifacts must be a real directory, not a symbolic link") from error
-        raise
-    try:
-        opened = os.fstat(directory_fd)
-        if not stat.S_ISDIR(opened.st_mode):
-            raise ValueError("artifacts must be a real directory")
+    """Acquire a non-blocking exclusive lock for one artifacts directory."""
+    if fcntl is not None and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
         try:
-            fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
+            directory_fd = os.open(artifacts, flags)
+        except OSError as error:
+            if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise ValueError("artifacts must be a real directory, not a symbolic link") from error
+            raise
+        try:
+            opened = os.fstat(directory_fd)
+            if not stat.S_ISDIR(opened.st_mode):
+                raise ValueError("artifacts must be a real directory")
+            try:
+                fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RuntimeError("another finalization is already active for this artifacts directory") from error
+            current = os.stat(artifacts, follow_symlinks=False)
+            pinned = os.fstat(directory_fd)
+            if (not stat.S_ISDIR(current.st_mode)
+                    or (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino)):
+                raise RuntimeError("artifacts directory identity changed while acquiring finalization lock")
+            return directory_fd
+        except BaseException:
+            os.close(directory_fd)
+            raise
+
+    if msvcrt is None:
+        raise RuntimeError("safe finalization locking is unavailable on this platform")
+    before = os.stat(artifacts, follow_symlinks=False)
+    if not stat.S_ISDIR(before.st_mode):
+        raise ValueError("artifacts must be a real directory, not a symbolic link")
+    lock_path = artifacts.parent / ("." + artifacts.name + ".finalize.lock")
+    if lock_path.is_symlink():
+        raise ValueError("finalization lock path must not be a symbolic link")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
+    lock_fd = os.open(lock_path, flags, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+            raise ValueError("finalization lock path is not a regular file")
+        if os.fstat(lock_fd).st_size == 0:
+            os.write(lock_fd, b"\\0")
+        os.lseek(lock_fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(lock_fd, msvcrt.LK_NBLCK, 1)
+        except OSError as error:
             raise RuntimeError("another finalization is already active for this artifacts directory") from error
         current = os.stat(artifacts, follow_symlinks=False)
-        pinned = os.fstat(directory_fd)
         if (not stat.S_ISDIR(current.st_mode)
-                or (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino)):
+                or (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino)):
             raise RuntimeError("artifacts directory identity changed while acquiring finalization lock")
-        return directory_fd
+        return lock_fd
     except BaseException:
-        os.close(directory_fd)
+        os.close(lock_fd)
         raise
+
 
 def prepared_evidence_hash(artifacts: Path, identity: dict) -> str:
     """Fingerprint prepare evidence and the run identity before handoff."""
@@ -970,18 +1003,19 @@ def _finalize_locked(args: argparse.Namespace) -> int:
                 or not re.search(rf"(?m)^Ran {len(config['baseline_expected_failures']) + len(config['baseline_expected_passes'])} tests? in ", baseline_output)):
             raise ValueError("baseline evidence does not satisfy configured failure contract")
 
-        # Persist the one-way transition before running candidate-controlled acceptance code.
-        # If the process crashes, a retry sees FINALIZING and cannot execute tests twice.
-        run["status"] = "FINALIZING"
-        run["finalization_started_at_ns"] = time.time_ns()
-        write_json(artifacts / "run.json", run)
-
         before = json.loads((artifacts / "manifest-before.json").read_text(encoding="utf-8"))
         if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
             raise ValueError("pre-run manifest schema is invalid")
         before_final = manifest(workspace, config["protected_files"])
         errors = [name for name in sorted(set(before["files"]) | set(before_final["files"]))
                   if before["files"].get(name) != before_final["files"].get(name)]
+
+        # Persist the one-way transition before running candidate-controlled acceptance code.
+        # If the process crashes, a retry sees FINALIZING and cannot execute tests twice.
+        run["status"] = "FINALIZING"
+        run["finalization_started_at_ns"] = time.time_ns()
+        write_json(artifacts / "run.json", run)
+
         if errors:
             after = before_final
             final = {"exit_code": None, "skipped": True, "reason": "protected files changed before acceptance"}
