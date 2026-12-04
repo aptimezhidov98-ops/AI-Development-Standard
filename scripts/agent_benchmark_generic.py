@@ -200,19 +200,26 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
             raise ValueError(f"missing protected file: {relative}")
         candidate.resolve().relative_to(fixture)
     sandbox = config.get("sandbox", {"mode": "disabled"})
-    if (not isinstance(sandbox, dict)
-            or sandbox.get("mode", "disabled") not in {"disabled", "required"}
-            ):
-        raise ValueError("sandbox must be an object with mode='disabled' or mode='required'")
+    if not isinstance(sandbox, dict):
+        raise ValueError("sandbox must be an object")
+    sandbox_mode = sandbox.get("mode", "disabled")
+    if not isinstance(sandbox_mode, str) or sandbox_mode not in {"disabled", "required"}:
+        raise ValueError("sandbox.mode must be 'disabled' or 'required'")
+    cgroup_mode = sandbox.get("cgroup_mode", "disabled")
+    if not isinstance(cgroup_mode, str) or cgroup_mode not in {"disabled", "required"}:
+        raise ValueError("sandbox.cgroup_mode must be 'disabled' or 'required'")
+    if cgroup_mode == "required" and sandbox_mode != "required":
+        raise ValueError("sandbox.cgroup_mode='required' requires sandbox.mode='required'")
     allowed_limits = {
         "cpu_seconds": (1, 3600),
         "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024),
         "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024),
         "open_files": (16, 1024),
         "processes": (16, 1024),
+        "cpu_quota_percent": (1, 800),
         "max_output_bytes": (1024, 64 * 1024 * 1024),
     }
-    unknown_limits = set(sandbox) - {"mode"} - set(allowed_limits)
+    unknown_limits = set(sandbox) - {"mode", "cgroup_mode"} - set(allowed_limits)
     if unknown_limits:
         raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unknown_limits)))
     for field, (minimum, maximum) in allowed_limits.items():
@@ -335,11 +342,14 @@ def final_status_errors(config: dict, output: str) -> list[str]:
 
 def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     sandbox = config.get("sandbox", {"mode": "disabled"})
-    if not isinstance(sandbox, dict) or sandbox.get("mode", "disabled") not in {"disabled", "required"}:
+    if not isinstance(sandbox, dict):
+        raise ValueError("sandbox must be an object")
+    sandbox_mode = sandbox.get("mode", "disabled")
+    if not isinstance(sandbox_mode, str) or sandbox_mode not in {"disabled", "required"}:
         raise ValueError("sandbox.mode must be 'disabled' or 'required'")
-    sandbox_required = sandbox.get("mode", "disabled") == "required"
+    sandbox_required = sandbox_mode == "required"
     cgroup_mode = sandbox.get("cgroup_mode", "disabled")
-    if cgroup_mode not in {"disabled", "required"}:
+    if not isinstance(cgroup_mode, str) or cgroup_mode not in {"disabled", "required"}:
         raise ValueError("sandbox.cgroup_mode must be 'disabled' or 'required'")
     if cgroup_mode == "required" and not sandbox_required:
         raise ValueError("sandbox.cgroup_mode='required' requires sandbox.mode='required'")
