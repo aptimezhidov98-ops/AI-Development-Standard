@@ -42,6 +42,7 @@ class SecurityArchitectureBenchmarkTests(unittest.TestCase):
                 )),
                 ("architecture-project", (
                     "test_domain_does_not_import_infrastructure_or_delivery",
+                    "test_domain_does_not_own_order_persistence_or_orchestration",
                     "test_order_creation_still_persists_outside_domain",
                 )),
             )
