@@ -55,12 +55,12 @@ Runner должен запускать candidate-код как недовере�
 - отдельный writable workspace;
 - отдельный временный каталог, если нужен;
 - явный environment allowlist;
-- лимиты wall-clock, CPU, memory, process count, output bytes, disk bytes и open files;
-- сетевой режим `disabled` по умолчанию;
+- обязательные положительные лимиты wall-clock, CPU, memory, process count, output bytes, disk bytes и open files; значения policy передаются backend и должны быть подтверждены как фактически применённые;
+- сетевой режим `disabled` по умолчанию; если включён выборочный egress, capability network isolation всё равно обязательна;
 - политика доступа к IPC/локальным сокетам;
 - ожидаемые выходные каталоги и допустимые типы артефактов.
 
-Результат должен включать: backend ID/version, host OS/version, применённые capabilities, exit status, timeout/termination reason, resource usage (если доступно), ограниченный stdout/stderr и manifest собранных артефактов. Ошибка применения обязательной политики — отдельный статус `SANDBOX_UNAVAILABLE`, не обычный benchmark failure и не PASS.
+Policy contract содержит явные положительные лимиты wall-clock, CPU, memory, process count, disk, output bytes и open files. Запрос хранит argv только как tuple аргументов, а environment фиксируется неизменяемой копией; это защищает целостность orchestration данных, но не заменяет проверку допустимых переменных и фактическую изоляцию ОС. Результат должен включать: backend ID/version, host OS/version, применённые capabilities, exit status, timeout/termination reason, resource usage (если доступно), ограниченный stdout/stderr и manifest собранных артефактов. Ошибка применения обязательной политики — отдельный статус `SANDBOX_UNAVAILABLE`, не обычный benchmark failure и не PASS.
 
 ## 4. Обязательная политика изоляции
 
