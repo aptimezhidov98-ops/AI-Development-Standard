@@ -8,8 +8,10 @@ never overwrites project-specific instruction adapters.
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +56,48 @@ def build_plan(target: Path) -> dict[Path, Path]:
     return plan
 
 
+def validate_destinations(target: Path, destinations: list[Path]) -> list[str]:
+    """Reject symlinks and file/directory collisions before touching the target."""
+    errors = []
+    for destination in destinations:
+        try:
+            relative = destination.relative_to(target)
+        except ValueError:
+            errors.append(f"Destination escapes target directory: {destination}")
+            continue
+
+        current = target
+        for index, part in enumerate(relative.parts):
+            current = current / part
+            if current.is_symlink():
+                errors.append(f"Refusing symlink in managed path: {current.relative_to(target)}")
+                break
+            if not current.exists():
+                continue
+            is_destination = index == len(relative.parts) - 1
+            if is_destination and not current.is_file():
+                errors.append(f"Expected a regular file, found another filesystem object: {current.relative_to(target)}")
+                break
+            if not is_destination and not current.is_dir():
+                errors.append(f"Expected a directory in managed path: {current.relative_to(target)}")
+                break
+    return errors
+
+
+def atomic_copy(source: Path, destination: Path) -> None:
+    """Replace one managed file atomically, without exposing a partial copy."""
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
+    )
+    os.close(descriptor)
+    temporary = Path(temporary_name)
+    try:
+        shutil.copy2(source, temporary)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def install(target: Path, force: bool = False, dry_run: bool = False,
             check: bool = False, update: bool = False) -> int:
     target = target.expanduser().resolve()
@@ -65,13 +109,20 @@ def install(target: Path, force: bool = False, dry_run: bool = False,
         return 2
 
     plan = build_plan(target)
+    path_errors = validate_destinations(target, list(plan))
+    if path_errors:
+        print("Installation stopped: unsafe or incompatible target paths were found.", file=sys.stderr)
+        for error in path_errors:
+            print(f"- {error}", file=sys.stderr)
+        return 5
+
     snapshot = {destination: source for destination, source in plan.items()
                 if destination.relative_to(target).as_posix() in SNAPSHOT_FILES}
     adapters = {destination: source for destination, source in plan.items()
                 if destination not in snapshot}
 
     if check:
-        missing = [dst for dst in plan if not dst.exists()]
+        missing = [dst for dst in plan if not dst.is_file()]
         # Compare the versioned snapshot byte-for-byte. Existing adapters are
         # project-owned and may be customized; only their presence is required.
         outdated = [dst for dst, src in snapshot.items()
@@ -117,7 +168,7 @@ def install(target: Path, force: bool = False, dry_run: bool = False,
         print(f"{action} {destination.relative_to(target)}")
         if not dry_run:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, destination)
+            atomic_copy(source, destination)
 
     if dry_run:
         print(f"Dry run complete: {len(write_plan)} managed files examined; no files written.")
