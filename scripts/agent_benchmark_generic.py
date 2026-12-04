@@ -829,6 +829,7 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 "TextTestRunner.__init__": getattr(unittest.TextTestRunner, "__init__", None),
                 "TextTestRunner._makeResult": getattr(unittest.TextTestRunner, "_makeResult", None),
                 "TextTestRunner.run": getattr(unittest.TextTestRunner, "run", None),
+                "TextTestResult.__init__": getattr(text_result_class, "__init__", None),
                 "TextTestResult.addSuccess": text_result_class.addSuccess,
                 "TextTestResult.addFailure": text_result_class.addFailure,
                 "TextTestResult.addError": text_result_class.addError,
@@ -880,7 +881,7 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             name for name, trusted in trusted_test_loader_state.items()
             if current_test_loader_methods()[name] is not trusted
         ]
-        mutated.extend("TestLoader." + name for name in mutated_loader if not name.startswith("defaultTestLoader."))
+        mutated.extend(mutated_loader)
         if mutated:
             print(
                 "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
