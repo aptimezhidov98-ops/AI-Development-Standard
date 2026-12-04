@@ -8,6 +8,8 @@ REQUIRED = [
     "README.md",
     "AGENTS.md",
     "GEMINI.md",
+    "CONTRIBUTING.md",
+    "CHANGELOG.md",
     "docs/AI_OPERATIONS.md",
     "docs/RELEASE_AND_RECOVERY.md",
     "docs/CORE_RULES.md",
@@ -48,6 +50,7 @@ REQUIRED_CONTENT = {
 }
 
 EXTRA_REQUIRED = [
+    ".gitignore",
     "templates/integration/AGENTS.md",
     "templates/integration/copilot-instructions.md",
     "templates/integration/GEMINI.md",
