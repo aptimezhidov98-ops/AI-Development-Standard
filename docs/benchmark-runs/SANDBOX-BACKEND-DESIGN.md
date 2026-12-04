@@ -34,7 +34,7 @@ Runner должен запускать candidate-код как недовере�
 4. **Артефакты отделены от candidate.** Каталог итоговых доказательств, ключи/манифесты и доверенная конфигурация не монтируются в sandbox на запись.
 5. **Никаких секретов в окружении candidate.** Backend получает минимальный allowlist переменных; секреты CI, GitHub token, домашний каталог и пользовательские credentials не передаются.
 6. **Возможности проверяются до запуска.** Runner записывает фактический backend, версию, платформу и применённые ограничения; декларация конфигурации не считается доказательством применения.
-7. **Никакого смешения платформ.** Каждая реализация backend имеет собственные тесты и заявленные версии ОС. Успех Linux CI не подтверждает Windows/macOS.
+7. **Никакого смешения платформ.** Каждая реализация backend имеет собственные тесты и заявленные версии ОС. Успех Linux CI не подтверждает Windows.
 
 ## 3. Контракт backend
 
@@ -118,11 +118,9 @@ Job Object нужен для управления группой процесс�
 
 Нужно отдельно проверить совместимость с вложенными Job Objects на поддерживаемых версиях Windows и в CI runner. Нельзя считать один Job Object достаточным доказательством изоляции файлов и сети.
 
-### 5.3 Другие платформы
+### 5.3 Неподдерживаемые платформы
 
-Поддерживаемые целевые платформы проекта для sandbox backend: **Linux и Windows**. macOS не входит в целевую матрицу, не требует прототипа, реализации или CI job.
-
-Любая платформа, кроме явно поддержанных Linux и Windows, имеет статус `unsupported` для запуска недоверенного candidate-кода. Обычный subprocess/process group не может автоматически считаться безопасным fallback.
+Поддерживаемые целевые платформы проекта для sandbox backend: **только Linux и Windows**. macOS и любые другие платформы находятся вне целевой матрицы и имеют статус `unsupported` для запуска недоверенного candidate-кода. Обычный subprocess/process group не может автоматически считаться безопасным fallback.
 
 ## 6. Жизненный цикл запуска
 
@@ -166,7 +164,7 @@ Job Object нужен для управления группой процесс�
 - Общий unit-test слой проверяет сериализацию policy, lifecycle, статусы и обработку ошибок backend.
 - Linux integration job запускается на поддерживаемом Linux runner с явно проверяемыми kernel/runtime capabilities.
 - Windows integration job запускается на Windows runner и проверяет Job Object + security token/AppContainer.
-- macOS integration job добавляется только после подтверждения подписанного sandbox/helper прототипа.
+- Отдельные integration jobs обязательны только для Linux и Windows; macOS не входит в проектный scope.
 - CI не должен silently skip обязательные security tests: отсутствие capability приводит к отдельному `UNSUPPORTED/INFRASTRUCTURE_FAILURE`, а не зелёному security gate.
 - Не запускать недоверенные fork PR с write permissions, secrets или privileged self-hosted runner.
 - Для внешнего недоверенного кода предпочтительна одноразовая VM с уничтожением после каждого запуска.
@@ -176,7 +174,7 @@ Job Object нужен для управления группой процесс�
 2. Реализовать backend interface и fake backend для unit tests, без изменения текущего runner path.
 3. Прототипировать Linux backend и adversarial tests.
 4. Добавить Windows backend и реальные Windows tests.
-5. Исследовать/прототипировать macOS backend; до подтверждения оставить unsupported.
+5. Подтвердить критерии поддержки Linux и Windows на соответствующих CI runners; остальные платформы оставить unsupported.
 6. Перевести runner на обязательный backend только после всех acceptance gates; сохранить явный trusted-fixture режим для тестов, где sandbox не нужна.
 7. Удалить или заблокировать небезопасный fallback для untrusted execution.
 
