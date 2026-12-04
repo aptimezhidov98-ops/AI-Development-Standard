@@ -173,11 +173,15 @@ def _tree_entries(root: Path) -> dict[str, tuple[str, str]]:
             if path.is_symlink():
                 entries[relative] = ("symlink", os.readlink(path))
                 directories.remove(name)
+            elif name == "__pycache__":
+                directories.remove(name)
         for name in filenames:
             path = current_path / name
             relative = path.relative_to(root).as_posix()
             if path.is_symlink():
                 entries[relative] = ("symlink", os.readlink(path))
+            elif name.endswith(".pyc"):
+                continue
             elif path.is_file():
                 entries[relative] = ("file", path.read_text(encoding="utf-8", errors="replace"))
     return entries
