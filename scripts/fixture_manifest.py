@@ -37,7 +37,7 @@ def build_manifest(fixture: Path) -> dict:
 
 
 def compare_manifests(expected: dict, actual: dict) -> list[str]:
-    if expected.get("schema_version") != 1 or not isinstance(expected.get("files"), dict):
+    if not isinstance(expected, dict) or expected.get("schema_version") != 1 or not isinstance(expected.get("files"), dict):
         return ["Invalid manifest schema."]
     expected_files = expected["files"]
     actual_files = actual["files"]
@@ -62,7 +62,7 @@ def main() -> int:
         if args.output:
             output = args.output.expanduser()
             output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(json.dumps(actual, ensure_ascii=False, indent=2) + "\\n",
+            output.write_text(json.dumps(actual, ensure_ascii=False, indent=2) + "\n",
                               encoding="utf-8")
             print(f"Manifest written: {output}")
             return 0
