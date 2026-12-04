@@ -84,6 +84,7 @@ class InstallerTests(unittest.TestCase):
             # its instruction adapters.
             self.assertEqual(install(target, update=True), 0)
             self.assertTrue((target / ".ai-standard/AI-START-HERE.md").is_file())
+            self.assertTrue((target / "GEMINI.md").is_file())
             self.assertEqual((target / "README.md").read_bytes(), original_readme)
             self.assertEqual((target / "src/app.py").read_bytes(), original_app)
             self.assertEqual((target / "AGENTS.md").read_bytes(), original_agents)
