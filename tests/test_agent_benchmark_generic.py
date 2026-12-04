@@ -378,5 +378,32 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             self.assertFalse(self.artifacts.exists())
 
 
+    def test_timed_out_baseline_is_blocked_even_if_124_is_configured(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = [
+            "{python}", "-u", "-c",
+            "print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)', flush=True); "
+            "print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)', flush=True); "
+            "import time; time.sleep(5)"
+        ]
+        data["timeout_seconds"] = 1
+        data["expected_baseline_exit_code"] = 124
+        data["baseline_expected_failures"] = [
+            "test_strips_and_lowercases", "test_rejects_non_string_input"
+        ]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(any("timeout" in error for error in run["integrity_errors"]))
+
+
 if __name__ == "__main__":
     unittest.main()
