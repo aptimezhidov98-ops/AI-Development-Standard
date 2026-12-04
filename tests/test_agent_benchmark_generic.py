@@ -1207,3 +1207,82 @@ def normalize_username(value):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_finalization_lock_excludes_a_second_process_and_releases_after_close(self):
+        import fcntl
+        from scripts.agent_benchmark_generic import acquire_finalization_lock
+
+        self.artifacts.mkdir()
+        lock_fd = acquire_finalization_lock(self.artifacts)
+        contender = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from pathlib import Path; "
+                "from scripts.agent_benchmark_generic import acquire_finalization_lock; "
+                "import sys; "
+                "try: acquire_finalization_lock(Path(sys.argv[1]))\n"
+                "except RuntimeError as error: "
+                "print(error); raise SystemExit(0)\n"
+                "raise SystemExit(3)",
+                str(self.artifacts),
+            ],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(contender.returncode, 0, contender.stdout + contender.stderr)
+        self.assertIn("another finalization is already active", contender.stdout)
+        os.close(lock_fd)
+
+        released = acquire_finalization_lock(self.artifacts)
+        os.close(released)
+
+    def test_finalization_lock_is_released_when_owner_process_is_killed(self):
+        import fcntl
+
+        self.artifacts.mkdir()
+        child_code = (
+            "import sys, time; from pathlib import Path; "
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock; "
+            "fd = acquire_finalization_lock(Path(sys.argv[1])); "
+            "print('LOCK_ACQUIRED', flush=True); time.sleep(60)"
+        )
+        child = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(self.artifacts)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "LOCK_ACQUIRED")
+            child.kill()
+            child.wait(timeout=10)
+            from scripts.agent_benchmark_generic import acquire_finalization_lock
+            released = acquire_finalization_lock(self.artifacts)
+            os.close(released)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+            if child.stdout:
+                child.stdout.close()
+            if child.stderr:
+                child.stderr.close()
+
+    def test_finalization_lock_rejects_symlinked_artifacts_directory(self):
+        from scripts.agent_benchmark_generic import acquire_finalization_lock
+
+        self.artifacts.mkdir()
+        alias = self.root / "artifacts-alias"
+        try:
+            alias.symlink_to(self.artifacts, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks are unavailable")
+
+        with self.assertRaisesRegex(ValueError, "real directory"):
+            acquire_finalization_lock(alias)
