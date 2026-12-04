@@ -202,6 +202,30 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
 
 
+    def test_acceptance_command_cannot_modify_protected_files_and_still_pass(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = [
+            "{python}", "-c",
+            "from pathlib import Path; import sys; "
+            "marker=Path('.benchmark-marker'); "
+            "exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\n"
+            "else: marker.write_text('baseline'); print('test_strips_and_lowercases test_rejects_non_string_input'); sys.exit(1)\")"
+        ]
+        data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        self.prepare()
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertFalse(final["skipped"])
+        self.assertIn("acceptance_tests/test_username.py", run["integrity_errors"])
+
+
     def test_tampered_fixture_and_rewritten_pre_run_manifest_are_rejected(self):
         self.prepare()
         target = self.workspace / "acceptance_tests/test_username.py"
