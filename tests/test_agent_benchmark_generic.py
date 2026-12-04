@@ -156,10 +156,12 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_security_and_regression_profiles_run_red_green_end_to_end(self):
         cases = (
-            ("python-security.json", "security-project", "secure_store.py"),
-            ("python-regression.json", "regression-project", "report.py"),
+            ("python-security.json", "security-project", "reference/secure_store.py", "src/secure_store.py"),
+            ("python-regression.json", "regression-project", "reference/report.py", "src/report.py"),
+            ("python-architecture.json", "architecture-project", "reference/domain/order.py", "src/domain/order.py"),
+            ("python-compatibility.json", "compatibility-project", "reference/client.py", "src/client.py"),
         )
-        for profile, fixture_name, module in cases:
+        for profile, fixture_name, reference_path, target_path in cases:
             with self.subTest(profile=profile):
                 workspace = self.root / (profile + "-workspace")
                 artifacts = self.root / (profile + "-artifacts")
@@ -173,8 +175,8 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
                 self.assertEqual(baseline["exit_code"], 1)
                 shutil.copy2(
-                    ROOT / "tests/fixtures" / fixture_name / "reference" / module,
-                    workspace / "src" / module,
+                    ROOT / "tests/fixtures" / fixture_name / reference_path,
+                    workspace / target_path,
                 )
                 finalized = self.cli(
                     "finalize", "--config", config, "--workspace", workspace,
