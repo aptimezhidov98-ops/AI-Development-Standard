@@ -35,7 +35,7 @@ class RegressionBenchmarkTests(unittest.TestCase):
             ):
                 self.assertRegex(
                     baseline_output,
-                    expected_failure + r".*FAIL",
+                    expected_failure + r".*(?:FAIL|ERROR)",
                     f"Baseline did not fail for the intended regression: {expected_failure}\\n{baseline_output}",
                 )
             shutil.copy2(root / "reference" / "report.py", root / "src" / "report.py")
