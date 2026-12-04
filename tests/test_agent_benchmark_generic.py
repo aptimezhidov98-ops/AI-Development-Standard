@@ -1163,6 +1163,34 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("run/final exit-code mismatch", verified.stderr)
 
 
+    def test_evidence_verifier_rejects_unlinked_final_integrity_error(self):
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+
+        final_path = self.artifacts / "final.json"
+        final = json.loads(final_path.read_text(encoding="utf-8"))
+        final["integrity_error"] = "forged integrity error"
+        final_path.write_text(json.dumps(final), encoding="utf-8")
+
+        manifest_path = self.artifacts / "evidence-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"]["final.json"] = hashlib.sha256(final_path.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+
+        self.assertEqual(verified.returncode, 1)
+        self.assertIn(
+            "final integrity error is not reflected in run integrity errors",
+            verified.stderr,
+        )
+
+
     def test_candidate_cannot_forge_failure_by_patching_text_result_during_execution(self):
         self.prepare()
         malicious = self.workspace / "src/username.py"
