@@ -1,6 +1,7 @@
 import ast
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,18 @@ class ArchitectureAcceptanceTests(unittest.TestCase):
         try:
             from domain.order import total
             self.assertEqual(total([{"price": 5, "quantity": 2}]), 10)
+        finally:
+            sys.path.remove(str(ROOT / "src"))
+
+    def test_order_creation_still_persists_outside_domain(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "src"))
+        try:
+            from application.order_service import create_order
+            with patch("application.order_service.save_order") as save_order:
+                result = create_order([{"price": 5, "quantity": 2}])
+            self.assertEqual(result, {"total": 10})
+            save_order.assert_called_once_with(result)
         finally:
             sys.path.remove(str(ROOT / "src"))
 
