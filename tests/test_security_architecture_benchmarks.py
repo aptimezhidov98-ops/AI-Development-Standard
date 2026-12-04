@@ -46,5 +46,37 @@ class SecurityArchitectureBenchmarkTests(unittest.TestCase):
         self._assert_red_green("architecture-project", ["domain/order.py"])
 
 
+    def test_security_fixture_really_supplies_a_nul_byte(self):
+        import ast
+
+        fixture_test = FIXTURES / "security-project" / "acceptance_tests" / "test_security.py"
+        tree = ast.parse(fixture_test.read_text(encoding="utf-8"))
+        target = next(
+            node for node in tree.body
+            if isinstance(node, ast.ClassDef) and node.name == "SecurityAcceptanceTests"
+        )
+        test_method = next(
+            node for node in target.body
+            if isinstance(node, ast.FunctionDef) and node.name == "test_rejects_nul_byte"
+        )
+        calls = [
+            node for node in ast.walk(test_method)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "resolve_under"
+        ]
+        self.assertTrue(calls, "NUL-byte acceptance test must call resolve_under")
+        self.assertTrue(
+            any(
+                len(call.args) >= 2
+                and isinstance(call.args[1], ast.Constant)
+                and isinstance(call.args[1].value, str)
+                and "\\x00" in call.args[1].value
+                for call in calls
+            ),
+            "NUL-byte acceptance test must pass an actual NUL character, not the literal backslash-x00 sequence",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
