@@ -204,6 +204,19 @@ def validate_artifacts(path: Path, prepared: bool) -> None:
                 raise ValueError("missing prepared artifact: " + name)
 
 
+
+def prepared_evidence_hash(artifacts: Path) -> str:
+    """Fingerprint immutable prepare-stage evidence before handing off the workspace."""
+    names = ("config.json", "manifest-before.json", "baseline.json",
+             "baseline.stdout.txt", "plan-before-run.md")
+    digest = hashlib.sha256()
+    for name in names:
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\\0")
+        digest.update((artifacts / name).read_bytes())
+        digest.update(b"\\0")
+    return digest.hexdigest()
+
 def prepare(args: argparse.Namespace) -> int:
     try:
         config, fixture, config_hash = load_config(args.config)
@@ -231,9 +244,11 @@ def prepare(args: argparse.Namespace) -> int:
         ]
         write_json(artifacts / "baseline.json", {"command": config["command"],
                     "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"]})
+        prepare_seal = prepared_evidence_hash(artifacts)
         write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
                     "profile": config["name"], "agent": args.agent, "model": args.model,
                     "source_fixture": str(fixture), "config_sha256": config_hash,
+                    "prepare_evidence_sha256": prepare_seal,
                     "workspace": str(workspace), "artifacts": str(artifacts)})
         matched = [pattern for pattern in config["baseline_required_patterns"]
                    if re.search(pattern, baseline.stdout, re.MULTILINE)]
@@ -264,6 +279,11 @@ def finalize(args: argparse.Namespace) -> int:
         run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
         if not isinstance(run, dict) or run.get("status") != "PREPARED":
             raise ValueError("run metadata is invalid or not PREPARED")
+        expected_prepare_seal = run.get("prepare_evidence_sha256")
+        if (not isinstance(expected_prepare_seal, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", expected_prepare_seal)
+                or prepared_evidence_hash(artifacts) != expected_prepare_seal):
+            raise ValueError("prepared evidence changed after handoff; refusing finalization")
         if (run.get("workspace") != str(workspace) or run.get("artifacts") != str(artifacts)
                 or run.get("source_fixture") != str(fixture) or run.get("config_sha256") != config_hash
                 or sha256(artifacts / "config.json") != config_hash):
