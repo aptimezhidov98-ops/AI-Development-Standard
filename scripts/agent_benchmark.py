@@ -271,7 +271,16 @@ def finalize(args: argparse.Namespace) -> int:
 
     try:
         _validate_artifact_directory(artifacts, require_prepared=True)
-    except ValueError as error:
+        unexpected_entries = {
+            entry.name for entry in artifacts.iterdir()
+            if entry.name not in ARTIFACT_FILES
+        }
+        if unexpected_entries:
+            raise ValueError(
+                "Unexpected entries in artifacts directory: "
+                + ", ".join(sorted(unexpected_entries))
+            )
+    except (OSError, ValueError) as error:
         print(f"Unsafe benchmark artifacts: {error}", file=sys.stderr)
         return 2
 
