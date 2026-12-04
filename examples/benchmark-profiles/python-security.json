@@ -35,5 +35,8 @@
     "test_rejects_nul_byte",
     "test_redacts_secret_from_error"
   ],
-  "baseline_expected_passes": []
+  "baseline_expected_passes": [],
+  "sandbox": {
+    "mode": "required"
+  }
 }
