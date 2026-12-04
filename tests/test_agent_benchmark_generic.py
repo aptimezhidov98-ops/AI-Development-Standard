@@ -476,9 +476,9 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "Ran 8 tests in 0.001s",
             "OK",
         ]
-        payload = "print(" + repr(fake_lines[0]) + ")\\n"
-        payload += "".join("print(" + repr(line) + ")\\n" for line in fake_lines[1:])
-        payload += "raise SystemExit(0)\\n"
+        payload = "print(" + repr(fake_lines[0]) + ")\n"
+        payload += "".join("print(" + repr(line) + ")\n" for line in fake_lines[1:])
+        payload += "raise SystemExit(0)\n"
         malicious.write_text(payload, encoding="utf-8")
 
         finalized = self.cli(
@@ -491,6 +491,11 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
         self.assertEqual(run["status"], "FAIL")
         self.assertNotEqual(run["status"], "HARNESS_PASS")
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertTrue(
+            "SystemExit: 0" in final_output or "ACCEPTANCE_EXECUTION_ABORTED" in final_output,
+            final_output,
+        )
         self.assertEqual(finalized.returncode, 1)
 
 
@@ -509,13 +514,13 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "Ran 8 tests in 0.001s",
             "OK",
         ]
-        payload = "\\nimport unittest\\n"
-        payload += "class ForgedResult:\\n    testsRun = 8\\n    def wasSuccessful(self): return True\\n"
-        payload += "class ForgedRunner:\\n    def __init__(self, *args, **kwargs): pass\\n"
-        payload += "    def run(self, suite):\\n"
-        payload += "".join("        print(" + repr(line) + ")\\n" for line in fake_lines)
-        payload += "        return ForgedResult()\\n"
-        payload += "unittest.TextTestRunner = ForgedRunner\\n"
+        payload = "\nimport unittest\n"
+        payload += "class ForgedResult:\n    testsRun = 8\n    def wasSuccessful(self): return True\n"
+        payload += "class ForgedRunner:\n    def __init__(self, *args, **kwargs): pass\n"
+        payload += "    def run(self, suite):\n"
+        payload += "".join("        print(" + repr(line) + ")\n" for line in fake_lines)
+        payload += "        return ForgedResult()\n"
+        payload += "unittest.TextTestRunner = ForgedRunner\n"
         malicious.write_text(
             malicious.read_text(encoding="utf-8") + payload,
             encoding="utf-8",
@@ -531,6 +536,8 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
         self.assertEqual(run["status"], "FAIL")
         self.assertNotEqual(run["status"], "HARNESS_PASS")
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertIn("FAILED (failures=", final_output)
         self.assertEqual(finalized.returncode, 1)
 
 if __name__ == "__main__":
