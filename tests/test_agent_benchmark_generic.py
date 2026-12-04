@@ -284,7 +284,16 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         )
         data["command"] = ["{python}", "-c", script]
         self.config.write_text(json.dumps(data), encoding="utf-8")
-        self.prepare()
+        prepared = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        baseline_output = (
+            (self.artifacts / "baseline.stdout.txt").read_text(encoding="utf-8")
+            if (self.artifacts / "baseline.stdout.txt").exists() else "(baseline output missing)"
+        )
+        self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr + baseline_output)
 
         finalized = self.cli(
             "finalize", "--config", self.config,
