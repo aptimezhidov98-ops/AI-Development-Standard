@@ -33,7 +33,7 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
             self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
             run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
-            self.assertEqual(run["status"], "PASS")
+            self.assertEqual(run["status"], "HARNESS_PASS")
             self.assertTrue(run["evidence_complete"])
             self.assertIn("src/username.py", run["changed_files"])
             self.assertTrue((artifacts / "final.stdout.txt").is_file())
