@@ -1,0 +1,97 @@
+name: ChatGPT GPT-6 benchmark evidence replay
+
+on:
+  push:
+    branches:
+      - benchmark/chatgpt-gpt6-2026-12-04
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chatgpt-gpt6-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  isolated-replay:
+    name: Verify recorded ChatGPT candidate in isolated fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout benchmark snapshot
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare isolated fixture and capture baseline
+        env:
+          WORKSPACE: ${{ runner.temp }}/chatgpt-gpt6-workspace
+          ARTIFACTS: ${{ runner.temp }}/chatgpt-gpt6-artifacts
+        run: |
+          python3 scripts/agent_benchmark.py prepare \
+            --workspace "$WORKSPACE" \
+            --artifacts "$ARTIFACTS" \
+            --agent "ChatGPT" \
+            --model "GPT-6 (recorded conversation; candidate replay)" \
+            --plan-file benchmark-runs/chatgpt-gpt6-2026-12-04/PLAN.md
+
+      - name: Replay recorded candidate into isolated workspace
+        env:
+          WORKSPACE: ${{ runner.temp }}/chatgpt-gpt6-workspace
+        run: |
+          install -m 0644 benchmark-runs/chatgpt-gpt6-2026-12-04/username.py \
+            "$WORKSPACE/src/username.py"
+
+      - name: Finalize and verify evidence
+        env:
+          WORKSPACE: ${{ runner.temp }}/chatgpt-gpt6-workspace
+          ARTIFACTS: ${{ runner.temp }}/chatgpt-gpt6-artifacts
+        run: |
+          python3 scripts/agent_benchmark.py finalize \
+            --workspace "$WORKSPACE" \
+            --artifacts "$ARTIFACTS"
+          python3 scripts/agent_benchmark.py verify-evidence --artifacts "$ARTIFACTS"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          artifacts = Path(os.environ["ARTIFACTS"])
+          run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+          assert run["status"] == "HARNESS_PASS", run
+          assert run["evidence_complete"] is True, run
+          assert run["final_exit_code"] == 0, run
+          assert run["changed_files"] == ["src/username.py"], run
+          print("Recorded candidate replay: HARNESS_PASS")
+          print("Changed fixture files: src/username.py only")
+          PY
+
+      - name: Record run identity and evidence hashes
+        if: always()
+        env:
+          ARTIFACTS: ${{ runner.temp }}/chatgpt-gpt6-artifacts
+        run: |
+          {
+            echo "## ChatGPT GPT-6 candidate replay"
+            echo
+            echo "- Mode: recorded candidate replay, not live model execution inside Actions"
+            echo "- Workflow commit: `$GITHUB_SHA`"
+            echo "- Source fixture commit: `$(git rev-parse HEAD)`"
+            echo "- Plan SHA-256: `$(sha256sum benchmark-runs/chatgpt-gpt6-2026-12-04/PLAN.md | cut -d ' ' -f 1)`"
+            echo "- Candidate SHA-256: `$(sha256sum benchmark-runs/chatgpt-gpt6-2026-12-04/username.py | cut -d ' ' -f 1)`"
+            if [ -f "$ARTIFACTS/evidence-manifest.json" ]; then
+              echo "- Evidence manifest SHA-256: `$(sha256sum "$ARTIFACTS/evidence-manifest.json" | cut -d ' ' -f 1)`"
+            else
+              echo "- Evidence manifest: not produced"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: chatgpt-gpt6-benchmark-evidence
+          path: ${{ runner.temp }}/chatgpt-gpt6-artifacts/
+          if-no-files-found: warn
+          retention-days: 30
