@@ -23,6 +23,7 @@ class FinalizationLockTests(unittest.TestCase):
         from scripts.agent_benchmark_generic import acquire_finalization_lock
         return acquire_finalization_lock(self.artifacts)
 
+    @unittest.skipUnless(os.name == "posix", "requires safe POSIX directory-descriptor locking")
     def test_second_process_is_rejected_and_lock_releases_after_close(self):
         lock_fd = self.acquire()
         contender_code = (
@@ -52,6 +53,7 @@ class FinalizationLockTests(unittest.TestCase):
         released_fd = self.acquire()
         release_finalization_lock(released_fd)
 
+    @unittest.skipUnless(os.name == "posix", "requires safe POSIX directory-descriptor locking")
     def test_lock_releases_when_owner_process_is_killed(self):
         child_code = (
             "import sys, time\n"
@@ -85,21 +87,14 @@ class FinalizationLockTests(unittest.TestCase):
                 child.stderr.close()
 
 
-    @unittest.skipUnless(os.name == "nt", "Windows directory-handle sharing semantics")
-    def test_pinned_directory_cannot_be_renamed_during_finalization(self):
-        from scripts.agent_benchmark_generic import release_finalization_lock
+    @unittest.skipUnless(os.name == "nt", "Windows fail-closed behavior")
+    def test_windows_finalization_lock_fails_closed(self):
+        from scripts.agent_benchmark_generic import acquire_finalization_lock
 
-        lock = self.acquire()
-        moved = self.root / "artifacts-moved"
-        try:
-            with self.assertRaises(OSError):
-                os.rename(self.artifacts, moved)
-        finally:
-            release_finalization_lock(lock)
+        with self.assertRaisesRegex(RuntimeError, "descriptor-relative finalization is unavailable"):
+            acquire_finalization_lock(self.artifacts)
 
-        os.rename(self.artifacts, moved)
-        os.rename(moved, self.artifacts)
-
+    @unittest.skipUnless(os.name == "posix", "requires POSIX no-follow directory opens")
     def test_symlinked_artifacts_directory_is_rejected(self):
         from scripts.agent_benchmark_generic import acquire_finalization_lock
 
