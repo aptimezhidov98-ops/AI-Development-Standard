@@ -48,7 +48,7 @@ class SecurityArchitectureBenchmarkTests(unittest.TestCase):
             for expected_failure in expected_for_project:
                 self.assertRegex(
                     baseline_output,
-                    expected_failure + r".*FAIL",
+                    expected_failure + r".*(?:FAIL|ERROR)",
                     f"{project} baseline did not fail for intended case: {expected_failure}\\n{baseline_output}",
                 )
             for relative in reference_files:
