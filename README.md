@@ -1,5 +1,7 @@
 # AI-Development-Standard
 
+- [Project status and continuation checkpoint](PROJECT_STATUS.md) — current state, fixed constraints, verified results and remaining work.
+
 **Универсальный стандарт разработки программного обеспечения с участием ИИ.**
 
 Стандарт задаёт воспроизводимый процесс, в котором ИИ выступает помощником архитектора и разработчика, а не источником автоматически доверенного кода. Он применим к веб-приложениям, Android/iOS, backend-системам, играм, инструментам автоматизации и специализированному ПО.
