@@ -725,30 +725,184 @@ def verify(args: argparse.Namespace) -> int:
 
 
 def run_acceptance_tests(args: argparse.Namespace) -> int:
-    """Run workspace acceptance tests while containing import-time SystemExit."""
+    """Run acceptance tests with result handling protected during execution."""
     try:
         workspace = args.workspace.expanduser().resolve(strict=True)
         if not workspace.is_dir():
             raise ValueError("workspace must be a directory")
         import unittest
+        import unittest.runner
 
         # Capture trusted entry points before importing candidate-controlled modules.
-        # Otherwise a module could replace TextTestRunner during discovery.
         discover_tests = unittest.defaultTestLoader.discover
         text_test_runner = unittest.TextTestRunner
+        text_result_class = unittest.runner.TextTestResult
+        test_result_class = unittest.TestResult
+        test_loader_class = unittest.TestLoader
+        default_test_loader = unittest.defaultTestLoader
+        def method_identity(method):
+            # Bound-method objects are recreated on attribute access; compare
+            # their stable owner/function pair instead of object identity.
+            return (
+                getattr(method, "__self__", None),
+                getattr(method, "__func__", method),
+            )
+
+        trusted_test_loader_setting_names = (
+            "testMethodPrefix",
+            "sortTestMethodsUsing",
+            "suiteClass",
+            "testNamePatterns",
+        )
+
+        def snapshot_setting(value):
+            if isinstance(value, list):
+                return ("list", tuple(value))
+            if isinstance(value, (str, int, float, bool, type(None))):
+                return ("value", value)
+            return ("identity", value)
+
+        def current_test_loader_settings():
+            settings = {
+                "TestLoader": unittest.TestLoader,
+                "defaultTestLoader": unittest.defaultTestLoader,
+            }
+            for name in trusted_test_loader_setting_names:
+                settings["TestLoader." + name] = snapshot_setting(
+                    getattr(test_loader_class, name, None)
+                )
+                settings["defaultTestLoader." + name] = snapshot_setting(
+                    getattr(default_test_loader, name, None)
+                )
+            return settings
+
+        trusted_test_loader_settings = current_test_loader_settings()
+
+        trusted_test_loader_method_names = (
+            "loadTestsFromTestCase",
+            "loadTestsFromModule",
+            "loadTestsFromName",
+            "loadTestsFromNames",
+            "getTestCaseNames",
+            "discover",
+            "_find_tests",
+            "_find_test_path",
+            "_get_name_from_path",
+            "_match_path",
+        )
+        trusted_test_loader_methods = {
+            name: method_identity(getattr(test_loader_class, name, None))
+            for name in trusted_test_loader_method_names
+        }
+        trusted_test_loader_instance_methods = {
+            name: method_identity(getattr(default_test_loader, name, None))
+            for name in trusted_test_loader_method_names
+        }
         trusted_unittest_methods = {
             "TestCase.run": unittest.TestCase.run,
             "TestCase.__call__": unittest.TestCase.__call__,
             "TestSuite.run": unittest.TestSuite.run,
-            "TestResult.addSuccess": unittest.TestResult.addSuccess,
-            "TestResult.addFailure": unittest.TestResult.addFailure,
-            "TestResult.addError": unittest.TestResult.addError,
-            "TestResult.wasSuccessful": unittest.TestResult.wasSuccessful,
-            "TextTestRunner": unittest.TextTestRunner,
-            "TextTestRunner.__init__": unittest.TextTestRunner.__init__,
-            "TextTestRunner._makeResult": unittest.TextTestRunner._makeResult,
-            "TextTestRunner.run": unittest.TextTestRunner.run,
+            "TestResult.addSuccess": test_result_class.addSuccess,
+            "TestResult.addFailure": test_result_class.addFailure,
+            "TestResult.addError": test_result_class.addError,
+            "TestResult.addSkip": test_result_class.addSkip,
+            "TestResult.addExpectedFailure": test_result_class.addExpectedFailure,
+            "TestResult.addUnexpectedSuccess": test_result_class.addUnexpectedSuccess,
+            "TestResult.wasSuccessful": test_result_class.wasSuccessful,
+            "TextTestRunner": text_test_runner,
+            "TextTestRunner.__init__": text_test_runner.__init__,
+            "TextTestRunner._makeResult": text_test_runner._makeResult,
+            "TextTestRunner.run": text_test_runner.run,
+            "TextTestResult.__init__": text_result_class.__init__,
+            "TextTestResult.addSuccess": text_result_class.addSuccess,
+            "TextTestResult.addFailure": text_result_class.addFailure,
+            "TextTestResult.addError": text_result_class.addError,
+            "TextTestResult.addSkip": text_result_class.addSkip,
+            "TextTestResult.addExpectedFailure": text_result_class.addExpectedFailure,
+            "TextTestResult.addUnexpectedSuccess": text_result_class.addUnexpectedSuccess,
+            "TextTestResult._write_status": getattr(text_result_class, "_write_status", None),
+            "TextTestResult.getDescription": text_result_class.getDescription,
+            "TextTestResult.printErrors": text_result_class.printErrors,
+            "TextTestResult.printErrorList": text_result_class.printErrorList,
         }
+
+        def current_test_loader_methods():
+            current = {
+                "TestLoader": unittest.TestLoader,
+                "defaultTestLoader": unittest.defaultTestLoader,
+            }
+            current.update({
+                name: method_identity(getattr(test_loader_class, name, None))
+                for name in trusted_test_loader_method_names
+            })
+            current.update({
+                "defaultTestLoader." + name: method_identity(getattr(default_test_loader, name, None))
+                for name in trusted_test_loader_method_names
+            })
+            return current
+
+        trusted_test_loader_state = {
+            "TestLoader": test_loader_class,
+            "defaultTestLoader": default_test_loader,
+            **trusted_test_loader_methods,
+            **{
+                "defaultTestLoader." + name: method
+                for name, method in trusted_test_loader_instance_methods.items()
+            },
+        }
+
+        def current_unittest_methods():
+            return {
+                "TestCase.run": unittest.TestCase.run,
+                "TestCase.__call__": unittest.TestCase.__call__,
+                "TestSuite.run": unittest.TestSuite.run,
+                "TestResult.addSuccess": test_result_class.addSuccess,
+                "TestResult.addFailure": test_result_class.addFailure,
+                "TestResult.addError": test_result_class.addError,
+                "TestResult.addSkip": test_result_class.addSkip,
+                "TestResult.addExpectedFailure": test_result_class.addExpectedFailure,
+                "TestResult.addUnexpectedSuccess": test_result_class.addUnexpectedSuccess,
+                "TestResult.wasSuccessful": test_result_class.wasSuccessful,
+                "TextTestRunner": unittest.TextTestRunner,
+                "TextTestRunner.__init__": getattr(unittest.TextTestRunner, "__init__", None),
+                "TextTestRunner._makeResult": getattr(unittest.TextTestRunner, "_makeResult", None),
+                "TextTestRunner.run": getattr(unittest.TextTestRunner, "run", None),
+                "TextTestResult.__init__": getattr(text_result_class, "__init__", None),
+                "TextTestResult.addSuccess": text_result_class.addSuccess,
+                "TextTestResult.addFailure": text_result_class.addFailure,
+                "TextTestResult.addError": text_result_class.addError,
+                "TextTestResult.addSkip": text_result_class.addSkip,
+                "TextTestResult.addExpectedFailure": text_result_class.addExpectedFailure,
+                "TextTestResult.addUnexpectedSuccess": text_result_class.addUnexpectedSuccess,
+                "TextTestResult._write_status": getattr(text_result_class, "_write_status", None),
+                "TextTestResult.getDescription": text_result_class.getDescription,
+                "TextTestResult.printErrors": text_result_class.printErrors,
+                "TextTestResult.printErrorList": text_result_class.printErrorList,
+            }
+
+        trusted_result_methods = {
+            "startTest": test_result_class.startTest,
+            "stopTest": test_result_class.stopTest,
+            "addSuccess": test_result_class.addSuccess,
+            "addFailure": test_result_class.addFailure,
+            "addError": test_result_class.addError,
+            "addSkip": test_result_class.addSkip,
+            "addExpectedFailure": test_result_class.addExpectedFailure,
+            "addUnexpectedSuccess": test_result_class.addUnexpectedSuccess,
+            "wasSuccessful": test_result_class.wasSuccessful,
+            "addSubTest": test_result_class.addSubTest,
+        }
+        trusted_write_status = getattr(text_result_class, "_write_status", None)
+        trusted_get_description = text_result_class.getDescription
+        trusted_print_errors = text_result_class.printErrors
+        trusted_print_error_list = text_result_class.printErrorList
+
+        def write_status(result, test, status):
+            if trusted_write_status is not None:
+                trusted_write_status(result, test, status)
+            else:
+                result.stream.writeln(status)
+                result.stream.flush()
 
         source = workspace / "src"
         if source.is_dir():
@@ -759,20 +913,21 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
         )
         mutated = [
             name for name, trusted in trusted_unittest_methods.items()
-            if {
-                "TestCase.run": unittest.TestCase.run,
-                "TestCase.__call__": unittest.TestCase.__call__,
-                "TestSuite.run": unittest.TestSuite.run,
-                "TestResult.addSuccess": unittest.TestResult.addSuccess,
-                "TestResult.addFailure": unittest.TestResult.addFailure,
-                "TestResult.addError": unittest.TestResult.addError,
-                "TestResult.wasSuccessful": unittest.TestResult.wasSuccessful,
-                "TextTestRunner": unittest.TextTestRunner,
-            "TextTestRunner.__init__": unittest.TextTestRunner.__init__,
-            "TextTestRunner._makeResult": unittest.TextTestRunner._makeResult,
-            "TextTestRunner.run": unittest.TextTestRunner.run,
-            }[name] is not trusted
+            if current_unittest_methods()[name] is not trusted
         ]
+        mutated_loader = [
+            name for name, trusted in trusted_test_loader_state.items()
+            if current_test_loader_methods()[name] != trusted
+        ]
+        mutated.extend(
+            name if name.startswith("defaultTestLoader.") else "TestLoader." + name
+            for name in mutated_loader
+        )
+        current_loader_settings = current_test_loader_settings()
+        mutated.extend(
+            name for name, trusted in trusted_test_loader_settings.items()
+            if current_loader_settings[name] != trusted
+        )
         if mutated:
             print(
                 "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
@@ -780,7 +935,161 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 86
-        result = text_test_runner(verbosity=2).run(suite)
+
+        class GuardedTextTestResult(text_result_class):
+            """Keep result recording on captured methods and detect live tampering."""
+
+            def __init__(self, *result_args, **result_kwargs):
+                trusted_unittest_methods["TextTestResult.__init__"](
+                    self, *result_args, **result_kwargs
+                )
+                self.integrity_errors = []
+
+            def _check_integrity(self, test=None):
+                changed = [
+                    name for name, trusted in trusted_unittest_methods.items()
+                    if current_unittest_methods()[name] is not trusted
+                ]
+                changed.extend(
+                    "TestLoader." + name
+                    for name, trusted in trusted_test_loader_state.items()
+                    if current_test_loader_methods()[name] != trusted
+                    and not name.startswith("defaultTestLoader.")
+                )
+                changed.extend(
+                    name for name, trusted in trusted_test_loader_state.items()
+                    if name.startswith("defaultTestLoader.")
+                    and current_test_loader_methods()[name] != trusted
+                )
+                current_loader_settings = current_test_loader_settings()
+                changed.extend(
+                    name for name, trusted in trusted_test_loader_settings.items()
+                    if current_loader_settings[name] != trusted
+                )
+                if changed and not self.integrity_errors:
+                    self.integrity_errors.extend(changed)
+                    self.shouldStop = True
+                return not changed
+
+            def startTest(self, test):
+                if not self._check_integrity(test):
+                    return
+                trusted_result_methods["startTest"](self, test)
+                if self.showAll:
+                    self.stream.write(trusted_get_description(self, test))
+                    self.stream.write(" ... ")
+                    self.stream.flush()
+                    if hasattr(self, "_newline"):
+                        self._newline = False
+                elif self.dots:
+                    self.stream.write(".")
+                    self.stream.flush()
+
+            def stopTest(self, test):
+                trusted_result_methods["stopTest"](self, test)
+                self._check_integrity(test)
+
+            def addSuccess(self, test):
+                if not self._check_integrity(test):
+                    return
+                trusted_result_methods["addSuccess"](self, test)
+                write_status(self, test, "ok")
+
+            def addFailure(self, test, err):
+                if not self._check_integrity(test):
+                    return
+                trusted_result_methods["addFailure"](self, test, err)
+                write_status(self, test, "FAIL")
+
+            def addError(self, test, err):
+                if not self._check_integrity(test):
+                    return
+                trusted_result_methods["addError"](self, test, err)
+                write_status(self, test, "ERROR")
+
+            def addSkip(self, test, reason):
+                if not self._check_integrity(test):
+                    return
+                trusted_result_methods["addSkip"](self, test, reason)
+                write_status(self, test, "skipped {0!r}".format(reason))
+
+            def addExpectedFailure(self, test, err):
+                if not self._check_integrity(test):
+                    return
+                trusted_result_methods["addExpectedFailure"](self, test, err)
+                self.stream.writeln("expected failure")
+                self.stream.flush()
+
+            def addUnexpectedSuccess(self, test):
+                if not self._check_integrity(test):
+                    return
+                trusted_result_methods["addUnexpectedSuccess"](self, test)
+                self.stream.writeln("unexpected success")
+                self.stream.flush()
+
+            def addSubTest(self, test, subtest, err):
+                if not self._check_integrity(test):
+                    return
+                if err is not None and self.showAll:
+                    status = "FAIL" if issubclass(err[0], subtest.failureException) else "ERROR"
+                    write_status(self, subtest, status)
+                elif err is not None and self.dots:
+                    self.stream.write("F" if issubclass(err[0], subtest.failureException) else "E")
+                    self.stream.flush()
+                trusted_result_methods["addSubTest"](self, test, subtest, err)
+
+            def wasSuccessful(self):
+                self._check_integrity()
+                return (
+                    not self.integrity_errors
+                    and trusted_result_methods["wasSuccessful"](self)
+                )
+
+            def printErrors(self):
+                trusted_print_errors(self)
+
+            def printErrorList(self, flavour, errors):
+                trusted_print_error_list(self, flavour, errors)
+
+        result = text_test_runner(
+            verbosity=2,
+            resultclass=GuardedTextTestResult,
+        ).run(suite)
+        if result.integrity_errors:
+            print(
+                "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during execution: "
+                + ", ".join(result.integrity_errors),
+                file=sys.stderr,
+            )
+            return 86
+        # A final check catches modifications made after the last result callback.
+        mutated_after_run = [
+            name for name, trusted in trusted_unittest_methods.items()
+            if current_unittest_methods()[name] is not trusted
+        ]
+        mutated_after_run.extend(
+            "TestLoader." + name
+            for name, trusted in trusted_test_loader_state.items()
+            if current_test_loader_methods()[name] != trusted
+            and not name.startswith("defaultTestLoader.")
+        )
+        mutated_after_run.extend(
+            name for name, trusted in trusted_test_loader_state.items()
+            if name.startswith("defaultTestLoader.")
+            and current_test_loader_methods()[name] != trusted
+        )
+        current_loader_settings = current_test_loader_settings()
+        mutated_after_run.extend(
+            name for name, trusted in trusted_test_loader_settings.items()
+            if current_loader_settings[name] != trusted
+        )
+        if mutated_after_run:
+            print(
+                "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during execution: "
+                + ", ".join(mutated_after_run),
+                file=sys.stderr,
+            )
+            return 86
         if result.testsRun == 0:
             print("ACCEPTANCE_EXECUTION_ABORTED: no tests were discovered", file=sys.stderr)
             return 86

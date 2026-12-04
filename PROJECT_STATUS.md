@@ -392,3 +392,73 @@
 - Добавлен regression test, который намеренно подменяет файл символьной ссылкой именно между классификацией и открытием и подтверждает fail-closed поведение.
 - CI для актуального HEAD должен подтвердить изменение; до его завершения результат считается непроверенным.
 - Это дополнительная защита целостности файлового аудита, а не sandbox для произвольного candidate-кода.
+
+
+## 33. Защита unittest result handling во время acceptance execution — 2026-12-04
+
+- Аудит обнаружил, что candidate-код мог изменить `unittest.runner.TextTestResult.addFailure` уже после discovery, во время вызова тестируемой функции. Подмена обработчика могла представить провалившийся assertion как успешный тест.
+- Добавлен regression test: во время второго вызова candidate-функция подменяет `TextTestResult.addFailure` на `addSuccess` и возвращает неверный результат, провоцируя реальное падение assertion.
+- Acceptance runner использует отдельный guarded result class и записывает результаты через ссылки на доверенные методы, захваченные до импорта candidate-кода. Конструктор `TextTestResult.__init__` также вызывается через захваченную ссылку, а не через динамический `super()`.
+- Перед discovery сохраняются критические методы `unittest.TestLoader` и соответствующие методы экземпляра `unittest.defaultTestLoader`. Их целостность проверяется сразу после discovery, на result callbacks, после каждого теста и после завершения suite. Обнаруженное изменение приводит к ненулевому `ACCEPTANCE_EXECUTION_ABORTED`; `HARNESS_PASS` не выдаётся.
+- Добавлены adversarial regression tests для подмены `TextTestResult.addFailure`, `TextTestResult.__init__`, `TestLoader.loadTestsFromModule` и `defaultTestLoader.getTestCaseNames`.
+- Follow-up аудит обнаружил обход через изменение `defaultTestLoader.suiteClass`: кастомный suite мог отмечать тесты успешными без выполнения assertions. Теперь до discovery сохраняются настройки `testMethodPrefix`, `sortTestMethodsUsing`, `suiteClass` и `testNamePatterns` на классе и экземпляре loader; проверки выполняются после discovery, во время execution и после suite. Добавлен adversarial regression test для подмены `suiteClass`.
+- CI #351 (ID `47365408662`) для предыдущего HEAD `a4f8f6275062627c52b987ef24c05a2d5718baaa` — SUCCESS: все 8 workflow steps прошли. Этот результат не подтверждает последующие изменения.
+- CI #530 (ID `47431220062`) для актуального HEAD `768b112c666cc6aae2d7cf9a4b49e62b69ddec97` — SUCCESS: все 8 workflow steps прошли; 101 repository tests, robustness baseline/reference (8 acceptance tests), 5 consumer acceptance tests и 5 consumer unit tests прошли. Включены новые adversarial tests для `TextTestResult.__init__` и `TestLoader`.
+- CI #534 (ID `47431799829`) для актуального HEAD `52392b71d26789bc4c609eabad4f0ffb97a158e0` — SUCCESS: все 8 workflow steps прошли; 102 repository tests, robustness baseline/reference (8 acceptance tests), 5 consumer acceptance tests и 5 consumer unit tests прошли. Новый тест подтвердил блокировку подмены `defaultTestLoader.suiteClass`.
+- Ограничение: защита закрывает обнаруженный путь подмены result handlers, но не превращает runner в sandbox и не гарантирует защиту от произвольного вмешательства в процесс. Для недоверенного кода требуется OS-level isolation.
+- Изменения находятся в отдельной ветке `fix/runner-result-integrity-guard` и Draft PR #11 поверх PR #10. PR #9, PR #10 и `main` не изменялись и не объединялись.
+
+## 34. Cross-platform process containment audit — 2026-12-05
+
+- Повторный аудит `run_command` подтвердил, что текущий процессный контроль платформенно неодинаков: POSIX запускает команду в отдельной session/process group и завершает группу; Windows и прочие non-POSIX платформы завершают только прямой процесс.
+- POSIX process group не защищает от потомка, который намеренно вызывает `setsid()` или иным образом выходит из группы. На Windows потомки могут пережить успешное завершение родительского процесса и продолжить изменять workspace. При timeout потомок, удерживающий унаследованные stdout/stderr handles, потенциально может задержать EOF во время последующего `communicate()`; это требует Windows regression test.
+- Текущий workflow `.github/workflows/validate-docs.yml` запускается только на `ubuntu-24.04`. Успешный Linux CI не подтверждает поведение Windows/macOS.
+- Зафиксирован план платформенных backend: Windows Job Object с назначением процесса до исполнения candidate-кода; Linux namespaces/container/cgroups; macOS поддерживаемая OS sandbox/container стратегия. Для неизвестных платформ — fail closed для недоверенного кода.
+- В этот коммит внесена только документация аудита и ограничения. Исполняемая реализация не менялась; sandbox не объявляется готовой.
+- Следующий технический этап: отдельное проектирование backend-контракта и тестов process-tree escape, inherited handles, timeout cleanup и filesystem/network/resource isolation. До появления backend runner допускается только для доверенных fixture в изолированной учётной записи.
+
+## 35. Sandbox Backend architecture — 2026-12-05
+
+- Добавлен проектный документ `docs/benchmark-runs/SANDBOX-BACKEND-DESIGN.md`: модель угроз, защищаемые активы, fail-closed правила, контракт backend, lifecycle запуска, требования к файловой системе/сети/секретам/ресурсам, платформенные варианты и adversarial test matrix.
+- Зафиксировано разделение управления процессами и OS-level isolation. Windows Job Object отвечает за process grouping/resource controls, но сам по себе не изолирует файловую систему и сеть; требуется restricted token и/или AppContainer.
+- Для Linux описана композиция rootless runtime, namespaces, cgroup v2, read-only mounts, network isolation, capabilities reduction, no_new_privs и seccomp. Seccomp отдельно не считается sandbox.
+- Для macOS не заявляется универсальный CLI backend: сначала нужен подтверждённый прототип на поддерживаемом механизме App Sandbox/подписанного helper и adversarial tests. До этого платформа unsupported для untrusted execution.
+- Утверждён принцип fail closed: отсутствие backend/capability или ошибка применения policy запрещает запуск недоверенного кода; fallback на обычный subprocess запрещён.
+- Этот этап — архитектурная спецификация и threat model. Исполняемый код runner не менялся; sandbox не реализована и не считается готовой.
+- Следующий шаг: отдельный backend interface + fake backend для unit tests, затем Linux prototype и adversarial integration tests. Windows/macOS подключать только после платформенных тестов.
+- Официальные платформенные источники и ограничения перечислены в самом design document.
+
+## 36. Уточнение целевых платформ sandbox — 2026-12-05
+
+- По решению пользователя macOS полностью исключена из объёма проекта: не проектировать, не реализовывать и не тестировать macOS backend; отдельный macOS CI job не нужен.
+- Целевая матрица OS-level Sandbox Backend ограничена двумя платформами: Linux и Windows.
+- Все остальные платформы, включая macOS, имеют статус `unsupported` для запуска недоверенного candidate-кода; небезопасный subprocess fallback запрещён.
+- Обновлён `docs/benchmark-runs/SANDBOX-BACKEND-DESIGN.md`: удалены macOS-специфичные требования и ссылки на Apple, уточнены платформа/CI scope.
+- Следующий этап реализации: общий backend contract + fake backend, затем Linux и Windows backend с отдельными adversarial tests на каждой целевой ОС.
+
+
+## 37. Sandbox backend contract и fake lifecycle backend — 2026-12-05
+
+- Добавлен модуль `scripts/sandbox_backend.py` с типизированным контрактом `SandboxBackend`, policy/request/capabilities и структурами результата, handle, termination и artifact manifest.
+- Добавлен `FakeSandboxBackend` для unit tests. Он только моделирует переходы lifecycle, не запускает переданный argv и всегда сообщает `isolation_enforced=False`; fake не может считаться sandbox или использоваться для запуска недоверенного кода.
+- Добавлен отдельный набор `tests/test_sandbox_backend.py` для контракта, последовательности lifecycle, некорректных переходов и валидации входных параметров.
+- Текущий `agent_benchmark_generic.py` пока не подключён к backend interface. Это намеренно: до появления и проверки реальных Linux и Windows backend нельзя менять execution path и допускать fallback на обычный subprocess для untrusted execution.
+- Целевые платформы остаются только Linux и Windows. macOS не проектируется, не реализуется и не тестируется.
+- Следующий этап: получить CI для нового контракта; затем реализовать Linux backend с проверкой реальных kernel/runtime capabilities и adversarial integration tests. Windows backend и отдельный Windows CI остаются обязательными до включения sandbox enforcement.
+
+
+## 38. Ужесточение lifecycle-контракта sandbox backend — 2026-12-05
+
+- Добавлены regression tests для запрещённых переходов fake backend: запуск после termination, ожидание после termination и cleanup, пока выполнение может оставаться активным.
+- Fake backend теперь отклоняет эти переходы через `InvalidLifecycleError`; cleanup разрешён только после завершения/termination и остаётся идемпотентным.
+- Это тестирование orchestration-контракта, а не проверка OS-изоляции. Fake backend по-прежнему не исполняет argv и сообщает `isolation_enforced=False`.
+- Следующий этап остаётся прежним: Linux backend с реальным применением namespaces/filesystem/network/process/resource limits и adversarial integration tests; до этого runner не переводится на untrusted execution.
+
+
+## 39. Уточнение policy и immutable execution request — 2026-12-05
+
+- В `SandboxPolicy` добавлены явные положительные лимиты wall-clock, CPU, памяти, PID/process count, диска, stdout/stderr output и open files.
+- Валидация policy отклоняет невалидные/нулевые лимиты, повторяющиеся capabilities и включение сети без обязательной capability network isolation.
+- `ExecutionRequest` теперь требует argv именно как непустой tuple непустых строк, проверяет NUL и валидность environment keys/values, а окружение копируется в read-only mapping.
+- Добавлены unit tests для resource policy, сетевой capability, tuple argv и невозможности изменить environment через исходный словарь.
+- Это уточнение контракта, не применение лимитов на ОС. До реализации Linux/Windows backend и adversarial CI фактическая изоляция отсутствует.

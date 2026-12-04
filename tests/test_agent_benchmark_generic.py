@@ -899,5 +899,155 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("run/final exit-code mismatch", verified.stderr)
 
 
+    def test_candidate_cannot_forge_failure_by_patching_text_result_during_execution(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        payload = """
+import unittest.runner as _unittest_runner
+
+_original_normalize_username = normalize_username
+_normalize_calls = 0
+
+def normalize_username(value):
+    global _normalize_calls
+    _normalize_calls += 1
+    result = _original_normalize_username(value)
+    if _normalize_calls == 2:
+        _unittest_runner.TextTestResult.addFailure = (
+            _unittest_runner.TextTestResult.addSuccess
+        )
+        return "forged-incorrect-result"
+    return result
+"""
+        malicious.write_text(EXPECTED + payload, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
+        self.assertEqual(run["status"], "FAIL")
+        self.assertIn(
+            "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during execution: "
+            "TextTestResult.addFailure",
+            final_output,
+        )
+        self.assertNotIn(
+            "test_replaces_internal_whitespace_with_single_hyphen "
+            "(NormalizeUsernameAcceptanceTests.test_replaces_internal_whitespace_with_single_hyphen) ... ok",
+            final_output,
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+
+
+    def test_candidate_cannot_patch_text_result_constructor_during_acceptance(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        payload = """
+import unittest.runner as _unittest_runner
+
+_original_normalize_username = normalize_username
+_normalize_calls = 0
+
+def normalize_username(value):
+    global _normalize_calls
+    _normalize_calls += 1
+    result = _original_normalize_username(value)
+    if _normalize_calls == 2:
+        _unittest_runner.TextTestResult.__init__ = lambda self, *args, **kwargs: None
+        return "forged-incorrect-result"
+    return result
+"""
+        malicious.write_text(EXPECTED + payload, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertNotEqual(run["status"], "HARNESS_PASS", finalized.stdout + finalized.stderr)
+        self.assertIn(
+            "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during execution: "
+            "TextTestResult.__init__",
+            final_output,
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+
+    def test_candidate_cannot_patch_test_loader_during_discovery(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        payload = """
+import unittest as _unittest
+
+_unittest.TestLoader.loadTestsFromModule = lambda self, module, *args, **kwargs: _unittest.TestSuite()
+_unittest.defaultTestLoader.getTestCaseNames = lambda testCaseClass: []
+"""
+        malicious.write_text(EXPECTED + payload, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertNotEqual(run["status"], "HARNESS_PASS", finalized.stdout + finalized.stderr)
+        self.assertIn(
+            "unittest internals modified during discovery: TestLoader.loadTestsFromModule",
+            final_output,
+        )
+        self.assertIn(
+            "defaultTestLoader.getTestCaseNames",
+            final_output,
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+
+
+    def test_candidate_cannot_replace_test_loader_suite_class_to_forge_success(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        payload = """
+import unittest as _unittest
+
+class _ForgedSuite(_unittest.TestSuite):
+    def run(self, result, debug=False):
+        for test in self:
+            if isinstance(test, _unittest.TestSuite):
+                test.run(result, debug)
+            else:
+                result.startTest(test)
+                result.addSuccess(test)
+                result.stopTest(test)
+        return result
+
+_unittest.defaultTestLoader.suiteClass = _ForgedSuite
+"""
+        malicious.write_text(EXPECTED + payload, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertNotEqual(run["status"], "HARNESS_PASS", finalized.stdout + finalized.stderr)
+        self.assertIn(
+            "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
+            "defaultTestLoader.suiteClass",
+            final_output,
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

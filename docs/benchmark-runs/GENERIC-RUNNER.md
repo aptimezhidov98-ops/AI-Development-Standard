@@ -97,6 +97,25 @@ On POSIX platforms with directory-descriptor support, atomic writes pin the dest
 
 On POSIX, each benchmark command runs in a dedicated process group. The runner terminates remaining group members both after the command leader exits and when the command times out, preventing ordinary background descendants from continuing to write through the inherited process group. This does not contain descendants that deliberately create a new session/process group. On non-POSIX platforms the compatibility path currently terminates only the direct process; use an OS sandbox/job-object based executor for stronger process-tree containment.
 
+#### Cross-platform execution containment audit
+
+The current executor is **not a security boundary** and its process-tree guarantees differ by platform:
+
+| Platform | Current behavior | Security consequence |
+|---|---|---|
+| Linux | Starts a new session and kills the invocation process group after completion or timeout | Ordinary descendants in that group are stopped. A descendant that deliberately calls `setsid()` or otherwise escapes the group is not contained. |
+| Windows | Uses the compatibility path and terminates only the direct child process | Descendants may survive a successful command and continue changing the workspace. On timeout, a descendant retaining inherited stdout/stderr handles may also delay pipe EOF while the parent is waiting in `communicate()`; this needs a Windows-specific regression test. |
+| Other platforms | No backend support is claimed; untrusted execution must be rejected. | No process-tree or sandbox guarantee is made. |
+
+The repository's current GitHub Actions workflow runs on `ubuntu-24.04` only. Its green result therefore does not validate Windows behavior.
+
+Do not describe the current executor as a sandbox. Before claiming cross-platform process containment, add a platform backend and CI coverage:
+- Windows: a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, with the child assigned before untrusted code can execute (avoid a post-spawn assignment race).
+- Linux: a dedicated container or namespace/cgroup-based executor with explicit filesystem, network, process and resource limits; process groups alone are insufficient.
+- Other platforms: fail closed for untrusted execution until a reviewed backend exists.
+
+Each backend needs adversarial tests for a child that outlives its parent, a child that redirects standard handles, timeout cleanup, and an attempted escape from the containment boundary. Until then, label the generic runner as a trusted-fixture benchmark harness only.
+
 
 Evidence verification reads the manifest, run/final metadata, and hashed artifact files through a no-follow regular-file reader. On POSIX, each path component is opened relative to a pinned directory descriptor; the root directory itself is also opened with no-follow semantics. File identity and metadata are checked before and after reading. Platforms lacking these primitives use a documented weaker path-based fallback.
 
@@ -104,3 +123,16 @@ Evidence verification reads the manifest, run/final metadata, and hashed artifac
 ### Workspace diff reads and symlink races
 
 Workspace diff collection treats directory-walk metadata as advisory only. Regular-file contents are reopened through the same descriptor-relative, no-follow reader used for protected evidence files. If a candidate swaps a file for a symlink between classification and opening, diff collection fails closed rather than reading the symlink target. This reduces a filesystem race; it does not make candidate execution a security sandbox.
+
+
+### Acceptance result-handler and discovery integrity
+
+The runner captures trusted `unittest.TestResult`, `TextTestResult`, and `TestLoader` methods before importing candidate-controlled modules. The guarded result class initializes itself through the captured `TextTestResult.__init__` reference and records outcomes through captured result methods rather than dynamically resolving mutable handlers. Before each result callback, after each test, and after the suite completes, the runner checks protected unittest runner/result methods.
+
+The runner also snapshots critical `TestLoader` class methods and the corresponding methods on `unittest.defaultTestLoader` before discovery. It checks them immediately after discovery and during acceptance execution. A detected change stops acceptance and returns a non-zero `ACCEPTANCE_EXECUTION_ABORTED` result; it can never produce `HARNESS_PASS`. It also snapshots the loader configuration that controls test selection and execution (`testMethodPrefix`, `sortTestMethodsUsing`, `suiteClass`, and `testNamePatterns`) on both the class and default loader instance. This prevents a candidate import from swapping in a custom suite that reports tests successful without running their assertions.
+
+Regression tests attempt to replace `TextTestResult.addFailure` and `TextTestResult.__init__` during candidate execution, and to replace `TestLoader.loadTestsFromModule` plus `defaultTestLoader.getTestCaseNames` during discovery. The runner must reject each modified runtime before accepting a successful result.
+
+This is defense-in-depth for the known result-handler and loader-mutation paths, not a sandbox. Arbitrary code in the same process can still interfere with other process state, and a sufficiently hostile candidate may attempt transient changes or other unguarded runtime manipulation. Run only trusted fixtures and use an OS-level sandbox for genuinely untrusted code.
+
+The proposed OS-level isolation contract, threat model, platform-specific design, and adversarial acceptance matrix are documented in [SANDBOX-BACKEND-DESIGN.md](SANDBOX-BACKEND-DESIGN.md). This is a design proposal only; no sandbox backend is implemented yet.
