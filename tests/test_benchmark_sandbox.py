@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.agent_benchmark_generic import acquire_finalization_lock, load_config, prepare, run_command
+from scripts.agent_benchmark_generic import acquire_finalization_lock, finalize, load_config, prepare, run_command
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -707,6 +707,34 @@ class FinalizationLockTests(unittest.TestCase):
         self.assertEqual(recovered.stdout.readline().strip(), "LOCKED")
         recovered.kill()
         recovered.wait(timeout=5)
+
+    def test_finalize_refuses_to_replay_a_crashed_finalizing_run(self):
+        workspace = Path(self.temp.name) / "workspace"
+        workspace.mkdir()
+        config = ROOT / "examples/benchmark-profiles/python-robustness.json"
+        names = (
+            "run.json",
+            "config.json",
+            "manifest-before.json",
+            "baseline.json",
+            "baseline.stdout.txt",
+            "plan-before-run.md",
+        )
+        for name in names:
+            path = self.artifacts / name
+            if name == "run.json":
+                path.write_text(json.dumps({"status": "FINALIZING"}), encoding="utf-8")
+            else:
+                path.write_text("placeholder\\n", encoding="utf-8")
+        args = argparse.Namespace(config=config, workspace=workspace, artifacts=self.artifacts)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            status = finalize(args)
+        self.assertEqual(status, 2)
+        self.assertIn("not PREPARED", stderr.getvalue())
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "FINALIZING")
+        self.assertFalse((self.artifacts / "evidence-manifest.json").exists())
 
     def test_lock_rejects_a_symlink_artifacts_directory(self):
         link = Path(self.temp.name) / "artifacts-link"
