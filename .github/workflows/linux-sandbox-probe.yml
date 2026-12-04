@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/linux-sandbox-probe.yml"
       - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
+      - "docs/benchmark-runs/GENERIC-RUNNER.md"
       - "scripts/agent_benchmark_generic.py"
       - "tests/test_benchmark_sandbox.py"
   pull_request:
@@ -211,3 +212,5 @@ jobs:
 
       - name: Test the benchmark runner's required Bubblewrap mode
         run: python3 -m unittest discover -s tests -p test_benchmark_sandbox.py -v
+      - name: Run the complete repository unit-test suite
+        run: python3 -m unittest discover -s tests -v
