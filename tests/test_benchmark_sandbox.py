@@ -310,5 +310,26 @@ print("PASS: runtime and host system paths are not writable")
         )
 
 
+    def test_required_mode_blocks_nested_user_namespace_creation(self):
+        script = """
+import ctypes
+import errno
+
+libc = ctypes.CDLL(None, use_errno=True)
+result = libc.unshare(0x10000000)  # CLONE_NEWUSER
+if result == 0:
+    raise SystemExit("FAIL: candidate created a nested user namespace")
+
+error = ctypes.get_errno()
+if error not in (errno.EPERM, errno.ENOSPC, errno.EUSERS):
+    raise SystemExit("FAIL: unexpected unshare errno: " + str(error))
+
+print("PASS: nested user namespace creation is blocked")
+"""
+        result = run_command(self.config(script), self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASS: nested user namespace creation is blocked", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
