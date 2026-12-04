@@ -68,6 +68,9 @@ class SandboxConfigValidationTests(unittest.TestCase):
             ({"mode": "required", "cgroup_mode": "required", "cpu_quota_percent": 0}, "cpu_quota_percent"),
             ({"mode": "required", "cgroup_mode": "required", "cpu_quota_percent": 801}, "cpu_quota_percent"),
             ({"mode": "required", "cgroup_mode": "required", "cpu_quota_percent": True}, "cpu_quota_percent"),
+            ({"mode": "required", "tmpfs_bytes": 1024 * 1024 - 1}, "tmpfs_bytes"),
+            ({"mode": "required", "tmpfs_bytes": 1024 * 1024 * 1024 + 1}, "tmpfs_bytes"),
+            ({"mode": "required", "tmpfs_bytes": True}, "tmpfs_bytes"),
         )
         for sandbox, expected_error in invalid_settings:
             with self.subTest(sandbox=sandbox):
