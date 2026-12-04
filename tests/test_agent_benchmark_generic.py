@@ -410,13 +410,13 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "BLOCKED")
-        self.assertTrue(any("timeout" in error for error in run["integrity_err    def test_generic_runner_does_not_load_candidate_sitecustomize(self):
+    def test_generic_runner_does_not_load_candidate_sitecustomize(self):
         source = self.workspace / "src"
         source.mkdir(parents=True)
         marker = self.root / "sitecustomize-was-executed"
         (source / "sitecustomize.py").write_text(
-            "from pathlib import Path\\n"
-            + f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\\n",
+            "from pathlib import Path\n"
+            + f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n",
             encoding="utf-8",
         )
 
@@ -440,7 +440,6 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertFalse(marker.exists(), "runner must prevent candidate sitecustomize at interpreter startup")
 
-tartup")
 
     def test_zero_test_success_cannot_produce_harness_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
