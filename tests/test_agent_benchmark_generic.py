@@ -1210,5 +1210,95 @@ def normalize_username(value):
 
 
 
+    def test_verify_evidence_uses_one_pinned_artifacts_directory_descriptor(self):
+        import argparse
+        from scripts import agent_benchmark_generic
+
+        if not (
+            os.name == "posix"
+            and os.open in getattr(os, "supports_dir_fd", set())
+            and getattr(os, "O_DIRECTORY", 0)
+            and getattr(os, "O_NOFOLLOW", 0)
+        ):
+            self.skipTest("descriptor-relative directory reads are unavailable")
+
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+
+        original_read = agent_benchmark_generic.read_protected_file
+        observed_root_fds = []
+
+        def observe_read(root, relative, root_fd=None):
+            observed_root_fds.append(root_fd)
+            return original_read(root, relative, root_fd=root_fd)
+
+        args = argparse.Namespace(
+            artifacts=self.artifacts,
+            expected_manifest_sha256=None,
+        )
+        with mock.patch(
+            "scripts.agent_benchmark_generic.read_protected_file",
+            side_effect=observe_read,
+        ):
+            result = agent_benchmark_generic.verify(args)
+
+        self.assertEqual(result, 0)
+        self.assertTrue(observed_root_fds)
+        self.assertTrue(all(fd is not None for fd in observed_root_fds))
+
+    def test_verify_evidence_rejects_artifacts_path_replacement_during_read(self):
+        import argparse
+        from scripts import agent_benchmark_generic
+
+        if not (
+            os.name == "posix"
+            and os.open in getattr(os, "supports_dir_fd", set())
+            and getattr(os, "O_DIRECTORY", 0)
+            and getattr(os, "O_NOFOLLOW", 0)
+        ):
+            self.skipTest("descriptor-relative directory reads are unavailable")
+
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+
+        original_read = agent_benchmark_generic.read_protected_file
+        replaced = []
+
+        def replace_path_after_manifest_read(root, relative, root_fd=None):
+            data = original_read(root, relative, root_fd=root_fd)
+            if relative == "evidence-manifest.json" and not replaced:
+                moved = self.root / "artifacts-pinned"
+                decoy = self.root / "artifacts-decoy"
+                decoy.mkdir()
+                self.artifacts.rename(moved)
+                self.artifacts.symlink_to(decoy, target_is_directory=True)
+                replaced.append(True)
+            return data
+
+        args = argparse.Namespace(
+            artifacts=self.artifacts,
+            expected_manifest_sha256=None,
+        )
+        with mock.patch(
+            "scripts.agent_benchmark_generic.read_protected_file",
+            side_effect=replace_path_after_manifest_read,
+        ), redirect_stderr(io.StringIO()) as stderr:
+            result = agent_benchmark_generic.verify(args)
+
+        self.assertEqual(result, 1)
+        self.assertIn("artifacts directory identity changed during evidence verification", stderr.getvalue())
+        self.assertTrue(replaced)
+
+
 if __name__ == "__main__":
     unittest.main()
