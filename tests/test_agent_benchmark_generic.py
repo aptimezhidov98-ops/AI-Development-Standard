@@ -587,6 +587,8 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertNotIn("Traceback", verified.stderr)
 
 
+    @unittest.skipUnless(hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
+                         and os.open in os.supports_dir_fd, "requires POSIX no-follow directory opens")
     def test_workspace_diff_rejects_file_swapped_to_symlink_after_lstat(self):
         root = self.root / "tree-root"
         root.mkdir()
