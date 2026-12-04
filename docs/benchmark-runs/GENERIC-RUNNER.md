@@ -104,3 +104,12 @@ Evidence verification reads the manifest, run/final metadata, and hashed artifac
 ### Workspace diff reads and symlink races
 
 Workspace diff collection treats directory-walk metadata as advisory only. Regular-file contents are reopened through the same descriptor-relative, no-follow reader used for protected evidence files. If a candidate swaps a file for a symlink between classification and opening, diff collection fails closed rather than reading the symlink target. This reduces a filesystem race; it does not make candidate execution a security sandbox.
+
+
+### Acceptance result-handler integrity
+
+The runner captures trusted `unittest.TestResult` and `TextTestResult` methods before importing candidate-controlled modules. Acceptance execution uses a guarded result class that records outcomes through those captured methods rather than dynamically resolving result handlers from mutable `unittest` classes. Before each result callback, after each test, and after the suite completes, the runner checks the protected unittest runner/result methods. A detected change stops the suite and returns a non-zero `ACCEPTANCE_EXECUTION_ABORTED` result; it can never produce `HARNESS_PASS`.
+
+A regression test changes `TextTestResult.addFailure` from inside the candidate function during a real test, then causes a failing assertion. The guarded result detects the change before accepting the failure callback and aborts the run.
+
+This is defense-in-depth for the known result-handler mutation path, not a sandbox. Arbitrary code in the same process can still interfere with other process state, and a sufficiently hostile candidate may attempt transient changes or other unguarded runtime manipulation. Run only trusted fixtures and use an OS-level sandbox for genuinely untrusted code.
