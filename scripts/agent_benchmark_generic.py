@@ -442,6 +442,8 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             "--unshare-uts",
             "--unshare-cgroup-try",
             "--disable-userns",
+            "--uid", "65534",
+            "--gid", "65534",
             "--die-with-parent",
             "--new-session",
             "--ro-bind", "/usr", "/usr",
