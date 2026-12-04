@@ -1,11 +1,15 @@
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.fixture_manifest import build_manifest, compare_manifests
 
+ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = Path(__file__).parent / "fixtures" / "robustness-project"
+SCRIPT = ROOT / "scripts/fixture_manifest.py"
 
 
 class FixtureManifestTests(unittest.TestCase):
@@ -40,6 +44,30 @@ class FixtureManifestTests(unittest.TestCase):
     def test_manifest_rejects_invalid_schema(self):
         self.assertEqual(compare_manifests({"schema_version": 2, "files": {}}, {"files": {}}),
                          ["Invalid manifest schema."])
+
+    def test_cli_writes_and_verifies_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            shutil.copytree(FIXTURE, fixture)
+            manifest = root / "protected.json"
+            created = subprocess.run(
+                [sys.executable, str(SCRIPT), "--fixture", str(fixture), "--output", str(manifest)],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(created.returncode, 0, created.stderr)
+            verified = subprocess.run(
+                [sys.executable, str(SCRIPT), "--fixture", str(fixture), "--verify", str(manifest)],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            (fixture / "acceptance_tests/test_username.py").write_text("changed", encoding="utf-8")
+            rejected = subprocess.run(
+                [sys.executable, str(SCRIPT), "--fixture", str(fixture), "--verify", str(manifest)],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(rejected.returncode, 1)
+            self.assertIn("Fixture integrity check failed", rejected.stderr)
 
     def test_manifest_detects_missing_protected_file(self):
         with tempfile.TemporaryDirectory() as directory:
