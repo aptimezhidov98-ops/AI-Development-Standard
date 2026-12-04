@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FIXTURE = ROOT / "tests/fixtures/robustness-project"
 PROTECTED_FILES = (
+    "README.md",
     "TASK.md",
     "AGENTS.md",
     "GEMINI.md",
