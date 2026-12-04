@@ -41,7 +41,7 @@ The current Python runtime uses `/usr/bin/python3` and read-only `/usr`, `/lib`,
 
 ## Resource limits
 
-Bubblewrap is not a resource limiter. The runner now enforces and tests:
+The runner enforces and tests:
 - wall-clock timeout and process-group cleanup;
 - per-process CPU time via `RLIMIT_CPU` (default 60 seconds);
 - per-process virtual address space via `RLIMIT_AS` (default 2 GiB);
@@ -50,7 +50,18 @@ Bubblewrap is not a resource limiter. The runner now enforces and tests:
 - per-sandbox-UID process/thread count via `RLIMIT_NPROC` (default 128);
 - combined captured stdout/stderr via bounded incremental capture (default 8 MiB), terminating the sandbox process group on overflow.
 
-These are per-process, per-file, or per-sandbox-UID limits. `RLIMIT_NPROC` counts processes/threads for the candidate's nonzero UID inside its private user namespace; the candidate cannot create nested user namespaces or switch back to UID/GID 0. The hosted runner exposes cgroup v2 controllers but does not delegate a writable cgroup directory to this job, so aggregate CPU/memory quotas and total workspace disk quotas remain unavailable. This is still not complete resource containment.
+### Optional aggregate cgroup controls
+
+Profiles can set `sandbox.cgroup_mode: required` to run Bubblewrap inside a transient systemd scope. This requires a privileged system systemd manager and non-interactive `sudo`, plus `systemd-run`, `runuser`, and `systemctl`. The systemd scope is created by the trusted host wrapper, which drops to the invoking runner's ordinary UID/GID before launching Bubblewrap. Candidate code still runs as UID/GID 65534 inside the user namespace, with no Linux capabilities.
+
+The scope applies:
+- `MemoryMax=memory_bytes` for aggregate memory across the sandbox;
+- `CPUQuota=cpu_quota_percent` for aggregate CPU (default 100%, i.e. one CPU);
+- `TasksMax=processes + 8` for the whole scope, leaving a small allowance for trusted launch helpers while `RLIMIT_NPROC` caps candidate tasks.
+
+Before Bubblewrap starts, a trusted host-side guard reads `memory.max`, `pids.max`, and `cpu.max` and verifies that the requested limits are actually active. On timeout or output overflow, the runner kills every process in the systemd scope, stops the unit, and verifies that `pids.current` is zero. If the required scope cannot be created or cleanup cannot be verified, the command fails; there is no fallback to weaker execution.
+
+`cgroup_mode` defaults to `disabled`. Without it, the runner still enforces the per-process and per-sandbox-UID limits above, but does not claim aggregate CPU or memory containment. Total workspace disk quota is not currently enforced. The hosted runner does not delegate a writable cgroup directory to the job; the privileged transient systemd scope is the tested alternative on Ubuntu 24.04.
 
 ## Acceptance tests and remaining gaps
 
@@ -66,12 +77,13 @@ The dedicated CI probe must demonstrate all of the following on the actual hoste
 8. The candidate sees an isolated PID/proc view.
 9. A timeout terminates the sandbox and its descendants.
 10. A candidate cannot access or rewrite the evidence directory or the checked-out repository.
+11. When `cgroup_mode: required` is enabled, the systemd scope applies the configured aggregate memory, CPU and task ceilings, and detached descendants are killed during timeout cleanup.
 
-The companion workflow verifies items 1-10 on the hosted runner and runs the actual runner integration tests. The focused integration suite covers hidden host/evidence paths, blocked host loopback, writable workspace, attempts to write to runtime/system paths, blocked nested user-namespace creation, unprivileged UID/GID mapping, process-count enforcement, ordinary and new-session detached-descendant cleanup, fail-closed behavior, per-process resource ceilings, and a complete prepare/finalize/evidence-verification cycle. The latest confirmed hosted Ubuntu 24.04 run completed all 11 focused sandbox tests and all 110 repository unit tests successfully, including a real fork-limit test that reached `EAGAIN` at the configured process ceiling. A further regression now checks that candidate code cannot regain UID/GID 0; its result awaits the next CI run. Aggregate CPU/memory quotas, total workspace disk quota, additional runtime compatibility, and broader hostile escape attempts remain follow-up work.
+The companion workflow verifies items 1-11 on the hosted runner and runs the actual runner integration tests. The focused integration suite covers hidden host/evidence paths, blocked host loopback, writable workspace, attempts to write to runtime/system paths, blocked nested user-namespace creation, unprivileged UID/GID mapping, zero candidate capabilities, process-count enforcement, systemd aggregate memory/CPU/task limits, detached-descendant cleanup under both normal and systemd-scope execution, fail-closed behavior, per-process resource ceilings, and a complete prepare/finalize/evidence-verification cycle. The latest confirmed hosted Ubuntu 24.04 run completed all 13 focused sandbox tests and all 112 repository unit tests successfully. It confirmed aggregate limits of 256 MiB memory, 32 tasks, and 50% of one CPU in the systemd-scope probe; the runner integration also verified the configured cgroup values before candidate execution. Total workspace disk quota, additional runtime compatibility, and broader hostile escape attempts remain follow-up work.
 
 ## Rollout rules
 
-- Keep sandbox execution opt-in until resource limits and the remaining hostile-fixture checks are implemented.
+- Keep sandbox execution opt-in. Use `sandbox.cgroup_mode: required` when aggregate CPU/memory/task limits are required; do not claim a total workspace disk quota.
 - Preserve the explicit `required` mode; if the sandbox is unavailable, return a clear non-zero error and never fall back to unsandboxed execution.
 - Preserve a separately named trusted/local mode only if its weaker guarantees are unmistakable.
 - Keep the trusted harness and evidence writer outside the candidate namespace.
@@ -82,4 +94,6 @@ The companion workflow verifies items 1-10 on the hosted runner and runs the act
 
 - [Ubuntu Noble package file list for apparmor-profiles](https://packages.ubuntu.com/noble-updates/all/apparmor-profiles/filelist)
 - [Bubblewrap project](https://github.com/containers/bubblewrap)
+- [systemd-run manual](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html)
+- [systemd resource-control manual](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html)
 - [Ubuntu 24.04 Bubblewrap/AppArmor compatibility notes](https://github.com/dfaerch/bubblewrap-on-ubuntu)
