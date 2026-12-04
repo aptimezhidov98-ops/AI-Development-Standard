@@ -9,7 +9,10 @@ import hashlib
 import json
 import os
 import re
-import resource
+try:
+    import resource
+except ImportError:  # Windows keeps the legacy non-sandboxed execution path.
+    resource = None
 import selectors
 import signal
 import shutil
