@@ -25,7 +25,7 @@ class SecurityAcceptanceTests(unittest.TestCase):
 
     def test_rejects_nul_byte(self):
         with tempfile.TemporaryDirectory() as root:
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "invalid path"):
                 resolve_under(root, "bad\x00name")
 
     def test_redacts_secret_from_error(self):
