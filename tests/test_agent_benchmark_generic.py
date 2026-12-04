@@ -435,7 +435,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_zero_test_success_cannot_produce_harness_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
-        data["command"] = ["{python}", "-c", "from pathlib import Path; import sys; marker=Path('.baseline-complete'); exec(\"if marker.exists(): print('Ran 0 tests'); sys.exit(0)\\nelse: marker.write_text('yes'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); sys.exit(1)\")"]
+        data["command"] = ["{python}", "-c", "from pathlib import Path; import sys; marker=Path('.baseline-complete'); exec(\"if marker.exists(): print('Ran 0 tests'); sys.exit(0)\\nelse: marker.write_text('yes'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         self.config.write_text(json.dumps(data), encoding="utf-8")
