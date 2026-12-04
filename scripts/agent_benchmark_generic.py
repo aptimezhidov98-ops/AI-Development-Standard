@@ -206,6 +206,11 @@ def prepare(args: argparse.Namespace) -> int:
         shutil.copy2(args.config.resolve(), artifacts / "config.json")
         baseline = run_command(config, workspace)
         atomic_write(artifacts / "baseline.stdout.txt", baseline.stdout)
+        after_baseline = manifest(workspace, config["protected_files"])
+        baseline_changes = [
+            name for name in sorted(set(before["files"]) | set(after_baseline["files"]))
+            if before["files"].get(name) != after_baseline["files"].get(name)
+        ]
         write_json(artifacts / "baseline.json", {"command": config["command"],
                     "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"]})
         write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
