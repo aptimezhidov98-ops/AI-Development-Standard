@@ -338,16 +338,24 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     if not isinstance(sandbox, dict) or sandbox.get("mode", "disabled") not in {"disabled", "required"}:
         raise ValueError("sandbox.mode must be 'disabled' or 'required'")
     sandbox_required = sandbox.get("mode", "disabled") == "required"
+    cgroup_mode = sandbox.get("cgroup_mode", "disabled")
+    if cgroup_mode not in {"disabled", "required"}:
+        raise ValueError("sandbox.cgroup_mode must be 'disabled' or 'required'")
+    if cgroup_mode == "required" and not sandbox_required:
+        raise ValueError("sandbox.cgroup_mode='required' requires sandbox.mode='required'")
     allowed_limits = {
         "cpu_seconds": (1, 3600, 60),
         "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
         "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024, 64 * 1024 * 1024),
         "open_files": (16, 1024, 128),
         "processes": (16, 1024, 128),
+        "cpu_quota_percent": (1, 800, 100),
         "max_output_bytes": (1024, 64 * 1024 * 1024, 8 * 1024 * 1024),
     }
-    if set(sandbox) - {"mode"} - set(allowed_limits):
-        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(set(sandbox) - {"mode"} - set(allowed_limits))))
+    allowed_sandbox_keys = {"mode", "cgroup_mode"} | set(allowed_limits)
+    unsupported = set(sandbox) - allowed_sandbox_keys
+    if unsupported:
+        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unsupported)))
     limits = {}
     for field, (minimum, maximum, default) in allowed_limits.items():
         value = sandbox.get(field, default)
@@ -468,7 +476,55 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         # candidate receives the separately constructed namespace environment.
         env = {"PATH": os.path.dirname(bwrap), "LANG": env.get("LANG", "C.UTF-8")}
 
+    systemd_scope = None
+    if cgroup_mode == "required":
+        sudo = shutil.which("sudo")
+        systemd_run = shutil.which("systemd-run")
+        runuser = shutil.which("runuser")
+        systemctl = shutil.which("systemctl")
+        if not all((sudo, systemd_run, runuser, systemctl)):
+            raise RuntimeError(
+                "required systemd cgroup controls need sudo, systemd-run, runuser and systemctl"
+            )
+        try:
+            import pwd
+            host_username = pwd.getpwuid(os.getuid()).pw_name
+        except (ImportError, KeyError) as error:
+            raise RuntimeError("cannot resolve the unprivileged host runner identity") from error
+        unit = f"agent-benchmark-{os.getpid()}-{secrets.token_hex(6)}.scope"
+        command = [
+            sudo, "-n", systemd_run, "--scope", "--quiet",
+            "--unit", unit,
+            "--expand-environment=no",
+            "--property", f"MemoryMax={limits['memory_bytes']}",
+            "--property", f"TasksMax={limits['processes'] + 8}",
+            "--property", f"CPUQuota={limits['cpu_quota_percent']}%",
+            runuser, "-u", host_username, "-g", str(os.getgid()), "--",
+            *command,
+        ]
+        systemd_scope = (sudo, systemctl, unit)
+
     timeout = config.get("timeout_seconds", 300)
+
+    def cleanup_systemd_scope():
+        if systemd_scope is None:
+            return
+        sudo, systemctl, unit = systemd_scope
+        commands = (
+            [sudo, "-n", systemctl, "kill", "--kill-whom=all", "--signal=SIGKILL", unit],
+            [sudo, "-n", systemctl, "stop", unit],
+        )
+        for cleanup_command in commands:
+            try:
+                subprocess.run(
+                    cleanup_command,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                    timeout=5,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
     def apply_resource_limits():
         # Per-process ceilings inherited by descendants; not aggregate cgroup quotas.
@@ -520,6 +576,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+                cleanup_systemd_scope()
             for key, _ in selector.select(0.05):
                 try:
                     chunk = os.read(key.fd, 65536)
@@ -537,9 +594,11 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                             os.killpg(process.pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
+                        cleanup_systemd_scope()
         selector.close()
         process.stdout.close()
         process.wait()
+        cleanup_systemd_scope()
         rendered = output.decode("utf-8", errors="replace")
         if timed_out:
             rendered += f"\n[benchmark command timed out after {timeout} seconds]\n"
