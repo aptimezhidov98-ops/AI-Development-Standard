@@ -742,6 +742,74 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertFalse(any("__pycache__" in name or name.endswith(".pyc") for name in entries))
 
 
+    def test_terminal_status_is_published_after_evidence_manifest(self):
+        import argparse
+        from scripts import agent_benchmark_generic
+
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        original_write_json = agent_benchmark_generic.write_json
+        observed_manifest = []
+
+        def observe_manifest_write(path, value, directory_fd=None):
+            if Path(path).name == "evidence-manifest.json":
+                current = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+                observed_manifest.append(current["status"])
+            return original_write_json(path, value, directory_fd=directory_fd)
+
+        args = argparse.Namespace(
+            config=self.config, workspace=self.workspace, artifacts=self.artifacts,
+        )
+        with mock.patch(
+            "scripts.agent_benchmark_generic.write_json",
+            side_effect=observe_manifest_write,
+        ):
+            status = agent_benchmark_generic.finalize(args)
+
+        self.assertEqual(status, 0)
+        self.assertEqual(observed_manifest, ["FINALIZING"])
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "HARNESS_PASS")
+        self.assertFalse((self.artifacts / ".run.json.pending").exists())
+        manifest_hash = hashlib.sha256(
+            (self.artifacts / "evidence-manifest.json").read_bytes()
+        ).hexdigest()
+        verified = self.cli(
+            "verify-evidence", "--artifacts", self.artifacts,
+            "--expected-manifest-sha256", manifest_hash,
+        )
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+    def test_manifest_write_failure_cannot_publish_terminal_pass(self):
+        import argparse
+        from scripts import agent_benchmark_generic
+
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        original_write_json = agent_benchmark_generic.write_json
+
+        def fail_manifest_write(path, value, directory_fd=None):
+            if Path(path).name == "evidence-manifest.json":
+                raise OSError("injected evidence-manifest write failure")
+            return original_write_json(path, value, directory_fd=directory_fd)
+
+        args = argparse.Namespace(
+            config=self.config, workspace=self.workspace, artifacts=self.artifacts,
+        )
+        with mock.patch(
+            "scripts.agent_benchmark_generic.write_json",
+            side_effect=fail_manifest_write,
+        ):
+            status = agent_benchmark_generic.finalize(args)
+
+        self.assertEqual(status, 2)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "FINALIZING")
+        self.assertTrue((self.artifacts / ".run.json.pending").is_file())
+        self.assertFalse((self.artifacts / "evidence-manifest.json").exists())
+        self.assertNotEqual(run["status"], "HARNESS_PASS")
+
+
     def test_generic_runner_does_not_load_candidate_sitecustomize(self):
         source = self.workspace / "src"
         source.mkdir(parents=True)
