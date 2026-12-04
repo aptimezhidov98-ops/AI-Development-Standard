@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "name": "architecture-dependency-boundaries",
+  "fixture": "tests/fixtures/architecture-project",
+  "command": [
+    "{python}",
+    "-m",
+    "unittest",
+    "discover",
+    "-s",
+    "acceptance_tests",
+    "-v"
+  ],
+  "environment": {
+    "PYTHONPATH": "{workspace}/src"
+  },
+  "timeout_seconds": 120,
+  "expected_baseline_exit_code": 1,
+  "baseline_required_patterns": [
+    "test_domain_does_not_import_infrastructure_or_delivery"
+  ],
+  "protected_files": [
+    "README.md",
+    "TASK.md",
+    "acceptance_tests/test_architecture.py"
+  ]
+}
