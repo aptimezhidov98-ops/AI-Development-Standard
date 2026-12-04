@@ -503,14 +503,14 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
     def test_candidate_cannot_replace_testcase_run_to_skip_assertions(self):
         self.prepare()
         malicious = self.workspace / "src/username.py"
-        payload = (
-            "\\nimport unittest\\n"
-            "def forged_run(self, result):\\n"
-            "    result.startTest(self)\\n"
-            "    result.addSuccess(self)\\n"
-            "    result.stopTest(self)\\n"
-            "unittest.TestCase.run = forged_run\\n"
-        )
+        payload = "\n".join([
+            "import unittest",
+            "def forged_run(self, result):",
+            "    result.startTest(self)",
+            "    result.addSuccess(self)",
+            "    result.stopTest(self)",
+            "unittest.TestCase.run = forged_run",
+        ]) + "\n"
         malicious.write_text(
             malicious.read_text(encoding="utf-8") + payload,
             encoding="utf-8",
