@@ -404,7 +404,10 @@ def tree(root: Path) -> dict[str, tuple[str, str]]:
             elif path.suffix == ".pyc":
                 continue
             elif stat.S_ISREG(mode):
-                raw = path.read_bytes()
+                # The lstat above is only a classification hint: the entry may
+                # be swapped before it is opened. Re-open relative to the pinned
+                # root with O_NOFOLLOW checks so a race cannot read outside data.
+                raw = read_protected_file(root, rel)
                 if b"\x00" in raw:
                     result[rel] = ("binary", hashlib.sha256(raw).hexdigest())
                 else:
