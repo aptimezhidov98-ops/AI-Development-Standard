@@ -178,7 +178,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         output = error.stdout or ""
         if isinstance(output, bytes):
             output = output.decode("utf-8", errors="replace")
-        output += f"\\n[benchmark command timed out after {config.get('timeout_seconds', 300)} seconds]\\n"
+        output += f"\n[benchmark command timed out after {config.get('timeout_seconds', 300)} seconds]\n"
         timed_out = subprocess.CompletedProcess(command, 124, stdout=output)
         timed_out.timed_out = True
         return timed_out
@@ -226,9 +226,9 @@ def make_diff(fixture: Path, workspace: Path, output: Path) -> list[str]:
             if item is None:
                 return []
             if item[0] == "symlink":
-                return [f"[symlink] {item[1]}\\n"]
+                return [f"[symlink] {item[1]}\n"]
             if item[0] == "binary":
-                return [f"[binary sha256] {item[1]}\\n"]
+                return [f"[binary sha256] {item[1]}\n"]
             return item[1].splitlines(True)
 
         chunks.extend(difflib.unified_diff(
@@ -362,7 +362,7 @@ def finalize(args: argparse.Namespace) -> int:
         if errors:
             after = before_final
             final = {"exit_code": None, "skipped": True, "reason": "protected files changed before acceptance"}
-            final_output = "Acceptance command skipped: protected files changed before acceptance.\\n"
+            final_output = "Acceptance command skipped: protected files changed before acceptance.\n"
         else:
             result = run_command(config, workspace)
             final = {"exit_code": result.returncode, "skipped": False,
