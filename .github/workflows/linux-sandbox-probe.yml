@@ -1,6 +1,12 @@
 name: Probe Linux benchmark sandbox
 
 on:
+  push:
+    branches:
+      - feat/linux-bwrap-sandbox-probe
+    paths:
+      - ".github/workflows/linux-sandbox-probe.yml"
+      - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
   pull_request:
     paths:
       - ".github/workflows/linux-sandbox-probe.yml"
