@@ -315,4 +315,5 @@
 - Проверка цепочки доказательств выявила, что `prepare_evidence_sha256` включал конфигурацию, baseline, manifest и план, но не связывал с ними поля `agent` и `model` из `run.json`. Изменение этих метаданных после передачи workspace не нарушало прежний fingerprint.
 - Fingerprint теперь включает канонически сериализованные поля идентичности запуска: профиль, agent/model, fixture, hash конфигурации, workspace и artifacts. При finalize эти значения берутся из `run.json` и повторно включаются в проверку seal.
 - Добавлен regression test: после prepare меняется только поле `agent`; finalize должен отказать до создания `final.json`.
+- CI #305 (ID 47341450079) для HEAD `55c992c9636bc1f444dc67f8da4dc6ed50e19981` — SUCCESS. Все 8 workflow steps прошли; repository test suite выполнил 85 тестов, затем успешно завершились robustness baseline/reference и оба consumer-project набора.
 - Это обнаруживает случайную/частичную подмену метаданных, но не является цифровой подписью: субъект с правом записи во все artifacts способен пересчитать незасекреченный SHA-256. Внешний независимый digest остаётся обязательным для сильной цепочки доверия.
