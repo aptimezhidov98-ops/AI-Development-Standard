@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,9 +41,28 @@ def manifest(workspace: Path) -> dict:
     return build_manifest(workspace)
 
 
-def write_json(path: Path, value: dict) -> None:
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+def _atomic_write_text(path: Path, content: str) -> None:
+    """Replace an artifact atomically without following a pre-existing destination symlink."""
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+        raise
 
+
+def write_json(path: Path, value: dict) -> None:
+    _atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\\n")
 
 def _external_directory(path: Path, label: str) -> Path:
     """Resolve an output directory, rejecting a symlink at the directory boundary."""
@@ -118,7 +138,7 @@ def prepare(args: argparse.Namespace) -> int:
     shutil.copy2(plan, artifacts / "plan-before-run.md")
 
     baseline = run_tests(workspace)
-    (artifacts / "baseline.stdout.txt").write_text(baseline.stdout, encoding="utf-8")
+    _atomic_write_text(artifacts / "baseline.stdout.txt", baseline.stdout)
     write_json(artifacts / "baseline.json", {
         "command": TEST_COMMAND, "exit_code": baseline.returncode, "expected": "FAIL"
     })
@@ -177,7 +197,7 @@ def make_diff(workspace: Path, output: Path) -> list[str]:
                      else new_entry[1].splitlines(keepends=True) if new_entry else [])
         chunks.extend(difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{relative}",
                                            tofile=f"b/{relative}"))
-    output.write_text("".join(chunks), encoding="utf-8")
+    _atomic_write_text(output, "".join(chunks))
     return changed
 
 def _baseline_evidence_is_valid(artifacts: Path) -> bool:
@@ -284,7 +304,7 @@ def finalize(args: argparse.Namespace) -> int:
         write_json(artifacts / "manifest-after.json", after)
 
     result = run_tests(workspace)
-    (artifacts / "final.stdout.txt").write_text(result.stdout, encoding="utf-8")
+    _atomic_write_text(artifacts / "final.stdout.txt", result.stdout)
     write_json(artifacts / "final.json", {"command": TEST_COMMAND, "exit_code": result.returncode})
     changed = make_diff(workspace, artifacts / "result.diff")
     run["changed_files"] = changed
