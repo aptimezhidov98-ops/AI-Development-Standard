@@ -447,5 +447,43 @@ print("PASS: RLIMIT_NPROC stopped process creation at the configured ceiling")
         self.assertIn("PASS: candidate ran inside a verified systemd cgroup", result.stdout)
 
 
+    def test_required_systemd_scope_kills_detached_descendant_on_timeout(self):
+        required = ("sudo", "systemd-run", "runuser", "systemctl")
+        if not all(shutil.which(name) for name in required):
+            self.skipTest("requires sudo, systemd-run, runuser and systemctl")
+        probe = subprocess.run(
+            [shutil.which("sudo"), "-n", shutil.which("systemctl"), "list-units", "--no-legend"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if probe.returncode != 0:
+            self.skipTest("requires a privileged system systemd manager")
+
+        marker = self.workspace / "systemd-detached-descendant-write.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(2); "
+            "Path('/workspace/systemd-detached-descendant-write.txt').write_text('late')"
+        )
+        script = (
+            "import subprocess, time; subprocess.Popen("
+            "[ '/usr/bin/python3', '-S', '-c', " + repr(child) + "], "
+            "start_new_session=True); time.sleep(10)"
+        )
+        config = self.config(script)
+        config["timeout_seconds"] = 1
+        config["sandbox"].update({
+            "cgroup_mode": "required",
+            "memory_bytes": 256 * 1024 * 1024,
+            "processes": 32,
+            "cpu_quota_percent": 50,
+        })
+        result = run_command(config, self.workspace)
+        self.assertEqual(result.returncode, 124, result.stdout)
+        self.assertNotIn("systemd cgroup cleanup could not be verified", result.stdout)
+        time.sleep(2.2)
+        self.assertFalse(marker.exists(), "detached descendant survived systemd scope cleanup")
+
+
 if __name__ == "__main__":
     unittest.main()
