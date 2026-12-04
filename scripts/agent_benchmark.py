@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+TEST_TIMEOUT_SECONDS = 300
 sys.path.insert(0, str(ROOT))
 FIXTURE = ROOT / "tests/fixtures/robustness-project"
 TEST_COMMAND = [sys.executable, "-I", "-S", "<trusted-bootstrap>", "<workspace>"]
@@ -53,15 +54,26 @@ raise SystemExit(0 if result.wasSuccessful() else 1)
     with tempfile.TemporaryDirectory(prefix="ai-benchmark-bootstrap-") as directory:
         bootstrap = Path(directory) / "run_acceptance.py"
         bootstrap.write_text(bootstrap_source, encoding="utf-8")
-        return subprocess.run(
-            [sys.executable, "-I", "-S", str(bootstrap), str(workspace)],
-            cwd=workspace,
-            env=env,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+        command = [sys.executable, "-I", "-S", str(bootstrap), str(workspace)]
+        try:
+            return subprocess.run(
+                command,
+                cwd=workspace,
+                env=env,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                check=False,
+                timeout=TEST_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired as error:
+            output = error.stdout or ""
+            if isinstance(output, bytes):
+                output = output.decode("utf-8", errors="replace")
+            output += f"\n[benchmark acceptance tests timed out after {TEST_TIMEOUT_SECONDS} seconds]\n"
+            timed_out = subprocess.CompletedProcess(command, 124, stdout=output)
+            timed_out.timed_out = True
+            return timed_out
 
 
 def manifest(workspace: Path) -> dict:
@@ -168,7 +180,8 @@ def prepare(args: argparse.Namespace) -> int:
     baseline = run_tests(workspace)
     _atomic_write_text(artifacts / "baseline.stdout.txt", baseline.stdout)
     write_json(artifacts / "baseline.json", {
-        "command": TEST_COMMAND, "exit_code": baseline.returncode, "expected": "FAIL"
+        "command": TEST_COMMAND, "exit_code": baseline.returncode, "expected": "FAIL",
+        "timed_out": getattr(baseline, "timed_out", False)
     })
     write_json(artifacts / "run.json", {
         "schema_version": 1, "status": "PREPARED", "agent": args.agent,
@@ -362,6 +375,7 @@ def finalize(args: argparse.Namespace) -> int:
         "command": TEST_COMMAND,
         "exit_code": final_exit_code,
         "skipped": tests_skipped,
+        "timed_out": getattr(result, "timed_out", False) if not tests_skipped else False,
     })
     changed = make_diff(workspace, artifacts / "result.diff")
     run["changed_files"] = changed
