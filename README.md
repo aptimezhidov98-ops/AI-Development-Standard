@@ -52,6 +52,7 @@
 - `scripts/install_standard.py` — установка, проверка актуальности (`--check`) и безопасное обновление (`--update`) локальной копии стандарта.
 - `tests/test_install_standard.py` — автоматические тесты установщика.
 - `scripts/validate_docs.py` — проверка целостности документации.
+- `scripts/fixture_manifest.py` — фиксация и проверка SHA-256 защищённых файлов benchmark-fixture.
 - `.github/workflows/validate-docs.yml` — автоматическая проверка документации.
 - `.gitignore` — исключение кэшей и генерируемых файлов.
 
