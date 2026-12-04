@@ -154,7 +154,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(run["status"], "BLOCKED")
         self.assertTrue(run["integrity_errors"])
 
-    def test_security_and_regression_profiles_run_red_green_end_to_end(self):
+    def test_multiple_project_profiles_run_red_green_end_to_end(self):
         cases = (
             ("python-security.json", "security-project", "reference/secure_store.py", "src/secure_store.py"),
             ("python-regression.json", "regression-project", "reference/report.py", "src/report.py"),
