@@ -26,6 +26,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((target / "AGENTS.md").is_file())
             self.assertTrue((target / ".github/copilot-instructions.md").is_file())
             self.assertTrue((target / "GEMINI.md").is_file())
+            self.assertIn(".ai-standard/AI-START-HERE.md", (target / "GEMINI.md").read_text(encoding="utf-8"))
             self.assertTrue((target / ".ai-standard/AI-START-HERE.md").is_file())
             self.assertTrue((target / ".ai-standard/docs/SECURITY.md").is_file())
             self.assertTrue((target / ".ai-standard/docs/AI_OPERATIONS.md").is_file())
