@@ -97,6 +97,26 @@ On POSIX platforms with directory-descriptor support, atomic writes pin the dest
 
 On POSIX, each benchmark command runs in a dedicated process group. The runner terminates remaining group members both after the command leader exits and when the command times out, preventing ordinary background descendants from continuing to write through the inherited process group. This does not contain descendants that deliberately create a new session/process group. On non-POSIX platforms the compatibility path currently terminates only the direct process; use an OS sandbox/job-object based executor for stronger process-tree containment.
 
+#### Cross-platform execution containment audit
+
+The current executor is **not a security boundary** and its process-tree guarantees differ by platform:
+
+| Platform | Current behavior | Security consequence |
+|---|---|---|
+| POSIX (Linux/macOS) | Starts a new session and kills the invocation process group after completion or timeout | Ordinary descendants in that group are stopped. A descendant that deliberately calls `setsid()` or otherwise escapes the group is not contained. |
+| Windows | Uses the compatibility path and terminates only the direct child process | Descendants may survive a successful command and continue changing the workspace. On timeout, a descendant retaining inherited stdout/stderr handles may also delay pipe EOF while the parent is waiting in `communicate()`; this needs a Windows-specific regression test. |
+| Other platforms | Uses the non-POSIX compatibility path unless a platform-specific executor is added | No process-tree containment guarantee is made. |
+
+The repository's current GitHub Actions workflow runs on `ubuntu-24.04` only. Its green result therefore does not validate Windows or macOS behavior.
+
+Do not describe the current executor as a sandbox. Before claiming cross-platform process containment, add a platform backend and CI coverage:
+- Windows: a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, with the child assigned before untrusted code can execute (avoid a post-spawn assignment race).
+- Linux: a dedicated container or namespace/cgroup-based executor with explicit filesystem, network, process and resource limits; process groups alone are insufficient.
+- macOS: a supported OS-level sandbox/container strategy with explicit filesystem, network, process and resource limits; process groups alone are insufficient.
+- Other platforms: fail closed for untrusted execution until a reviewed backend exists.
+
+Each backend needs adversarial tests for a child that outlives its parent, a child that redirects standard handles, timeout cleanup, and an attempted escape from the containment boundary. Until then, label the generic runner as a trusted-fixture benchmark harness only.
+
 
 Evidence verification reads the manifest, run/final metadata, and hashed artifact files through a no-follow regular-file reader. On POSIX, each path component is opened relative to a pinned directory descriptor; the root directory itself is also opened with no-follow semantics. File identity and metadata are checked before and after reading. Platforms lacking these primitives use a documented weaker path-based fallback.
 
