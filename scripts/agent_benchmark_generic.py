@@ -379,13 +379,16 @@ def prepared_evidence_hash(artifacts: Path, identity: dict) -> str:
              "baseline.stdout.txt", "plan-before-run.md")
     digest = hashlib.sha256()
     for name in names:
-        digest.update(name.encode("utf-8"))
-        digest.update(b"\\0")
-        digest.update((artifacts / name).read_bytes())
-        digest.update(b"\\0")
-    digest.update(b"run-identity\\0")
-    digest.update(json.dumps(identity, ensure_ascii=False, sort_keys=True,
-                              separators=(",", ":")).encode("utf-8"))
+        encoded_name = name.encode("utf-8")
+        file_digest = bytes.fromhex(hash_protected_file(artifacts, name))
+        digest.update(len(encoded_name).to_bytes(8, "big"))
+        digest.update(encoded_name)
+        digest.update(file_digest)
+    identity_bytes = json.dumps(
+        identity, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    digest.update(len(identity_bytes).to_bytes(8, "big"))
+    digest.update(identity_bytes)
     return digest.hexdigest()
 
 
@@ -524,6 +527,13 @@ def finalize(args: argparse.Namespace) -> int:
                 after = before_final
                 errors.append("post-acceptance integrity check failed: " + str(integrity_error))
                 final["integrity_error"] = str(integrity_error)
+        try:
+            current_prepare_seal = prepared_evidence_hash(artifacts, run_identity(run))
+            if current_prepare_seal != expected_prepare_seal:
+                errors.append("prepared evidence changed during acceptance execution")
+        except (OSError, ValueError) as evidence_error:
+            errors.append("prepared evidence integrity check failed after acceptance: " + str(evidence_error))
+
         write_json(artifacts / "manifest-after.json", after)
         atomic_write(artifacts / "final.stdout.txt", final_output)
         write_json(artifacts / "final.json", final)
