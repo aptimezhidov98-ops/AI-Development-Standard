@@ -617,6 +617,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         cwd=workspace,
         env=env,
         shell=False,
+        stdin=subprocess.DEVNULL,
         text=not sandbox_required,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
