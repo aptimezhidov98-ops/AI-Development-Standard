@@ -96,3 +96,6 @@ On POSIX platforms with directory-descriptor support, atomic writes pin the dest
 
 
 On POSIX, each benchmark command runs in a dedicated process group. The runner terminates remaining group members both after the command leader exits and when the command times out, preventing ordinary background descendants from continuing to write through the inherited process group. This does not contain descendants that deliberately create a new session/process group. On non-POSIX platforms the compatibility path currently terminates only the direct process; use an OS sandbox/job-object based executor for stronger process-tree containment.
+
+
+Evidence verification reads the manifest, run/final metadata, and hashed artifact files through a no-follow regular-file reader. On POSIX, each path component is opened relative to a pinned directory descriptor; the root directory itself is also opened with no-follow semantics. File identity and metadata are checked before and after reading. Platforms lacking these primitives use a documented weaker path-based fallback.
