@@ -215,3 +215,35 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_benchmark_sandbox.py -v
       - name: Run the complete repository unit-test suite
         run: python3 -m unittest discover -s tests -v
+
+      - name: Inspect delegated cgroup v2 resource-control support
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -r /sys/fs/cgroup/cgroup.controllers ]]; then
+            echo "cgroup v2 controllers are not exposed to this runner."
+          else
+            current_rel=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup)
+            current_dir="/sys/fs/cgroup${current_rel}"
+            echo "Available cgroup v2 controllers:"
+            cat /sys/fs/cgroup/cgroup.controllers
+            echo "Current cgroup: $current_dir"
+            if [[ -d "$current_dir" && -w "$current_dir" ]]; then
+              echo "Current cgroup directory is writable."
+            else
+              echo "No writable delegated cgroup directory is available."
+            fi
+            for file in cpu.max memory.max pids.max; do
+              if [[ -r "$current_dir/$file" ]]; then
+                printf '%s: ' "$file"
+                cat "$current_dir/$file"
+              fi
+            done
+          fi
+          python3 - <<'PY'
+          import resource
+          for name in ("RLIMIT_CPU", "RLIMIT_AS", "RLIMIT_FSIZE", "RLIMIT_NOFILE", "RLIMIT_NPROC"):
+              limit = getattr(resource, name, None)
+              if limit is not None:
+                  print(f"{name}: {resource.getrlimit(limit)}")
+          PY
