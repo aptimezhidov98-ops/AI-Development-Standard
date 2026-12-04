@@ -135,3 +135,5 @@ The runner also snapshots critical `TestLoader` class methods and the correspond
 Regression tests attempt to replace `TextTestResult.addFailure` and `TextTestResult.__init__` during candidate execution, and to replace `TestLoader.loadTestsFromModule` plus `defaultTestLoader.getTestCaseNames` during discovery. The runner must reject each modified runtime before accepting a successful result.
 
 This is defense-in-depth for the known result-handler and loader-mutation paths, not a sandbox. Arbitrary code in the same process can still interfere with other process state, and a sufficiently hostile candidate may attempt transient changes or other unguarded runtime manipulation. Run only trusted fixtures and use an OS-level sandbox for genuinely untrusted code.
+
+The proposed OS-level isolation contract, threat model, platform-specific design, and adversarial acceptance matrix are documented in [SANDBOX-BACKEND-DESIGN.md](SANDBOX-BACKEND-DESIGN.md). This is a design proposal only; no sandbox backend is implemented yet.
