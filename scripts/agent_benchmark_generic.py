@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Configurable isolated benchmark harness. It does not launch or authenticate an AI model."""
+from __future__ import annotations
+
+import argparse
+import difflib
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ARTIFACT_FILES = (
+    "run.json", "config.json", "manifest-before.json", "baseline.json",
+    "baseline.stdout.txt", "plan-before-run.md", "manifest-after.json",
+    "final.json", "final.stdout.txt", "result.diff",
+)
+PLACEHOLDERS = {"{python}": sys.executable}
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def atomic_write(path: Path, data: str) -> None:
+    fd, temporary_name = tempfile.mkstemp(prefix="." + path.name + ".", suffix=".tmp", dir=path.parent)
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def write_json(path: Path, value: dict) -> None:
+    atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+
+
+def external_dir(path: Path, label: str) -> Path:
+    expanded = path.expanduser()
+    if expanded.is_symlink():
+        raise ValueError(f"{label} must not be a symbolic link")
+    resolved = expanded.resolve()
+    if resolved == ROOT or ROOT in resolved.parents or resolved in ROOT.parents:
+        raise ValueError(f"{label} must be outside the repository")
+    return resolved
+
+
+def load_config(path: Path) -> tuple[dict, Path, str]:
+    config_path = path.expanduser().resolve(strict=True)
+    raw = config_path.read_bytes()
+    config = json.loads(raw)
+    if not isinstance(config, dict) or config.get("schema_version") != 1:
+        raise ValueError("config must be a JSON object with schema_version=1")
+    required = ("name", "fixture", "command", "protected_files",
+                "expected_baseline_exit_code", "baseline_required_patterns")
+    if any(key not in config for key in required):
+        raise ValueError("config is missing a required field")
+    if not isinstance(config["name"], str) or not config["name"].strip():
+        raise ValueError("name must be a non-empty string")
+    command = config["command"]
+    if (not isinstance(command, list) or not command or
+            any(not isinstance(item, str) or not item for item in command)):
+        raise ValueError("command must be a non-empty array of non-empty strings")
+    protected = config["protected_files"]
+    if (not isinstance(protected, list) or not protected or
+            any(not isinstance(item, str) or not item for item in protected) or
+            len(set(protected)) != len(protected)):
+        raise ValueError("protected_files must be a non-empty unique string array")
+    patterns = config["baseline_required_patterns"]
+    if not isinstance(patterns, list) or not patterns or any(not isinstance(x, str) or not x for x in patterns):
+        raise ValueError("baseline_required_patterns must be a non-empty string array")
+    for pattern in patterns:
+        re.compile(pattern)
+    expected = config["expected_baseline_exit_code"]
+    if type(expected) is not int or expected == 0:
+        raise ValueError("expected_baseline_exit_code must be a non-zero integer")
+    timeout = config.get("timeout_seconds", 300)
+    if type(timeout) is not int or not 1 <= timeout <= 3600:
+        raise ValueError("timeout_seconds must be an integer from 1 to 3600")
+    fixture_arg = Path(config["fixture"])
+    fixture = (ROOT / fixture_arg).resolve(strict=True) if not fixture_arg.is_absolute() else fixture_arg.resolve(strict=True)
+    if not fixture.is_dir() or (fixture != ROOT and ROOT not in fixture.parents):
+        raise ValueError("fixture must be a directory inside this repository")
+    for relative in protected:
+        rel = Path(relative)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError(f"unsafe protected path: {relative}")
+        candidate = fixture / rel
+        current = fixture
+        for part in rel.parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"symlink in protected path: {relative}")
+        if not candidate.is_file():
+            raise ValueError(f"missing protected file: {relative}")
+        candidate.resolve().relative_to(fixture)
+    return config, fixture, hashlib.sha256(raw).hexdigest()
+
+
+def manifest(root: Path, protected: list[str]) -> dict:
+    files = {}
+    for relative in protected:
+        path = root / relative
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"protected file missing or unsafe: {relative}")
+        path.resolve().relative_to(root.resolve())
+        files[relative] = sha256(path)
+    return {"schema_version": 1, "files": files}
+
+
+def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
+    command = []
+    for token in config["command"]:
+        token = token.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
+        for marker, value in PLACEHOLDERS.items():
+            token = token.replace(marker, value)
+        command.append(token)
+    env = {"PYTHONDONTWRITEBYTECODE": "1"}
+    for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return subprocess.run(command, cwd=workspace, env=env, shell=False, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          check=False, timeout=config.get("timeout_seconds", 300))
+
+
+def tree(root: Path) -> dict[str, tuple[str, str]]:
+    result = {}
+    for current, dirs, files in os.walk(root, followlinks=False):
+        base = Path(current)
+        for name in list(dirs):
+            path = base / name
+            if path.is_symlink():
+                result[path.relative_to(root).as_posix()] = ("symlink", os.readlink(path))
+                dirs.remove(name)
+            elif name == "__pycache__":
+                dirs.remove(name)
+        for name in files:
+            path = base / name
+            rel = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                result[rel] = ("symlink", os.readlink(path))
+            elif path.suffix == ".pyc":
+                continue
+            elif path.is_file():
+                result[rel] = ("file", path.read_text(encoding="utf-8", errors="replace"))
+    return result
+
+
+def make_diff(fixture: Path, workspace: Path, output: Path) -> list[str]:
+    before, after = tree(fixture), tree(workspace)
+    changed, chunks = [], []
+    for relative in sorted(set(before) | set(after)):
+        old, new = before.get(relative), after.get(relative)
+        if old == new:
+            continue
+        changed.append(relative)
+        old_lines = [f"[symlink] {old[1]}\n"] if old and old[0] == "symlink" else old[1].splitlines(True) if old else []
+        new_lines = [f"[symlink] {new[1]}\n"] if new and new[0] == "symlink" else new[1].splitlines(True) if new else []
+        chunks.extend(difflib.unified_diff(old_lines, new_lines, fromfile="a/" + relative, tofile="b/" + relative))
+    atomic_write(output, "".join(chunks))
+    return changed
+
+
+def validate_artifacts(path: Path, prepared: bool) -> None:
+    if path.is_symlink() or not path.is_dir():
+        raise ValueError("artifacts must be an existing real directory")
+    for name in ARTIFACT_FILES + ("evidence-manifest.json",):
+        candidate = path / name
+        if candidate.is_symlink() or (candidate.exists() and not candidate.is_file()):
+            raise ValueError("unsafe artifact: " + name)
+    if prepared:
+        for name in ("run.json", "config.json", "manifest-before.json", "baseline.json",
+                     "baseline.stdout.txt", "plan-before-run.md"):
+            if not (path / name).is_file():
+                raise ValueError("missing prepared artifact: " + name)
+
+
+def prepare(args: argparse.Namespace) -> int:
+    try:
+        config, fixture, config_hash = load_config(args.config)
+        workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
+        plan = args.plan_file.expanduser().resolve(strict=True)
+        if not plan.is_file() or workspace.exists() or artifacts.exists():
+            raise ValueError("plan must exist and workspace/artifacts must not already exist")
+        if workspace == artifacts or workspace in artifacts.parents or artifacts in workspace.parents:
+            raise ValueError("workspace and artifacts must be separate, non-nested directories")
+        if workspace == fixture or fixture in workspace.parents or workspace in fixture.parents:
+            raise ValueError("workspace must be separate from the source fixture")
+        workspace.parent.mkdir(parents=True, exist_ok=True)
+        artifacts.mkdir(parents=True, exist_ok=False)
+        shutil.copytree(fixture, workspace, symlinks=True)
+        before = manifest(workspace, config["protected_files"])
+        write_json(artifacts / "manifest-before.json", before)
+        shutil.copy2(plan, artifacts / "plan-before-run.md")
+        shutil.copy2(args.config.resolve(), artifacts / "config.json")
+        baseline = run_command(config, workspace)
+        atomic_write(artifacts / "baseline.stdout.txt", baseline.stdout)
+        write_json(artifacts / "baseline.json", {"command": config["command"],
+                    "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"]})
+        write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
+                    "profile": config["name"], "agent": args.agent, "model": args.model,
+                    "source_fixture": str(fixture), "config_sha256": config_hash,
+                    "workspace": str(workspace), "artifacts": str(artifacts)})
+        matched = [pattern for pattern in config["baseline_required_patterns"]
+                   if re.search(pattern, baseline.stdout, re.MULTILINE)]
+        print(f"Profile: {config['name']}\nWorkspace: {workspace}\nBaseline exit code: {baseline.returncode}")
+        if baseline.returncode != config["expected_baseline_exit_code"] or len(matched) != len(config["baseline_required_patterns"]):
+            print("Baseline did not match its configured failure contract; do not start an agent run.", file=sys.stderr)
+            return 1
+        return 0
+    except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        print("Preparation failed: " + str(error), file=sys.stderr)
+        return 2
+
+
+def finalize(args: argparse.Namespace) -> int:
+    try:
+        config, fixture, config_hash = load_config(args.config)
+        workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
+        validate_artifacts(artifacts, True)
+        if {p.name for p in artifacts.iterdir()} != set(ARTIFACT_FILES[:6]):
+            raise ValueError("unexpected or missing entries in prepared artifacts")
+        run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+        if not isinstance(run, dict) or run.get("status") != "PREPARED":
+            raise ValueError("run metadata is invalid or not PREPARED")
+        if (run.get("workspace") != str(workspace) or run.get("artifacts") != str(artifacts)
+                or run.get("source_fixture") != str(fixture) or run.get("config_sha256") != config_hash
+                or sha256(artifacts / "config.json") != config_hash):
+            raise ValueError("workspace, fixture, or benchmark config differs from prepared run")
+        baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
+        baseline_output = (artifacts / "baseline.stdout.txt").read_text(encoding="utf-8")
+        if (not isinstance(baseline, dict) or baseline.get("expected_exit_code") != config["expected_baseline_exit_code"]
+                or baseline.get("exit_code") != config["expected_baseline_exit_code"]
+                or any(not re.search(p, baseline_output, re.MULTILINE) for p in config["baseline_required_patterns"])):
+            raise ValueError("baseline evidence does not satisfy configured failure contract")
+        before = json.loads((artifacts / "manifest-before.json").read_text(encoding="utf-8"))
+        if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
+            raise ValueError("pre-run manifest schema is invalid")
+        after = manifest(workspace, config["protected_files"])
+        errors = [name for name in sorted(set(before["files"]) | set(after["files"]))
+                  if before["files"].get(name) != after["files"].get(name)]
+        write_json(artifacts / "manifest-after.json", after)
+        if errors:
+            final = {"exit_code": None, "skipped": True, "reason": "protected files changed"}
+            final_output = "Acceptance command skipped: protected files changed.\n"
+        else:
+            result = run_command(config, workspace)
+            final = {"exit_code": result.returncode, "skipped": False}
+            final_output = result.stdout
+        atomic_write(artifacts / "final.stdout.txt", final_output)
+        write_json(artifacts / "final.json", final)
+        changed = make_diff(fixture, workspace, artifacts / "result.diff")
+        run.update({"changed_files": changed, "integrity_errors": errors,
+                    "final_exit_code": final["exit_code"], "tests_skipped": final["skipped"]})
+        run["status"] = "BLOCKED" if errors else ("HARNESS_PASS" if final["exit_code"] == 0 else "FAIL")
+        run["evidence_complete"] = True
+        write_json(artifacts / "run.json", run)
+        hashes = {name: sha256(artifacts / name) for name in ARTIFACT_FILES}
+        write_json(artifacts / "evidence-manifest.json", {"schema_version": 1, "algorithm": "sha256",
+                    "manifest_excludes_itself": True, "files": hashes})
+        print("Status: " + run["status"])
+        print("Changed files: " + (", ".join(changed) if changed else "(none)"))
+        if errors:
+            print("Protected files changed: " + ", ".join(errors), file=sys.stderr)
+        return 0 if run["status"] == "HARNESS_PASS" else 1
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        print("Finalization failed: " + str(error), file=sys.stderr)
+        return 2
+
+
+def verify(args: argparse.Namespace) -> int:
+    try:
+        artifacts = external_dir(args.artifacts, "artifacts")
+        validate_artifacts(artifacts, False)
+        data = json.loads((artifacts / "evidence-manifest.json").read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("schema_version") != 1 or data.get("algorithm") != "sha256":
+            raise ValueError("invalid evidence manifest schema")
+        expected = set(ARTIFACT_FILES)
+        if set(data.get("files", {})) != expected:
+            raise ValueError("evidence manifest file list mismatch")
+        if {p.name for p in artifacts.iterdir()} != expected | {"evidence-manifest.json"}:
+            raise ValueError("unexpected or missing artifact directory entries")
+        for name, digest in data["files"].items():
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or sha256(artifacts / name) != digest:
+                raise ValueError("evidence hash mismatch: " + name)
+        print(f"Evidence integrity verified ({len(expected)} files).")
+        print("A colocated hash manifest detects corruption, not an attacker replacing both files and manifest.")
+        return 0
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        print("Evidence verification failed: " + str(error), file=sys.stderr)
+        return 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    prep = commands.add_parser("prepare")
+    finish = commands.add_parser("finalize")
+    for item in (prep, finish):
+        item.add_argument("--config", type=Path, required=True)
+        item.add_argument("--workspace", type=Path, required=True)
+        item.add_argument("--artifacts", type=Path, required=True)
+    prep.add_argument("--agent", required=True)
+    prep.add_argument("--model", required=True)
+    prep.add_argument("--plan-file", type=Path, required=True)
+    prep.set_defaults(func=prepare)
+    finish.set_defaults(func=finalize)
+    check = commands.add_parser("verify-evidence")
+    check.add_argument("--artifacts", type=Path, required=True)
+    check.set_defaults(func=verify)
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
