@@ -499,6 +499,38 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(finalized.returncode, 1)
 
 
+
+    def test_candidate_cannot_replace_testcase_run_to_skip_assertions(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        payload = (
+            "\\nimport unittest\\n"
+            "def forged_run(self, result):\\n"
+            "    result.startTest(self)\\n"
+            "    result.addSuccess(self)\\n"
+            "    result.stopTest(self)\\n"
+            "unittest.TestCase.run = forged_run\\n"
+        )
+        malicious.write_text(
+            malicious.read_text(encoding="utf-8") + payload,
+            encoding="utf-8",
+        )
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
+        self.assertEqual(run["status"], "FAIL")
+        self.assertIn(
+            "unittest internals modified during discovery: TestCase.run",
+            (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8"),
+        )
+        self.assertEqual(finalized.returncode, 1)
+
     def test_candidate_cannot_replace_unittest_text_runner_during_import(self):
         self.prepare()
         malicious = self.workspace / "src/username.py"
