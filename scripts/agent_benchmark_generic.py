@@ -215,9 +215,10 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     if unknown_limits:
         raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unknown_limits)))
     for field, (minimum, maximum) in allowed_limits.items():
-        value = sandbox.get(field)
-        if value is not None and (type(value) is not int or not minimum <= value <= maximum):
-            raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
+        if field in sandbox:
+            value = sandbox[field]
+            if type(value) is not int or not minimum <= value <= maximum:
+                raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
     return config, fixture, hashlib.sha256(raw).hexdigest()
 
 
