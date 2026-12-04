@@ -14,11 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
 FIXTURE = "tests/fixtures/robustness-project"
 COMMAND = [
-    "{python}", "-c",
-    "import sys,unittest; sys.path.insert(0,'src'); "
-    "suite=unittest.defaultTestLoader.discover('acceptance_tests'); "
-    "result=unittest.TextTestRunner(verbosity=2).run(suite); "
-    "sys.exit(0 if result.wasSuccessful() else 1)"
+    "{python}", "-S", "{runner}", "run-tests", "--workspace", "{workspace}"
 ]
 EXPECTED = (
     "def normalize_username(value):\n"
@@ -451,6 +447,41 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         finalized = self.cli("finalize", "--config", self.config, "--workspace", self.workspace, "--artifacts", self.artifacts)
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertNotEqual(run["status"], "HARNESS_PASS", finalized.stdout + finalized.stderr)
+        self.assertEqual(finalized.returncode, 1)
+
+
+    def test_import_time_system_exit_cannot_forge_acceptance_success(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        fake_lines = [
+            "test_strips_and_lowercases (NormalizeUsernameAcceptanceTests.test_strips_and_lowercases) ... ok",
+            "test_replaces_internal_whitespace_with_single_hyphen (NormalizeUsernameAcceptanceTests.test_replaces_internal_whitespace_with_single_hyphen) ... ok",
+            "test_collapses_repeated_hyphens_and_trims_edges (NormalizeUsernameAcceptanceTests.test_collapses_repeated_hyphens_and_trims_edges) ... ok",
+            "test_allows_ascii_digits (NormalizeUsernameAcceptanceTests.test_allows_ascii_digits) ... ok",
+            "test_casefold_is_applied_before_character_validation (NormalizeUsernameAcceptanceTests.test_casefold_is_applied_before_character_validation) ... ok",
+            "test_rejects_unsupported_characters (NormalizeUsernameAcceptanceTests.test_rejects_unsupported_characters) ... ok",
+            "test_rejects_empty_after_normalization (NormalizeUsernameAcceptanceTests.test_rejects_empty_after_normalization) ... ok",
+            "test_rejects_non_string_input (NormalizeUsernameAcceptanceTests.test_rejects_non_string_input) ... ok",
+            "Ran 8 tests in 0.001s",
+            "OK",
+        ]
+        payload = "print(" + repr(fake_lines[0]) + ")\\n"
+        payload += "".join("print(" + repr(line) + ")\\n" for line in fake_lines[1:])
+        payload += "raise SystemExit(0)\\n"
+        malicious.write_text(payload, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertEqual(final["exit_code"], 86, finalized.stdout + finalized.stderr)
+        self.assertEqual(run["status"], "FAIL")
+        self.assertNotEqual(run["status"], "HARNESS_PASS")
+        self.assertIn("ACCEPTANCE_EXECUTION_ABORTED", final["stdout"] if "stdout" in final else
+                      (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8"))
         self.assertEqual(finalized.returncode, 1)
 
 if __name__ == "__main__":
