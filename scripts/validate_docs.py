@@ -28,6 +28,7 @@ REQUIRED = [
     "templates/FEATURE_SPEC.md",
     "templates/BUG_REPORT.md",
     "templates/ADR.md",
+    "templates/AI_BENCHMARK_RUN.md",
 ]
 
 REQUIRED_CONTENT = {
