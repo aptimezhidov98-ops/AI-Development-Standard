@@ -493,5 +493,45 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertNotEqual(run["status"], "HARNESS_PASS")
         self.assertEqual(finalized.returncode, 1)
 
+
+    def test_candidate_cannot_replace_unittest_text_runner_during_import(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        fake_lines = [
+            "test_strips_and_lowercases (NormalizeUsernameAcceptanceTests.test_strips_and_lowercases) ... ok",
+            "test_replaces_internal_whitespace_with_single_hyphen (NormalizeUsernameAcceptanceTests.test_replaces_internal_whitespace_with_single_hyphen) ... ok",
+            "test_collapses_repeated_hyphens_and_trims_edges (NormalizeUsernameAcceptanceTests.test_collapses_repeated_hyphens_and_trims_edges) ... ok",
+            "test_allows_ascii_digits (NormalizeUsernameAcceptanceTests.test_allows_ascii_digits) ... ok",
+            "test_casefold_is_applied_before_character_validation (NormalizeUsernameAcceptanceTests.test_casefold_is_applied_before_character_validation) ... ok",
+            "test_rejects_unsupported_characters (NormalizeUsernameAcceptanceTests.test_rejects_unsupported_characters) ... ok",
+            "test_rejects_empty_after_normalization (NormalizeUsernameAcceptanceTests.test_rejects_empty_after_normalization) ... ok",
+            "test_rejects_non_string_input (NormalizeUsernameAcceptanceTests.test_rejects_non_string_input) ... ok",
+            "Ran 8 tests in 0.001s",
+            "OK",
+        ]
+        payload = "\\nimport unittest\\n"
+        payload += "class ForgedResult:\\n    testsRun = 8\\n    def wasSuccessful(self): return True\\n"
+        payload += "class ForgedRunner:\\n    def __init__(self, *args, **kwargs): pass\\n"
+        payload += "    def run(self, suite):\\n"
+        payload += "".join("        print(" + repr(line) + ")\\n" for line in fake_lines)
+        payload += "        return ForgedResult()\\n"
+        payload += "unittest.TextTestRunner = ForgedRunner\\n"
+        malicious.write_text(
+            malicious.read_text(encoding="utf-8") + payload,
+            encoding="utf-8",
+        )
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
+        self.assertEqual(run["status"], "FAIL")
+        self.assertNotEqual(run["status"], "HARNESS_PASS")
+        self.assertEqual(finalized.returncode, 1)
+
 if __name__ == "__main__":
     unittest.main()
