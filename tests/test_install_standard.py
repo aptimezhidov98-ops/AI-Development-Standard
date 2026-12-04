@@ -32,6 +32,27 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result, 3)
             self.assertEqual(existing.read_text(encoding="utf-8"), "project-specific rules\n")
 
+    def test_rejects_nonexistent_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "missing"
+            self.assertEqual(install(target), 2)
+
+    def test_rejects_conflicting_install_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            self.assertEqual(install(target, check=True, update=True), 2)
+            self.assertEqual(list(target.iterdir()), [])
+
+    def test_force_replaces_adapter_only_when_explicitly_requested(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            adapter = target / "AGENTS.md"
+            adapter.write_text("custom instructions\\n", encoding="utf-8")
+            self.assertEqual(install(target), 3)
+            self.assertEqual(adapter.read_text(encoding="utf-8"), "custom instructions\\n")
+            self.assertEqual(install(target, force=True), 0)
+            self.assertIn("AI-Development-Standard", adapter.read_text(encoding="utf-8"))
+
     def test_dry_run_does_not_write(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
