@@ -188,6 +188,13 @@ def prepare(args: argparse.Namespace) -> int:
         "model": args.model, "source_fixture": str(FIXTURE),
         "workspace": str(workspace), "artifacts": str(artifacts),
     })
+    try:
+        after_baseline = manifest(workspace)
+        from scripts.fixture_manifest import compare_manifests
+        baseline_integrity_errors = compare_manifests(before, after_baseline)
+    except (OSError, ValueError) as error:
+        baseline_integrity_errors = ["Baseline integrity check failed: " + str(error)]
+
     failed = {
         name for name in EXPECTED_FAILURES
         if re.search(r"^(?:FAIL|ERROR): " + re.escape(name) + r" \(", baseline.stdout, re.MULTILINE)
@@ -195,12 +202,23 @@ def prepare(args: argparse.Namespace) -> int:
     print(f"Workspace prepared: {workspace}")
     print(f"Artifacts: {artifacts}")
     print(f"Baseline exit code: {baseline.returncode}")
-    if (getattr(baseline, "timed_out", False) or baseline.returncode != 1
-            or "Ran 8 tests" not in baseline.stdout or "FAILED (" not in baseline.stdout
-            or failed != set(EXPECTED_FAILURES)):
-        print("ERROR: baseline did not fail all eight expected acceptance tests; do not start an agent run.", file=sys.stderr)
+    baseline_errors = list(baseline_integrity_errors)
+    if getattr(baseline, "timed_out", False):
+        baseline_errors.append("Baseline acceptance tests timed out; do not start an agent run.")
+    elif (baseline.returncode != 1 or "Ran 8 tests" not in baseline.stdout
+          or "FAILED (" not in baseline.stdout or failed != set(EXPECTED_FAILURES)):
+        baseline_errors.append("Baseline did not fail all eight expected acceptance tests.")
+    if baseline_errors:
+        run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+        run.update({"status": "BLOCKED", "evidence_complete": False,
+                    "integrity_errors": baseline_errors})
+        write_json(artifacts / "run.json", run)
+        print("ERROR: baseline is invalid; do not start an agent run.", file=sys.stderr)
+        for error in baseline_errors:
+            print("- " + error, file=sys.stderr)
         return 1
     return 0
+
 
 
 def _tree_entries(root: Path) -> dict[str, tuple[str, str]]:
@@ -283,6 +301,7 @@ def _baseline_evidence_is_valid(artifacts: Path) -> bool:
         # type check because bool is a subclass of int in Python.
         and type(baseline.get("exit_code")) is int
         and baseline["exit_code"] == 1
+        and baseline.get("timed_out") is False
         and "Ran 8 tests" in output
         and "FAILED (" in output
         and failed == set(EXPECTED_FAILURES)
