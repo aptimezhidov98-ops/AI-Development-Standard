@@ -195,10 +195,16 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
             real_atomic_copy = install_standard.atomic_copy
-            with patch(
-                "scripts.install_standard.atomic_copy",
-                side_effect=[real_atomic_copy, OSError("simulated disk full")],
-            ):
+            calls = 0
+
+            def fail_second_copy(source, destination):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("simulated disk full")
+                real_atomic_copy(source, destination)
+
+            with patch("scripts.install_standard.atomic_copy", side_effect=fail_second_copy):
                 self.assertEqual(install(target), 6)
 
             first_file = target / ".ai-standard/AI-START-HERE.md"
