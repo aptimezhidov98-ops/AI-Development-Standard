@@ -33,6 +33,7 @@ DOC_FILES = (
 ADAPTER_FILES = {
     "AGENTS.md": ROOT / "templates/integration/AGENTS.md",
     ".github/copilot-instructions.md": ROOT / "templates/integration/copilot-instructions.md",
+    "GEMINI.md": ROOT / "templates/integration/GEMINI.md",
 }
 SNAPSHOT_FILES = tuple(f".ai-standard/{name}" for name in DOC_FILES) + (
     ".ai-standard/README.md",
