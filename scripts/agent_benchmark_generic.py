@@ -850,7 +850,7 @@ def acquire_finalization_lock(artifacts: Path) -> int:
         if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
             raise ValueError("finalization lock path is not a regular file")
         if os.fstat(lock_fd).st_size == 0:
-            os.write(lock_fd, b"\\0")
+            os.write(lock_fd, b"\0")
         os.lseek(lock_fd, 0, os.SEEK_SET)
         try:
             msvcrt.locking(lock_fd, msvcrt.LK_NBLCK, 1)
