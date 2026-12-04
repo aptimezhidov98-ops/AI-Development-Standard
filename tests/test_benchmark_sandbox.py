@@ -1,3 +1,6 @@
+import argparse
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -10,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.agent_benchmark_generic import run_command
+from scripts.agent_benchmark_generic import prepare, run_command
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -105,6 +108,47 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "refusing unsandboxed execution"):
                 run_command(self.config("print('must not run')"), self.workspace)
+
+
+    def test_prepare_reports_missing_required_sandbox_without_traceback(self):
+        plan = self.root / "missing-bwrap-plan.md"
+        plan.write_text("plan\n", encoding="utf-8")
+        config_path = self.root / "missing-bwrap-profile.json"
+        config = {
+            "schema_version": 1,
+            "name": "missing-bwrap-test",
+            "fixture": "tests/fixtures/robustness-project",
+            "command": ["{python}", "-c", "print('baseline')"],
+            "timeout_seconds": 5,
+            "expected_baseline_exit_code": 1,
+            "baseline_required_patterns": ["baseline"],
+            "baseline_expected_failures": ["test_example"],
+            "baseline_expected_passes": [],
+            "protected_files": [
+                "TASK.md",
+                "AGENTS.md",
+                "acceptance_tests/test_username.py",
+            ],
+            "sandbox": {"mode": "required"},
+        }
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        stderr = io.StringIO()
+        args = argparse.Namespace(
+            config=config_path,
+            workspace=self.root / "missing-bwrap-workspace",
+            artifacts=self.root / "missing-bwrap-artifacts",
+            agent="sandbox-test",
+            model="test-model",
+            plan_file=plan,
+        )
+        with mock.patch(
+            "scripts.agent_benchmark_generic.shutil.which",
+            return_value=None,
+        ), contextlib.redirect_stderr(stderr):
+            status = prepare(args)
+        self.assertEqual(status, 2)
+        self.assertIn("Preparation failed: required Bubblewrap sandbox is unavailable", stderr.getvalue())
+        self.assertNotIn("Traceback", stderr.getvalue())
 
 
     def test_prepare_finalize_and_verify_keep_evidence_outside_sandbox(self):
