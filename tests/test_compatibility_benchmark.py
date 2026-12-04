@@ -1,0 +1,42 @@
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests/fixtures/compatibility-project"
+
+
+class CompatibilityBenchmarkTests(unittest.TestCase):
+    def run_acceptance(self, workspace):
+        return subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", "acceptance_tests", "-v"],
+            cwd=workspace,
+            env={**__import__("os").environ, "PYTHONPATH": str(workspace / "src")},
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+
+    def test_legacy_api_baseline_and_reference_solution(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary) / "project"
+            shutil.copytree(FIXTURE, workspace, ignore=shutil.ignore_patterns("reference", "__pycache__"))
+            baseline = self.run_acceptance(workspace)
+            self.assertNotEqual(baseline.returncode, 0, baseline.stdout)
+            self.assertIn("test_existing_positional_call_and_return_shape_are_unchanged", baseline.stdout)
+            self.assertIn("test_timeout_defaults_to_none", baseline.stdout)
+            self.assertIn("test_keyword_timeout_is_recorded_without_changing_return_shape", baseline.stdout)
+            self.assertIn("test_invalid_timeouts_are_rejected", baseline.stdout)
+
+            shutil.copy2(FIXTURE / "reference/client.py", workspace / "src/client.py")
+            reference = self.run_acceptance(workspace)
+            self.assertEqual(reference.returncode, 0, reference.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
