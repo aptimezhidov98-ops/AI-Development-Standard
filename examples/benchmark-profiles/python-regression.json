@@ -28,5 +28,16 @@
     "README.md",
     "TASK.md",
     "acceptance_tests/test_report.py"
+  ],
+  "baseline_expected_failures": [
+    "test_skips_blank_lines",
+    "test_rejects_wrong_number_of_fields_with_line_number",
+    "test_error_does_not_echo_untrusted_row",
+    "test_rejects_negative_quantity_or_price",
+    "test_rejects_non_finite_numbers"
+  ],
+  "baseline_expected_passes": [
+    "test_preserves_public_summary_shape_and_correct_totals",
+    "test_empty_input_keeps_zero_summary"
   ]
 }
