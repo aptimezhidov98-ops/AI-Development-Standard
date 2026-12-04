@@ -164,6 +164,28 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         time.sleep(0.7)
         self.assertFalse(marker.exists(), "background descendant survived successful command exit")
 
+    @unittest.skipUnless(os.name == "nt", "Windows fail-closed regression")
+    def test_windows_finalize_fails_closed_before_mutating_prepared_evidence(self):
+        import io
+        from contextlib import redirect_stderr
+        from types import SimpleNamespace
+        from scripts.agent_benchmark_generic import finalize
+
+        self.artifacts.mkdir()
+        run_path = self.artifacts / "run.json"
+        original = b'{"status":"PREPARED","sentinel":"unchanged"}'
+        run_path.write_bytes(original)
+
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            result = finalize(SimpleNamespace(artifacts=self.artifacts))
+
+        self.assertEqual(result, 2)
+        self.assertIn("descriptor-relative finalization is unavailable", errors.getvalue())
+        self.assertEqual(run_path.read_bytes(), original)
+        self.assertFalse((self.artifacts / "final.json").exists())
+        self.assertFalse((self.artifacts / ".run.json.pending").exists())
+
     def test_generic_profile_does_not_modify_source_fixture(self):
         source = ROOT / FIXTURE / "src/username.py"
         original = source.read_bytes()
