@@ -217,5 +217,49 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
                 self.assertFalse((artifacts / "final.stdout.txt").exists())
 
 
+
+    def test_finalize_rejects_symlinked_artifact_evidence_without_reading_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts = self._prepare_fixture_run(root)
+            outside = root / "outside-baseline.json"
+            outside.write_text('{"expected": "FAIL"}', encoding="utf-8")
+            (artifacts / "baseline.json").unlink()
+            (artifacts / "baseline.json").symlink_to(outside)
+
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+            self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+            self.assertIn("symbolic link", finalized.stderr)
+            self.assertEqual(outside.read_text(encoding="utf-8"), '{"expected": "FAIL"}')
+            self.assertFalse((artifacts / "final.stdout.txt").exists())
+
+    def test_finalize_rejects_symlinked_artifacts_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts = self._prepare_fixture_run(root)
+            alias = root / "artifacts-alias"
+            alias.symlink_to(artifacts, target_is_directory=True)
+
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", alias)
+
+            self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+            self.assertIn("symbolic link", finalized.stderr)
+            self.assertFalse((artifacts / "final.stdout.txt").exists())
+
+    def test_finalize_rejects_symlinked_output_before_overwriting_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts = self._prepare_fixture_run(root)
+            outside = root / "outside-result.diff"
+            outside.write_text("KEEP THIS FILE", encoding="utf-8")
+            (artifacts / "result.diff").symlink_to(outside)
+
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+            self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+            self.assertIn("symbolic link", finalized.stderr)
+            self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP THIS FILE")
+
 if __name__ == "__main__":
     unittest.main()
