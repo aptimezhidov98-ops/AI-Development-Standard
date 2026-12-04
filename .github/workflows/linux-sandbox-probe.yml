@@ -247,3 +247,53 @@ jobs:
               if limit is not None:
                   print(f"{name}: {resource.getrlimit(limit)}")
           PY
+
+      - name: Probe privileged systemd scope for aggregate resource controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v systemd-run >/dev/null 2>&1 || ! command -v runuser >/dev/null 2>&1; then
+            echo "systemd-run or runuser is unavailable; aggregate cgroup probe skipped."
+            exit 0
+          fi
+          if ! sudo -n systemctl is-system-running >/dev/null 2>&1; then
+            echo "A privileged system systemd manager is unavailable; aggregate cgroup probe skipped."
+            exit 0
+          fi
+
+          unit="benchmark-cgroup-probe-${GITHUB_RUN_ID}.scope"
+          set +e
+          sudo -n systemd-run \
+            --scope \
+            --wait \
+            --collect \
+            --quiet \
+            --unit="$unit" \
+            --property=MemoryMax=256M \
+            --property=TasksMax=32 \
+            --property=CPUQuota=50% \
+            /usr/sbin/runuser -u "$USER" -- /usr/bin/python3 -S -c '
+          from pathlib import Path
+
+          membership = next(
+              line.split(":", 2)[2].strip()
+              for line in Path("/proc/self/cgroup").read_text().splitlines()
+              if line.startswith("0::")
+          )
+          cgroup = Path("/sys/fs/cgroup") / membership.lstrip("/")
+          memory_max = int((cgroup / "memory.max").read_text().strip())
+          pids_max = int((cgroup / "pids.max").read_text().strip())
+          cpu_quota, cpu_period = map(
+              int, (cgroup / "cpu.max").read_text().split()
+          )
+          assert 0 < memory_max <= 256 * 1024 * 1024, memory_max
+          assert 0 < pids_max <= 32, pids_max
+          assert 0 < cpu_quota <= cpu_period // 2, (cpu_quota, cpu_period)
+          print("PASS: systemd scope applied memory.max, pids.max, and cpu.max")
+          print(f"memory.max={memory_max}; pids.max={pids_max}; cpu.max={cpu_quota} {cpu_period}")
+          '
+          status=$?
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            echo "Privileged systemd cgroup controls are not available to this hosted runner (probe exit $status)."
+          fi
