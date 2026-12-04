@@ -53,6 +53,7 @@
 - `tests/test_install_standard.py` — автоматические тесты установщика.
 - `scripts/validate_docs.py` — проверка целостности документации.
 - `scripts/fixture_manifest.py` — фиксация и проверка SHA-256 защищённых файлов benchmark-fixture.
+- `tests/fixtures/` и `tests/test_*benchmark.py` — изолированные red/green сценарии устойчивости, обратной совместимости, безопасности, архитектурных границ и регрессий.
 - `.github/workflows/validate-docs.yml` — автоматическая проверка документации.
 - `.gitignore` — исключение кэшей и генерируемых файлов.
 
