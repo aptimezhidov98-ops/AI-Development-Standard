@@ -511,14 +511,19 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             raise ValueError("workspace must be a directory")
         import unittest
 
+        # Capture trusted entry points before importing candidate-controlled modules.
+        # Otherwise a module could replace TextTestRunner during discovery.
+        discover_tests = unittest.defaultTestLoader.discover
+        text_test_runner = unittest.TextTestRunner
+
         source = workspace / "src"
         if source.is_dir():
             sys.path.insert(0, str(source))
-        suite = unittest.defaultTestLoader.discover(
+        suite = discover_tests(
             str(workspace / "acceptance_tests"),
             pattern="test*.py",
         )
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        result = text_test_runner(verbosity=2).run(suite)
         if result.testsRun == 0:
             print("ACCEPTANCE_EXECUTION_ABORTED: no tests were discovered", file=sys.stderr)
             return 86
