@@ -44,16 +44,20 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
         port = listener.getsockname()[1]
-        script = String = (
-            "import os, socket; from pathlib import Path; "
-            "assert not Path(os.environ['HOST_SECRET_PATH']).exists(); "
-            "assert not Path(os.environ['HOST_EVIDENCE_PATH']).exists(); "
-            "Path('/workspace/candidate-output.txt').write_text('inside workspace'); "
-            "s=socket.socket(); s.settimeout(0.3); "
-            "\ntry: s.connect(('127.0.0.1', " + str(port) + ")); "
-            "\nexcept OSError: pass; "
-            "\nelse: raise SystemExit('sandbox reached host loopback'); "
-            "\nprint('PASS: host paths hidden; network isolated; workspace writable')"
+        script = (
+            "import os, socket\n"
+            "from pathlib import Path\n"
+            "assert not Path(os.environ['HOST_SECRET_PATH']).exists()\n"
+            "assert not Path(os.environ['HOST_EVIDENCE_PATH']).exists()\n"
+            "Path('/workspace/candidate-output.txt').write_text('inside workspace')\n"
+            "s = socket.socket(); s.settimeout(0.3)\n"
+            "try:\n"
+            "    s.connect(('127.0.0.1', " + str(port) + "))\n"
+            "except OSError:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise SystemExit('sandbox reached host loopback')\n"
+            "print('PASS: host paths hidden; network isolated; workspace writable')\n"
         )
         try:
             result = run_command(
