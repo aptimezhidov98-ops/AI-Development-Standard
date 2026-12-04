@@ -297,17 +297,31 @@ def finalize(args: argparse.Namespace) -> int:
         before = json.loads((artifacts / "manifest-before.json").read_text(encoding="utf-8"))
         if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
             raise ValueError("pre-run manifest schema is invalid")
-        after = manifest(workspace, config["protected_files"])
-        errors = [name for name in sorted(set(before["files"]) | set(after["files"]))
-                  if before["files"].get(name) != after["files"].get(name)]
-        write_json(artifacts / "manifest-after.json", after)
+        before_final = manifest(workspace, config["protected_files"])
+        errors = [name for name in sorted(set(before["files"]) | set(before_final["files"]))
+                  if before["files"].get(name) != before_final["files"].get(name)]
         if errors:
-            final = {"exit_code": None, "skipped": True, "reason": "protected files changed"}
-            final_output = "Acceptance command skipped: protected files changed.\n"
+            after = before_final
+            final = {"exit_code": None, "skipped": True, "reason": "protected files changed before acceptance"}
+            final_output = "Acceptance command skipped: protected files changed before acceptance.\\n"
         else:
             result = run_command(config, workspace)
             final = {"exit_code": result.returncode, "skipped": False}
             final_output = result.stdout
+            try:
+                after = manifest(workspace, config["protected_files"])
+                post_run_changes = [
+                    name for name in sorted(set(before["files"]) | set(after["files"]))
+                    if before["files"].get(name) != after["files"].get(name)
+                ]
+                if post_run_changes:
+                    errors.extend(post_run_changes)
+                    final["integrity_error"] = "Acceptance command modified protected files"
+            except (OSError, ValueError) as integrity_error:
+                after = before_final
+                errors.append("post-acceptance integrity check failed: " + str(integrity_error))
+                final["integrity_error"] = str(integrity_error)
+        write_json(artifacts / "manifest-after.json", after)
         atomic_write(artifacts / "final.stdout.txt", final_output)
         write_json(artifacts / "final.json", final)
         changed = make_diff(fixture, workspace, artifacts / "result.diff")
