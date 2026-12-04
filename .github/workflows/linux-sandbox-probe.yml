@@ -189,7 +189,7 @@ jobs:
             --bind "$workspace" /workspace \
             --chdir /workspace \
             --setenv PATH /usr/bin:/bin \
-            -- /bin/sh -c '(sleep 3; touch /workspace/descendant-survived) & wait'
+            -- /usr/bin/bash -c '(/usr/bin/sleep 3; /usr/bin/touch /workspace/descendant-survived) & wait'
           timeout_status=$?
           set -e
           if [[ "$timeout_status" -ne 124 ]]; then
