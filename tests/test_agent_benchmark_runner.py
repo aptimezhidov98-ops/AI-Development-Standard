@@ -17,6 +17,39 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
                               cwd=ROOT, text=True, capture_output=True, check=False)
 
+    def test_run_tests_does_not_load_sitecustomize_from_candidate_workspace(self):
+        from scripts.agent_benchmark import run_tests
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            source = workspace / "src"
+            acceptance = workspace / "acceptance_tests"
+            source.mkdir(parents=True)
+            acceptance.mkdir()
+            marker = root / "sitecustomize-was-executed"
+            (source / "username.py").write_text("def normalize_username(value):\\n    return value\\n",
+                                                encoding="utf-8")
+            (source / "sitecustomize.py").write_text(
+                "from pathlib import Path\\n"
+                f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\\n",
+                encoding="utf-8",
+            )
+            (acceptance / "test_candidate.py").write_text(
+                "import unittest\\n"
+                "from username import normalize_username\\n"
+                "class CandidateTest(unittest.TestCase):\\n"
+                "    def test_imports_candidate_code(self):\\n"
+                "        self.assertEqual(normalize_username('ok'), 'ok')\\n",
+                encoding="utf-8",
+            )
+
+            result = run_tests(workspace)
+
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("Ran 1 test", result.stdout)
+            self.assertFalse(marker.exists(), "candidate sitecustomize must not execute during interpreter startup")
+
     def test_prepare_and_finalize_capture_evidence_without_touching_source_fixture(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
