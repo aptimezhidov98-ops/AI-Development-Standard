@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 FIXTURE = ROOT / "tests/fixtures/robustness-project"
-TEST_COMMAND = [sys.executable, "-m", "unittest", "discover", "-s", "acceptance_tests", "-v"]
+TEST_COMMAND = [sys.executable, "-I", "-S", "<trusted-bootstrap>", "<workspace>"]
 EXPECTED_FAILURES = (
     "test_strips_and_lowercases",
     "test_replaces_internal_whitespace_with_single_hyphen",
@@ -31,11 +31,37 @@ EXPECTED_FAILURES = (
 
 
 def run_tests(workspace: Path) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
-    env["PYTHONPATH"] = str(workspace / "src")
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    return subprocess.run(TEST_COMMAND, cwd=workspace, env=env, text=True,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+    """Run acceptance tests without loading startup hooks from the candidate workspace."""
+    bootstrap_source = """\
+import sys
+import unittest
+from pathlib import Path
+
+workspace = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(workspace / "src"))
+suite = unittest.defaultTestLoader.discover(
+    str(workspace / "acceptance_tests"), pattern="test*.py"
+)
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+raise SystemExit(0 if result.wasSuccessful() else 1)
+"""
+    # Never forward arbitrary host secrets or Python startup configuration to candidate code.
+    env = {"PYTHONDONTWRITEBYTECODE": "1"}
+    for name in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
+        if name in os.environ:
+            env[name] = os.environ[name]
+    with tempfile.TemporaryDirectory(prefix="ai-benchmark-bootstrap-") as directory:
+        bootstrap = Path(directory) / "run_acceptance.py"
+        bootstrap.write_text(bootstrap_source, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, "-I", "-S", str(bootstrap), str(workspace)],
+            cwd=workspace,
+            env=env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
 
 
 def manifest(workspace: Path) -> dict:
