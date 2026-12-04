@@ -889,7 +889,10 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             name for name, trusted in trusted_test_loader_state.items()
             if current_test_loader_methods()[name] != trusted
         ]
-        mutated.extend(mutated_loader)
+        mutated.extend(
+            name if name.startswith("defaultTestLoader.") else "TestLoader." + name
+            for name in mutated_loader
+        )
         if mutated:
             print(
                 "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
