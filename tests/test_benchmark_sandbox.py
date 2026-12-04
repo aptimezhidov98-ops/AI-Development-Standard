@@ -266,5 +266,49 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
         self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
 
 
+    def test_required_mode_cannot_write_to_read_only_runtime_or_host_paths(self):
+        script = """
+from pathlib import Path
+
+for path in (Path("/usr/bin/bwrap-probe-write"), Path("/etc/bwrap-probe-write")):
+    try:
+        path.write_text("must not be writable")
+    except OSError:
+        pass
+    else:
+        raise SystemExit("FAIL: protected path was writable: " + str(path))
+
+if Path("/workspace").resolve() == Path("/"):
+    raise SystemExit("FAIL: candidate workspace unexpectedly maps to host root")
+
+Path("/workspace/runtime-boundary-check.txt").write_text("workspace remains writable")
+print("PASS: runtime and host system paths are not writable")
+"""
+        result = run_command(self.config(script), self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASS: runtime and host system paths are not writable", result.stdout)
+        self.assertTrue((self.workspace / "runtime-boundary-check.txt").is_file())
+
+    def test_required_mode_kills_descendant_that_creates_a_new_session(self):
+        marker = self.workspace / "detached-descendant-write.txt"
+        child = (
+            "import os, time; from pathlib import Path; os.setsid(); "
+            "time.sleep(0.6); "
+            "Path('/workspace/detached-descendant-write.txt').write_text('late')"
+        )
+        script = (
+            "import subprocess; subprocess.Popen("
+            "[ '/usr/bin/python3', '-S', '-c', " + repr(child) + "], "
+            "start_new_session=True)"
+        )
+        result = run_command(self.config(script), self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        time.sleep(0.9)
+        self.assertFalse(
+            marker.exists(),
+            "a descendant that escaped the host process group survived the sandbox",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
