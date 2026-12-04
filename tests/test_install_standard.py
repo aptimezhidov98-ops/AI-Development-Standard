@@ -17,7 +17,9 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((target / "AGENTS.md").is_file())
             self.assertTrue((target / ".github/copilot-instructions.md").is_file())
             self.assertTrue((target / ".ai-standard/AI-START-HERE.md").is_file())
-            self.assertTrue((target / ".ai-standard/docs/SECURITY.md").is_file())\n            self.assertTrue((target / ".ai-standard/docs/AI_OPERATIONS.md").is_file())\n            self.assertTrue((target / ".ai-standard/docs/RELEASE_AND_RECOVERY.md").is_file())
+            self.assertTrue((target / ".ai-standard/docs/SECURITY.md").is_file())
+            self.assertTrue((target / ".ai-standard/docs/AI_OPERATIONS.md").is_file())
+            self.assertTrue((target / ".ai-standard/docs/RELEASE_AND_RECOVERY.md").is_file())
             self.assertTrue((target / ".ai-standard/STANDARD_VERSION").is_file())
 
     def test_refuses_to_overwrite_existing_user_file(self):
