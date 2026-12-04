@@ -153,6 +153,21 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(run["status"], "BLOCKED")
         self.assertTrue(run["integrity_errors"])
 
+    def test_security_and_regression_profiles_prepare_with_their_own_baselines(self):
+        for profile in ("python-security.json", "python-regression.json"):
+            with self.subTest(profile=profile):
+                workspace = self.root / (profile + "-workspace")
+                artifacts = self.root / (profile + "-artifacts")
+                config = ROOT / "examples/benchmark-profiles" / profile
+                result = self.cli(
+                    "prepare", "--config", config, "--workspace", workspace,
+                    "--artifacts", artifacts, "--agent", "test-agent",
+                    "--model", "test-model", "--plan-file", self.plan,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
+                self.assertEqual(baseline["exit_code"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
