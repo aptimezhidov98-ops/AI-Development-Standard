@@ -489,5 +489,36 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertIn(hashlib.sha256(b"\x00\xfe-new").hexdigest(), diff)
 
 
+    def test_prepare_rejects_timed_out_baseline_even_when_all_failure_lines_were_printed(self):
+        from argparse import Namespace
+        from unittest.mock import patch
+        from scripts.agent_benchmark import EXPECTED_FAILURES, prepare
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            artifacts = root / "artifacts"
+            plan = root / "plan.md"
+            plan.write_text("Plan recorded before run.\n", encoding="utf-8")
+            output = "\\n".join(
+                f"FAIL: {name} (__main__.AcceptanceTests.{name})"
+                for name in EXPECTED_FAILURES
+            ) + "\\nRan 8 tests in 1.0s\\n\\nFAILED (failures=8)\\n"
+            timed_out = subprocess.CompletedProcess(["test"], 124, stdout=output)
+            timed_out.timed_out = True
+            args = Namespace(
+                workspace=workspace, artifacts=artifacts, plan_file=plan,
+                agent="test-agent", model="test-model",
+            )
+
+            with patch("scripts.agent_benchmark.run_tests", return_value=timed_out):
+                result = prepare(args)
+
+            self.assertEqual(result, 1)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "PREPARED")
+            self.assertFalse(run.get("evidence_complete", False))
+
+
 if __name__ == "__main__":
     unittest.main()
