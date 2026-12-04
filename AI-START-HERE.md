@@ -111,7 +111,7 @@
 - [Процесс разработки](docs/DEVELOPMENT_WORKFLOW.md)
 - [Контроль качества](docs/QUALITY_GATES.md)
 - [Безопасность](docs/SECURITY.md)
-- [Профили проектов](docs/PROJECT_PROFILES.md)
+- [Профили проектов](docs/PROJECT_PROFILES.md)\n- [Операционная работа ИИ и инструментов](docs/AI_OPERATIONS.md)\n- [Выпуск, резервирование и восстановление](docs/RELEASE_AND_RECOVERY.md)
 - [Архитектура системы](docs/SYSTEM_ARCHITECTURE.md)
 - [Инструменты](docs/TOOLCHAIN.md)
 - [Автоматизация CI](docs/AUTOMATION.md)
