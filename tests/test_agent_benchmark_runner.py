@@ -100,6 +100,26 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertFalse(run["evidence_complete"])
             self.assertFalse((artifacts / "final.stdout.txt").exists())
 
+    def test_finalize_blocks_when_baseline_exit_code_is_not_exact_failure_code(self):
+        # unittest's expected failing baseline exits with code 1; bool is an int subclass.
+        for invalid_exit_code in (True, 2, -1, 999):
+            with self.subTest(invalid_exit_code=invalid_exit_code), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace, artifacts = self._prepare_fixture_run(root)
+                baseline_path = artifacts / "baseline.json"
+                baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+                baseline["exit_code"] = invalid_exit_code
+                baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+
+                finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+                self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+                self.assertNotIn("Traceback", finalized.stderr)
+                run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+                self.assertEqual(run["status"], "BLOCKED")
+                self.assertFalse(run["evidence_complete"])
+                self.assertFalse((artifacts / "final.stdout.txt").exists())
+
     def test_finalize_rejects_workspace_different_from_prepared_workspace(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
