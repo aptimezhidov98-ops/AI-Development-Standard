@@ -193,3 +193,15 @@
 - Эталонная реализация исправлена на проверку фактического NUL-символа (`"\\x00" in user_path` в Python-исходнике), тест теперь проверяет требуемую ветвь валидации.
 - CI #212 (ID 47325555358) для HEAD `98ae388d0f3b9c62b0f211f5620c35d1315d8d97` завершился SUCCESS: все этапы прошли, включая 68 unit-тестов, robustness baseline/reference, consumer acceptance и unit tests.
 - Изменения относятся к benchmark fixture; они не являются live-run внешнего ИИ. PR #9 остаётся открытым, `main` не изменялась.
+
+
+## 15. Уточнение критериев Red/Green benchmark — 2026-12-04
+
+- Продолжен полный diff review benchmark fixture и acceptance harness. В regression, security, architecture и compatibility harness добавлена проверка ожидаемых результатов конкретных тестов baseline (FAIL/ERROR), а не только ненулевого exit code. Это снижает риск ложного Red из-за ошибки импорта, окружения или иной посторонней причины.
+- В compatibility benchmark отдельно проверяется, что legacy positional API и прежнее значение timeout по умолчанию остаются рабочими на baseline, тогда как новые требования (keyword timeout, допустимый None, валидация некорректных значений) действительно отсутствуют и дают ожидаемые FAIL/ERROR.
+- Architecture fixture расширен: проверяется не только направление импортов и изоляция домена, но и перенос orchestration/persistence в application service с сохранением результата create_order и фактического вызова save_order. Reference solution и TASK синхронизированы.
+- Дополнительно добавлена AST-проверка, что security acceptance test передаёт реальный NUL-символ, а не строку с символами обратной косой черты. Reference solution явно отклоняет NUL до вызова Path.
+- Проверка тестов установщика исправлена для использования настоящих переводов строк в тестовых входных файлах.
+- Один промежуточный CI выявил, что unittest -v печатает ERROR для тестов, падающих при импорте; matcher расширен с FAIL на FAIL|ERROR, сохраняя проверку имени конкретного ожидаемого теста.
+- Финальный CI для HEAD 86b3bdfe994a6c10061dab8620743fda1bf67bc0 — run #225, ID 47327058299, SUCCESS. Все шаги job прошли: компиляция Python, структура документации, installer/benchmark assets, robustness baseline/reference, consumer acceptance и unit tests.
+- PR #9 открыт и mergeable, не объединён. main не изменялась. Полный независимый аудит всех 75 файлов PR и первичных доказательств live-run внешних ИИ остаётся незавершённым; CI подтверждает тестовый стенд и автоматические проверки, а не фактическую производительность моделей.
