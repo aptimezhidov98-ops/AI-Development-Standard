@@ -651,7 +651,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         selector.close()
         process.stdout.close()
         process.wait()
-        cleanup_failed = not cleanup_systemd_scope() or cleanup_failed
+        cleanup_failed = not cleanup_systemd_scope()
         rendered = output.decode("utf-8", errors="replace")
         if timed_out:
             rendered += f"\n[benchmark command timed out after {timeout} seconds]\n"
