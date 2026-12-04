@@ -58,6 +58,25 @@ class SandboxBackendContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.backend.wait(handle, timeout=0)
 
+    def test_fake_backend_rejects_start_after_termination(self):
+        handle = self.backend.prepare(self.request, self.policy)
+        self.backend.terminate(handle, "cancelled")
+        with self.assertRaises(InvalidLifecycleError):
+            self.backend.start(handle)
+
+    def test_fake_backend_rejects_wait_after_termination(self):
+        handle = self.backend.prepare(self.request, self.policy)
+        self.backend.start(handle)
+        self.backend.terminate(handle, "timeout")
+        with self.assertRaises(InvalidLifecycleError):
+            self.backend.wait(handle, timeout=15)
+
+    def test_fake_backend_rejects_cleanup_while_execution_may_be_active(self):
+        handle = self.backend.prepare(self.request, self.policy)
+        self.backend.start(handle)
+        with self.assertRaises(InvalidLifecycleError):
+            self.backend.cleanup(handle)
+
     def test_execution_request_rejects_shell_like_empty_and_nul_argv(self):
         with self.assertRaises(ValueError):
             ExecutionRequest(argv=(), workspace=Path("/tmp/work"))
