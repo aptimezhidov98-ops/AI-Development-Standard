@@ -85,6 +85,27 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
             "inside workspace",
         )
 
+    def test_required_mode_does_not_leak_host_secrets_or_runner_environment(self):
+        script = (
+            "import os\n"
+            "for key in ('GITHUB_TOKEN', 'ACTIONS_RUNTIME_TOKEN', 'RUNNER_TEMP', "
+            "'RUNNER_WORKSPACE', 'GITHUB_WORKSPACE'):\n"
+            "    assert key not in os.environ, key\n"
+            "assert os.environ.get('HOME') == '/tmp'\n"
+            "assert os.environ.get('PATH') == '/usr/bin:/bin'\n"
+            "print('PASS: host credentials and runner paths are not inherited')\n"
+        )
+        with mock.patch.dict(os.environ, {
+            "GITHUB_TOKEN": "host-token-must-not-leak",
+            "ACTIONS_RUNTIME_TOKEN": "runtime-token-must-not-leak",
+            "RUNNER_TEMP": "/host/runner/temp",
+            "RUNNER_WORKSPACE": "/host/runner/workspace",
+            "GITHUB_WORKSPACE": "/host/checkout",
+        }):
+            result = run_command(self.config(script), self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASS: host credentials and runner paths are not inherited", result.stdout)
+
     def test_required_mode_does_not_leave_detached_descendant_running(self):
         marker = self.workspace / "late-descendant-write.txt"
         child = (
