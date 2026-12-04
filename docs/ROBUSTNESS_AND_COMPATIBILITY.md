@@ -42,15 +42,15 @@
 | Клиент | Документированный файл инструкций | Что подтверждает документация | Статус совместимости в этом проекте |
 |---|---|---|---|
 | Инструменты, поддерживающие AGENTS.md | `AGENTS.md` | Формат общего файла инструкций; фактическое поведение зависит от клиента | Требует отдельного запуска |
-| GitHub Copilot | `.github/copilot-instructions.md`; также `.github/instructions/**/*.instructions.md`; агентам доступен `AGENTS.md` | GitHub описывает repository-wide, path-specific и agent instructions, а также способы проверить подключение файла через References | Формат документирован; выполнение теста не подтверждено |
-| Claude Code | `CLAUDE.md`; документация также указывает, что может читать `AGENTS.md` вместо него | Anthropic описывает загрузку проектного `CLAUDE.md` в контекст сессии | Формат документирован; выполнение теста не подтверждено |
+| GitHub Copilot | `.github/copilot-instructions.md`; также `.github/instructions/**/*.instructions.md`; агентам доступны `AGENTS.md`, `CLAUDE.md` и `GEMINI.md` | GitHub описывает repository-wide, path-specific и agent instructions, а также способы проверить подключение файла через References | Формат документирован; выполнение теста не подтверждено |
+| Claude Code | `CLAUDE.md` или `AGENTS.md` | Anthropic указывает, что Claude Code читает `AGENTS.md` вместо `CLAUDE.md`, если он есть в репозитории | Формат документирован; выполнение теста не подтверждено |
 | Gemini CLI | `GEMINI.md` | Документация Gemini CLI описывает иерархическую загрузку глобальных, проектных и вложенных файлов | Формат документирован; выполнение теста не подтверждено |
 | Cursor | Не фиксируется до проверки актуальной официальной документации целевой версии | Не добавлять адаптер на основании сторонних руководств или предположений | Не подтверждено; требуется дополнительная проверка |
 | Другие ИИ-клиенты | Клиент-специфичный файл или ручное указание | Определяется только по документации конкретного клиента | Не подтверждено |
 
 Ссылки на документацию (проверены 2026-12-03):
 - [GitHub Copilot — repository custom instructions](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/add-custom-instructions/add-repository-instructions)
-- [GitHub Copilot — custom instructions and precedence](https://docs.github.com/en/copilot/concepts/prompting-and-context/custom-instructions)
+- [GitHub Copilot — custom instructions and precedence](https://docs.github.com/en/copilot/concepts/prompting-and-context/custom-instructions)\n- [GitHub Copilot — supported instruction file types](https://docs.github.com/en/copilot/reference/custom-instructions-support)
 - [Claude Code — CLAUDE.md and project context](https://code.claude.com/docs/en/how-claude-code-works)
 - [Gemini CLI — GEMINI.md context files](https://google-gemini.github.io/gemini-cli/docs/cli/gemini-md.html)
 
