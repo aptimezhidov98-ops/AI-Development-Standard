@@ -546,7 +546,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                 pass
 
     def apply_resource_limits():
-        # Per-process ceilings inherited by descendants; not aggregate cgroup quotas.
+        # Per-process ceilings inherited by descendants; systemd scopes optionally add aggregate quotas.
         def lower_limit(kind, soft_target, hard_target=None):
             _, current_hard = resource.getrlimit(kind)
             if hard_target is None:
