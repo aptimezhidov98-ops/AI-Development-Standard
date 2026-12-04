@@ -68,7 +68,7 @@ def main() -> int:
         failed_tests = {
             name
             for name in EXPECTED_BASELINE_FAILURES
-            if re.search(r"^(?:FAIL|ERROR): " + re.escape(name) + r" \\(", baseline.stdout, re.MULTILINE)
+            if re.search(r"^(?:FAIL|ERROR): " + re.escape(name) + r" \(", baseline.stdout, re.MULTILINE)
         }
         missing_failures = sorted(set(EXPECTED_BASELINE_FAILURES) - failed_tests)
         if "Ran 8 tests" not in baseline.stdout or "FAILED (" not in baseline.stdout or missing_failures:
