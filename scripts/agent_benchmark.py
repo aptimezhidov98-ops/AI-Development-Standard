@@ -33,6 +33,7 @@ EXPECTED_FAILURES = (
 def run_tests(workspace: Path) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(workspace / "src")
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     return subprocess.run(TEST_COMMAND, cwd=workspace, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
 
