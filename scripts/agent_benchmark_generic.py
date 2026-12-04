@@ -342,6 +342,8 @@ def make_diff(fixture: Path, workspace: Path, output: Path) -> list[str]:
                 return [f"[symlink] {item[1]}\n"]
             if item[0] == "binary":
                 return [f"[binary sha256] {item[1]}\n"]
+            if item[0] == "special":
+                return [f"[special file type] {item[1]}\\n"]
             return item[1].splitlines(True)
 
         chunks.extend(difflib.unified_diff(
