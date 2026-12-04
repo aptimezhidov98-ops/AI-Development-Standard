@@ -864,6 +864,36 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         )
         self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
 
+    def test_terminal_run_replace_failure_leaves_finalizing_state(self):
+        import argparse
+        from scripts import agent_benchmark_generic
+
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        original_replace = agent_benchmark_generic.os.replace
+
+        def fail_terminal_replace(source, destination, *args, **kwargs):
+            if source == ".run.json.pending" and destination == "run.json":
+                raise OSError("injected terminal run publication failure")
+            return original_replace(source, destination, *args, **kwargs)
+
+        args = argparse.Namespace(
+            config=self.config, workspace=self.workspace, artifacts=self.artifacts,
+        )
+        with mock.patch(
+            "scripts.agent_benchmark_generic.os.replace",
+            side_effect=fail_terminal_replace,
+        ):
+            status = agent_benchmark_generic.finalize(args)
+
+        self.assertEqual(status, 2)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "FINALIZING")
+        self.assertTrue((self.artifacts / ".run.json.pending").is_file())
+        self.assertTrue((self.artifacts / "evidence-manifest.json").is_file())
+        self.assertNotEqual(run["status"], "HARNESS_PASS")
+
+
     def test_manifest_write_failure_cannot_publish_terminal_pass(self):
         import argparse
         from scripts import agent_benchmark_generic
