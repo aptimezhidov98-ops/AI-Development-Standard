@@ -303,3 +303,11 @@
 - Отдельно проверены формулировки benchmark: документация различает harness validation и внешний запуск модели; успешный CI не выдаётся за результат поведения внешнего ИИ.
 - CI run #341 (ID 47354445948), HEAD 0e9896d5e7bfc73f9a6a38294169d40399c1b29a: SUCCESS. Логи подтверждают 81 тест основного набора, 8 robustness acceptance, 5 consumer acceptance и 5 consumer unit tests.
 - PR #9 остаётся open, merged=false, mergeable=true; base main SHA be1a64777b1b85d1520908ff04589e49f7b5df49. Новых review threads нет. Не объединять и не выпускать без отдельного разрешения.
+
+
+## 25. Подтверждение Python 3.9 и текущей версии в CI — 2026-12-04
+
+- CI run #343 (ID 47355935716), commit `f892b6bc2cfeaf967ff63cc83501a32cc7d25992`: SUCCESS в обеих матричных конфигурациях — Python 3.9 и Python 3.x. В каждой конфигурации успешно прошли compileall, validate_docs.py, полный unittest-набор, robustness red/green benchmark, consumer acceptance tests и consumer unit tests.
+- После обновления PROJECT_STATUS.md CI run #344 (ID 47356065554), commit `ce72db5fe00ae1d03db38aa7870c5999c7bd285d`: SUCCESS. Проверены оба job: Python 3.9 и Python 3.x; все шаги обоих job завершились успешно.
+- Минимальная заявленная версия Python 3.9 теперь подтверждена реальным CI-запуском, а не только статическим просмотром исходников.
+- В актуальном PR #9 нет review submissions и inline review threads на момент повторной проверки. PR остаётся открытым, не объединённым; base main SHA не менялся.
