@@ -748,6 +748,36 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 getattr(method, "__func__", method),
             )
 
+        trusted_test_loader_setting_names = (
+            "testMethodPrefix",
+            "sortTestMethodsUsing",
+            "suiteClass",
+            "testNamePatterns",
+        )
+
+        def snapshot_setting(value):
+            if isinstance(value, list):
+                return ("list", tuple(value))
+            if isinstance(value, (str, int, float, bool, type(None))):
+                return ("value", value)
+            return ("identity", value)
+
+        def current_test_loader_settings():
+            settings = {
+                "TestLoader": unittest.TestLoader,
+                "defaultTestLoader": unittest.defaultTestLoader,
+            }
+            for name in trusted_test_loader_setting_names:
+                settings["TestLoader." + name] = snapshot_setting(
+                    getattr(test_loader_class, name, None)
+                )
+                settings["defaultTestLoader." + name] = snapshot_setting(
+                    getattr(default_test_loader, name, None)
+                )
+            return settings
+
+        trusted_test_loader_settings = current_test_loader_settings()
+
         trusted_test_loader_method_names = (
             "loadTestsFromTestCase",
             "loadTestsFromModule",
@@ -893,6 +923,11 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             name if name.startswith("defaultTestLoader.") else "TestLoader." + name
             for name in mutated_loader
         )
+        current_loader_settings = current_test_loader_settings()
+        mutated.extend(
+            name for name, trusted in trusted_test_loader_settings.items()
+            if current_loader_settings[name] != trusted
+        )
         if mutated:
             print(
                 "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
@@ -925,6 +960,11 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                     name for name, trusted in trusted_test_loader_state.items()
                     if name.startswith("defaultTestLoader.")
                     and current_test_loader_methods()[name] != trusted
+                )
+                current_loader_settings = current_test_loader_settings()
+                changed.extend(
+                    name for name, trusted in trusted_test_loader_settings.items()
+                    if current_loader_settings[name] != trusted
                 )
                 if changed and not self.integrity_errors:
                     self.integrity_errors.extend(changed)
@@ -1037,6 +1077,11 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             name for name, trusted in trusted_test_loader_state.items()
             if name.startswith("defaultTestLoader.")
             and current_test_loader_methods()[name] != trusted
+        )
+        current_loader_settings = current_test_loader_settings()
+        mutated_after_run.extend(
+            name for name, trusted in trusted_test_loader_settings.items()
+            if current_loader_settings[name] != trusted
         )
         if mutated_after_run:
             print(
