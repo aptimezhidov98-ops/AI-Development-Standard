@@ -29,5 +29,10 @@
     ".ai-standard/docs/CORE_RULES.md",
     ".ai-standard/docs/DEVELOPMENT_WORKFLOW.md",
     "acceptance_tests/test_username.py"
-  ]
+  ],
+  "baseline_expected_failures": [
+    "test_strips_and_lowercases",
+    "test_rejects_non_string_input"
+  ],
+  "baseline_expected_passes": []
 }
