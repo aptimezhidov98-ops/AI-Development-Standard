@@ -226,6 +226,25 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("acceptance_tests/test_username.py", run["integrity_errors"])
 
 
+    def test_baseline_timeout_is_recorded_as_blocked_not_prepared(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = ["{python}", "-c", "import time; print('started', flush=True); time.sleep(2)"]
+        data["timeout_seconds"] = 1
+        data["baseline_required_patterns"] = ["started"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        baseline = json.loads((self.artifacts / "baseline.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(baseline["timed_out"])
+        self.assertIn("started", (self.artifacts / "baseline.stdout.txt").read_text(encoding="utf-8"))
+
+
     def test_tampered_fixture_and_rewritten_pre_run_manifest_are_rejected(self):
         self.prepare()
         target = self.workspace / "acceptance_tests/test_username.py"
