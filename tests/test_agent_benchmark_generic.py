@@ -436,6 +436,17 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertFalse(marker.exists(), "runner must prevent candidate sitecustomize at interpreter startup")
 
+        # Interpreter aliases such as python3 must receive the same protection.
+        if shutil.which("python3"):
+            alias_config = {
+                "command": ["python3", "-c", "print('safe alias')"],
+                "environment": {"PYTHONPATH": "{workspace}/src"},
+                "timeout_seconds": 10,
+            }
+            alias_result = run_command(alias_config, self.workspace)
+            self.assertEqual(alias_result.returncode, 0, alias_result.stdout)
+            self.assertFalse(marker.exists(), "python3 alias must not load candidate sitecustomize")
+
 
     def test_zero_test_success_cannot_produce_harness_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
