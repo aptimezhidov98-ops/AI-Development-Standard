@@ -1,12 +1,12 @@
 # Архитектура Sandbox Backend
 
 **Статус:** проектное решение для обсуждения и последующей реализации.  
-**Область:** generic benchmark runner в \`scripts/agent_benchmark_generic.py\`.  
+**Область:** generic benchmark runner в `scripts/agent_benchmark_generic.py`.  
 **Важно:** этот документ не утверждает, что sandbox уже реализована.
 
 ## 1. Цель и граница доверия
 
-Runner должен запускать candidate-код как недоверенный процесс и ограничивать последствия его выполнения. Проверки Python runtime, \`unittest\`, process groups и целостности артефактов остаются дополнительными мерами, но не являются границей безопасности.
+Runner должен запускать candidate-код как недоверенный процесс и ограничивать последствия его выполнения. Проверки Python runtime, `unittest`, process groups и целостности артефактов остаются дополнительными мерами, но не являются границей безопасности.
 
 Модель угроз предполагает, что candidate-код может:
 - запускать дочерние процессы, менять их стандартные потоки и пытаться пережить завершение родителя;
@@ -29,7 +29,7 @@ Runner должен запускать candidate-код как недовере�
 ## 2. Основные архитектурные решения
 
 1. **Разделить orchestration и execution.** Python runner формирует запрос и проверяет результат; отдельный backend создаёт и контролирует границу ОС.
-2. **Fail closed.** Если backend отсутствует, не поддерживает обязательную capability или не может применить политику, запуск недоверенного кода запрещён. Автоматический fallback на обычный \`subprocess.Popen\` запрещён.
+2. **Fail closed.** Если backend отсутствует, не поддерживает обязательную capability или не может применить политику, запуск недоверенного кода запрещён. Автоматический fallback на обычный `subprocess.Popen` запрещён.
 3. **Политика задаётся явно.** Отсутствие настройки не означает разрешение. Сеть по умолчанию выключена; workspace — единственная доступная область записи.
 4. **Артефакты отделены от candidate.** Каталог итоговых доказательств, ключи/манифесты и доверенная конфигурация не монтируются в sandbox на запись.
 5. **Никаких секретов в окружении candidate.** Backend получает минимальный allowlist переменных; секреты CI, GitHub token, домашний каталог и пользовательские credentials не передаются.
@@ -40,13 +40,13 @@ Runner должен запускать candidate-код как недовере�
 
 Логический интерфейс (названия условные, реализация не создана):
 
-- \`probe(policy) -> BackendCapabilities\`: проверяет доступность backend и обязательных механизмов.
-- \`prepare(request, policy) -> ExecutionHandle\`: создаёт изолированное окружение, но ещё не запускает candidate-код.
-- \`start(handle) -> None\`: запускает процесс уже внутри применённой границы.
-- \`wait(handle, timeout) -> ExecutionResult\`: ожидает завершения и фиксирует exit code, timeout, сигналы и диагностические сведения.
-- \`terminate(handle, reason) -> TerminationResult\`: завершает всю группу/контейнер, а не только leader process.
-- \`collect(handle, destination) -> ArtifactManifest\`: после остановки sandbox копирует разрешённые результаты в доверенную область с проверкой типов файлов, путей и размеров.
-- \`cleanup(handle) -> None\`: удаляет временные ресурсы; операция должна быть идемпотентной.
+- `probe(policy) -> BackendCapabilities`: проверяет доступность backend и обязательных механизмов.
+- `prepare(request, policy) -> ExecutionHandle`: создаёт изолированное окружение, но ещё не запускает candidate-код.
+- `start(handle) -> None`: запускает процесс уже внутри применённой границы.
+- `wait(handle, timeout) -> ExecutionResult`: ожидает завершения и фиксирует exit code, timeout, сигналы и диагностические сведения.
+- `terminate(handle, reason) -> TerminationResult`: завершает всю группу/контейнер, а не только leader process.
+- `collect(handle, destination) -> ArtifactManifest`: после остановки sandbox копирует разрешённые результаты в доверенную область с проверкой типов файлов, путей и размеров.
+- `cleanup(handle) -> None`: удаляет временные ресурсы; операция должна быть идемпотентной.
 
 Минимальная структура запроса:
 - argv как массив аргументов; shell string запрещён;
@@ -56,11 +56,11 @@ Runner должен запускать candidate-код как недовере�
 - отдельный временный каталог, если нужен;
 - явный environment allowlist;
 - лимиты wall-clock, CPU, memory, process count, output bytes, disk bytes и open files;
-- сетевой режим \`disabled\` по умолчанию;
+- сетевой режим `disabled` по умолчанию;
 - политика доступа к IPC/локальным сокетам;
 - ожидаемые выходные каталоги и допустимые типы артефактов.
 
-Результат должен включать: backend ID/version, host OS/version, применённые capabilities, exit status, timeout/termination reason, resource usage (если доступно), ограниченный stdout/stderr и manifest собранных артефактов. Ошибка применения обязательной политики — отдельный статус \`SANDBOX_UNAVAILABLE\`, не обычный benchmark failure и не PASS.
+Результат должен включать: backend ID/version, host OS/version, применённые capabilities, exit status, timeout/termination reason, resource usage (если доступно), ограниченный stdout/stderr и manifest собранных артефактов. Ошибка применения обязательной политики — отдельный статус `SANDBOX_UNAVAILABLE`, не обычный benchmark failure и не PASS.
 
 ## 4. Обязательная политика изоляции
 
@@ -97,7 +97,7 @@ Runner должен запускать candidate-код как недовере�
 - отдельный cgroup v2 subtree с лимитами CPU, memory, pids и учётом ресурсов;
 - read-only root filesystem, отдельные bind mounts для read-only inputs и writable workspace;
 - отключённая сеть и отсутствие host network;
-- удалённые capabilities, \`no_new_privs\`, ограниченный seccomp profile;
+- удалённые capabilities, `no_new_privs`, ограниченный seccomp profile;
 - запрет доступа к host sockets, device nodes и host proc/sys сверх необходимого;
 - непривилегированный UID/GID и запрет перехода к host credentials.
 
@@ -105,7 +105,7 @@ Seccomp — только один слой снижения поверхност
 
 ### 5.2 Windows
 
-Job Object нужен для управления группой процессов, учёта и лимитов ресурсов, включая завершение процессов при закрытии последнего handle с \`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE\`. Это не файловая или сетевая песочница.
+Job Object нужен для управления группой процессов, учёта и лимитов ресурсов, включая завершение процессов при закрытии последнего handle с `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Это не файловая или сетевая песочница.
 
 Требования к запуску:
 - создать Job Object и настроить лимиты до старта candidate;
@@ -120,15 +120,15 @@ Job Object нужен для управления группой процесс�
 
 ### 5.3 macOS
 
-Не объявлять process group или \`sandbox-exec\` универсальным production backend.
+Не объявлять process group или `sandbox-exec` универсальным production backend.
 
 App Sandbox — механизм OS-уровня, основанный на code signing и entitlements; документация Apple отдельно описывает запуск встроенных command-line tools в контексте sandboxed app. До реализации нужно подтвердить рабочую схему для конкретного типа поставки runner (подписанное приложение/helper либо другой поддерживаемый механизм), включая ограничения доступа к файлам, сети, процессам и сбору артефактов.
 
-Если подходящая поддерживаемая схема для произвольного CLI не подтверждена прототипом и adversarial tests, macOS backend остаётся \`unsupported\` для недоверенного кода. Не использовать неподтверждённый обход или устаревающий механизм только ради формальной поддержки платформы.
+Если подходящая поддерживаемая схема для произвольного CLI не подтверждена прототипом и adversarial tests, macOS backend остаётся `unsupported` для недоверенного кода. Не использовать неподтверждённый обход или устаревающий механизм только ради формальной поддержки платформы.
 
 ### 5.4 Другие платформы
 
-Статус \`unsupported\`. Обычный subprocess/process group не может автоматически считаться безопасным fallback.
+Статус `unsupported`. Обычный subprocess/process group не может автоматически считаться безопасным fallback.
 
 ## 6. Жизненный цикл запуска
 
@@ -144,7 +144,7 @@ App Sandbox — механизм OS-уровня, основанный на code
 10. Записать подписываемый/хешируемый отчёт о backend и применённой политике.
 11. Удалить sandbox и временные ресурсы; cleanup failure делает запуск неприемлемым.
 
-\`HARNESS_PASS\` возможен только при успешном завершении candidate, acceptance tests, проверке evidence и подтверждённом применении обязательной sandbox policy. Для текущего legacy runner без backend такой статус допустим только в явно помеченном trusted-fixture режиме, не как доказательство безопасного исполнения недоверенного кода.
+В целевой архитектуре `HARNESS_PASS` для untrusted execution возможен только при успешном завершении candidate, acceptance tests, проверке evidence и подтверждённом применении обязательной sandbox policy. **Текущий legacy runner пока не применяет это правило и не имеет backend enforcement:** его `HARNESS_PASS` не доказывает изоляцию ОС. До внедрения backend его следует запускать только на доверенных fixture в отдельной disposable/изолированной среде; это эксплуатационное ограничение, а не технически enforced режим.
 
 ## 7. Adversarial test matrix
 
@@ -173,7 +173,7 @@ App Sandbox — механизм OS-уровня, основанный на code
 - Linux integration job запускается на поддерживаемом Linux runner с явно проверяемыми kernel/runtime capabilities.
 - Windows integration job запускается на Windows runner и проверяет Job Object + security token/AppContainer.
 - macOS integration job добавляется только после подтверждения подписанного sandbox/helper прототипа.
-- CI не должен silently skip обязательные security tests: отсутствие capability приводит к отдельному \`UNSUPPORTED/INFRASTRUCTURE_FAILURE\`, а не зелёному security gate.
+- CI не должен silently skip обязательные security tests: отсутствие capability приводит к отдельному `UNSUPPORTED/INFRASTRUCTURE_FAILURE`, а не зелёному security gate.
 - Не запускать недоверенные fork PR с write permissions, secrets или privileged self-hosted runner.
 - Для внешнего недоверенного кода предпочтительна одноразовая VM с уничтожением после каждого запуска.
 
