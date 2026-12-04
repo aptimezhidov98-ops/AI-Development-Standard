@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts.agent_benchmark_generic import make_diff
+
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
 FIXTURE = "tests/fixtures/robustness-project"
@@ -266,6 +268,26 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
         self.assertIn("prepared evidence changed", finalized.stderr)
         self.assertFalse((self.artifacts / "final.json").exists())
+
+
+    def test_diff_reports_binary_file_changes_by_sha256(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            workspace = root / "workspace"
+            fixture.mkdir()
+            workspace.mkdir()
+            (fixture / "image.bin").write_bytes(b"\\x00\\xffold")
+            (workspace / "image.bin").write_bytes(b"\\x00\\xfe-new")
+            output = root / "result.diff"
+
+            changed = make_diff(fixture, workspace, output)
+
+            self.assertEqual(changed, ["image.bin"])
+            diff = output.read_text(encoding="utf-8")
+            self.assertIn("[binary sha256]", diff)
+            self.assertIn(hashlib.sha256(b"\\x00\\xffold").hexdigest(), diff)
+            self.assertIn(hashlib.sha256(b"\\x00\\xfe-new").hexdigest(), diff)
 
 
 if __name__ == "__main__":
