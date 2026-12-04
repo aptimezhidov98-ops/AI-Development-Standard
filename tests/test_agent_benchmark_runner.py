@@ -279,3 +279,50 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_finalize_seals_evidence_and_verifier_accepts_unchanged_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts = self._prepare_fixture_run(root)
+            (workspace / "src/username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+            self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+            data = json.loads((artifacts / "evidence-manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(data["manifest_excludes_itself"])
+            self.assertEqual(set(data["files"]), set(__import__("scripts.agent_benchmark", fromlist=["ARTIFACT_FILES"]).ARTIFACT_FILES))
+            verified = self.run_cli("verify-evidence", "--artifacts", artifacts)
+            self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+    def test_evidence_verifier_detects_modified_and_missing_files(self):
+        for mutation in ("modify", "delete"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace, artifacts = self._prepare_fixture_run(root)
+                (workspace / "src/username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
+                finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+                self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+                target = artifacts / "result.diff"
+                target.write_text("tampered", encoding="utf-8") if mutation == "modify" else target.unlink()
+                verified = self.run_cli("verify-evidence", "--artifacts", artifacts)
+                self.assertEqual(verified.returncode, 1)
+
+    def test_evidence_verifier_rejects_malformed_manifest_symlink_and_unexpected_entry(self):
+        for mutation in ("malformed", "symlink", "unexpected"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace, artifacts = self._prepare_fixture_run(root)
+                (workspace / "src/username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
+                finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+                self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+                target = artifacts / "evidence-manifest.json"
+                if mutation == "malformed":
+                    target.write_text("{", encoding="utf-8")
+                elif mutation == "symlink":
+                    saved = root / "saved.json"
+                    saved.write_bytes(target.read_bytes())
+                    target.unlink()
+                    target.symlink_to(saved)
+                else:
+                    (artifacts / "unexpected.txt").write_text("extra", encoding="utf-8")
+                verified = self.run_cli("verify-evidence", "--artifacts", artifacts)
+                self.assertNotEqual(verified.returncode, 0)
