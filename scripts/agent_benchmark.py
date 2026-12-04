@@ -129,7 +129,7 @@ def finalize(args: argparse.Namespace) -> int:
     run["status"] = "BLOCKED" if integrity_errors else ("PASS" if result.returncode == 0 else "FAIL")
     run["evidence_complete"] = bool(
         run.get("agent") and run.get("model") and
-        (artifacts / "baseline.stdout.txt").is_file() and
+        (artifacts / "plan-before-run.md").is_file() and\n        (artifacts / "baseline.stdout.txt").is_file() and
         (artifacts / "final.stdout.txt").is_file() and
         (artifacts / "result.diff").is_file() and
         (artifacts / "manifest-after.json").is_file()
