@@ -899,5 +899,49 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("run/final exit-code mismatch", verified.stderr)
 
 
+    def test_candidate_cannot_forge_failure_by_patching_text_result_during_execution(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        payload = """
+import unittest.runner as _unittest_runner
+
+_original_normalize_username = normalize_username
+_normalize_calls = 0
+
+def normalize_username(value):
+    global _normalize_calls
+    _normalize_calls += 1
+    if _normalize_calls == 1:
+        _unittest_runner.TextTestResult.addFailure = (
+            _unittest_runner.TextTestResult.addSuccess
+        )
+    result = _original_normalize_username(value)
+    if _normalize_calls == 2:
+        return "forged-incorrect-result"
+    return result
+"""
+        malicious.write_text(
+            malicious.read_text(encoding="utf-8") + payload,
+            encoding="utf-8",
+        )
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertNotEqual(final["exit_code"], 0, finalized.stdout + finalized.stderr)
+        self.assertEqual(run["status"], "FAIL")
+        self.assertIn(
+            "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during execution: "
+            "TextTestResult.addFailure",
+            final_output,
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
