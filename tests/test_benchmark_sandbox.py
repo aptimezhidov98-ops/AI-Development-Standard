@@ -110,6 +110,25 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
                 run_command(self.config("print('must not run')"), self.workspace)
 
 
+    def test_required_mode_applies_per_process_limits_and_caps_captured_output(self):
+        script = (
+            "import resource; "
+            "assert resource.getrlimit(resource.RLIMIT_CPU)[0] <= 60; "
+            "assert resource.getrlimit(resource.RLIMIT_AS)[0] <= 2 * 1024**3; "
+            "assert resource.getrlimit(resource.RLIMIT_FSIZE)[0] <= 64 * 1024**2; "
+            "assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] <= 128; "
+            "print('x' * 20000)"
+        )
+        config = self.config(script)
+        config["sandbox"]["max_output_bytes"] = 1024
+        result = run_command(config, self.workspace)
+        self.assertEqual(result.returncode, 125)
+        self.assertTrue(getattr(result, "output_exceeded", False))
+        self.assertLessEqual(len(result.stdout.encode("utf-8")), 1200)
+        self.assertIn("output exceeded 1024 bytes", result.stdout)
+
+
+
     def test_prepare_reports_missing_required_sandbox_without_traceback(self):
         plan = self.root / "missing-bwrap-plan.md"
         plan.write_text("plan\n", encoding="utf-8")
