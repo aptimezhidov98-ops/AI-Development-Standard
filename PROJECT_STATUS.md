@@ -453,3 +453,12 @@
 - Fake backend теперь отклоняет эти переходы через `InvalidLifecycleError`; cleanup разрешён только после завершения/termination и остаётся идемпотентным.
 - Это тестирование orchestration-контракта, а не проверка OS-изоляции. Fake backend по-прежнему не исполняет argv и сообщает `isolation_enforced=False`.
 - Следующий этап остаётся прежним: Linux backend с реальным применением namespaces/filesystem/network/process/resource limits и adversarial integration tests; до этого runner не переводится на untrusted execution.
+
+
+## 39. Уточнение policy и immutable execution request — 2026-12-05
+
+- В `SandboxPolicy` добавлены явные положительные лимиты wall-clock, CPU, памяти, PID/process count, диска, stdout/stderr output и open files.
+- Валидация policy отклоняет невалидные/нулевые лимиты, повторяющиеся capabilities и включение сети без обязательной capability network isolation.
+- `ExecutionRequest` теперь требует argv именно как непустой tuple непустых строк, проверяет NUL и валидность environment keys/values, а окружение копируется в read-only mapping.
+- Добавлены unit tests для resource policy, сетевой capability, tuple argv и невозможности изменить environment через исходный словарь.
+- Это уточнение контракта, не применение лимитов на ОС. До реализации Linux/Windows backend и adversarial CI фактическая изоляция отсутствует.
