@@ -440,6 +440,26 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                     manifest(root, ["protected.txt"])
 
 
+    def test_verify_evidence_rejects_symlinked_manifest(self):
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+        manifest_path = self.artifacts / "evidence-manifest.json"
+        outside = self.root / "outside-manifest.json"
+        outside.write_bytes(manifest_path.read_bytes())
+        manifest_path.unlink()
+        try:
+            manifest_path.symlink_to(outside)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are unavailable on this platform")
+        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+        self.assertEqual(verified.returncode, 1)
+        self.assertIn("symlink", verified.stderr.lower())
+
     def test_manifest_rejects_symlink_in_protected_parent_component(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
             root = Path(directory)

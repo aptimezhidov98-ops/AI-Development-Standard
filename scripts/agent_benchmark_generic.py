@@ -28,7 +28,7 @@ PLACEHOLDERS = {"{python}": sys.executable, "{runner}": str(Path(__file__).resol
 
 
 def sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(read_protected_file(path.parent, path.name)).hexdigest()
 
 
 def atomic_write(path: Path, data: str) -> None:
@@ -196,37 +196,15 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     return config, fixture, hashlib.sha256(raw).hexdigest()
 
 
-def hash_open_regular_file(file_fd: int, relative: str) -> str:
-    before = os.fstat(file_fd)
-    if not stat.S_ISREG(before.st_mode):
-        raise ValueError(f"protected path is not a regular file: {relative}")
-    digest = hashlib.sha256()
-    while True:
-        chunk = os.read(file_fd, 1024 * 1024)
-        if not chunk:
-            break
-        digest.update(chunk)
-    after = os.fstat(file_fd)
-    identity_before = (before.st_dev, before.st_ino, before.st_size,
-                       before.st_mtime_ns, before.st_ctime_ns)
-    identity_after = (after.st_dev, after.st_ino, after.st_size,
-                      after.st_mtime_ns, after.st_ctime_ns)
-    if identity_before != identity_after:
-        raise ValueError(f"protected file changed while hashing: {relative}")
-    return digest.hexdigest()
-
-
-def hash_protected_file(root: Path, relative: str) -> str:
-    """Hash a regular file without following symlinks in any path component."""
+def read_protected_file(root: Path, relative: str) -> bytes:
+    """Read a regular file without following symlinks in any path component."""
     parts = Path(relative).parts
     if not parts or any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"unsafe protected path: {relative}")
-
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     directory = getattr(os, "O_DIRECTORY", 0)
     nonblock = getattr(os, "O_NONBLOCK", 0)
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
-
     if os.open in getattr(os, "supports_dir_fd", set()) and nofollow and directory:
         current_fd = os.open(root, flags | directory)
         opened = [current_fd]
@@ -236,7 +214,20 @@ def hash_protected_file(root: Path, relative: str) -> str:
                 opened.append(current_fd)
             file_fd = os.open(parts[-1], flags | nofollow | nonblock, dir_fd=current_fd)
             opened.append(file_fd)
-            return hash_open_regular_file(file_fd, relative)
+            before = os.fstat(file_fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError(f"protected path is not a regular file: {relative}")
+            chunks = []
+            while True:
+                chunk = os.read(file_fd, 1024 * 1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            after = os.fstat(file_fd)
+            if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                    after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                raise ValueError(f"protected file changed while reading: {relative}")
+            return b"".join(chunks)
         except OSError as error:
             if error.errno in (errno.ELOOP, errno.ENOTDIR):
                 raise ValueError(f"symlink in protected path or non-directory component: {relative}") from error
@@ -244,9 +235,6 @@ def hash_protected_file(root: Path, relative: str) -> str:
         finally:
             for fd in reversed(opened):
                 os.close(fd)
-
-    # Portable fallback: reject symlinks before opening and verify the opened
-    # object is regular. This cannot provide the same race-resistant guarantee.
     path = root
     for part in parts:
         path = path / part
@@ -254,9 +242,30 @@ def hash_protected_file(root: Path, relative: str) -> str:
             raise ValueError(f"symlink in protected path: {relative}")
     fd = os.open(path, flags | nonblock | nofollow)
     try:
-        return hash_open_regular_file(fd, relative)
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError(f"protected path is not a regular file: {relative}")
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        after = os.fstat(fd)
+        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise ValueError(f"protected file changed while reading: {relative}")
+        return b"".join(chunks)
     finally:
         os.close(fd)
+
+
+def read_protected_text(root: Path, relative: str) -> str:
+    return read_protected_file(root, relative).decode("utf-8")
+
+
+def hash_protected_file(root: Path, relative: str) -> str:
+    return hashlib.sha256(read_protected_file(root, relative)).hexdigest()
 
 
 def manifest(root: Path, protected: list[str]) -> dict:
@@ -642,12 +651,13 @@ def verify(args: argparse.Namespace) -> int:
         artifacts = external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, False)
         manifest_path = artifacts / "evidence-manifest.json"
-        manifest_digest = sha256(manifest_path)
+        manifest_raw = read_protected_file(artifacts, "evidence-manifest.json")
+        manifest_digest = hashlib.sha256(manifest_raw).hexdigest()
         if args.expected_manifest_sha256 is not None:
             if (not re.fullmatch(r"[0-9a-f]{64}", args.expected_manifest_sha256)
                     or manifest_digest != args.expected_manifest_sha256):
                 raise ValueError("evidence manifest does not match the independently stored SHA-256")
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data = json.loads(manifest_raw.decode("utf-8"))
         if (not isinstance(data, dict) or data.get("schema_version") != 1
                 or data.get("algorithm") != "sha256" or not isinstance(data.get("files"), dict)):
             raise ValueError("invalid evidence manifest schema")
@@ -657,13 +667,13 @@ def verify(args: argparse.Namespace) -> int:
         if {p.name for p in artifacts.iterdir()} != expected | {"evidence-manifest.json"}:
             raise ValueError("unexpected or missing artifact directory entries")
         for name, digest in data["files"].items():
-            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or sha256(artifacts / name) != digest:
+            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or hashlib.sha256(read_protected_file(artifacts, name)).hexdigest() != digest:
                 raise ValueError("evidence hash mismatch: " + name)
 
         # Hash consistency alone does not prove that the report describes its
         # own final result. Validate the cross-file status contract as well.
-        run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
-        final = json.loads((artifacts / "final.json").read_text(encoding="utf-8"))
+        run = json.loads(read_protected_text(artifacts, "run.json"))
+        final = json.loads(read_protected_text(artifacts, "final.json"))
         if not isinstance(run, dict) or not isinstance(final, dict):
             raise ValueError("run/final evidence must be JSON objects")
         if run.get("schema_version") != 1 or run.get("evidence_complete") is not True:
