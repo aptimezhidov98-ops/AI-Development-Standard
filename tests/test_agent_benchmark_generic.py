@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.agent_benchmark_generic import make_diff
+from scripts.agent_benchmark_generic import make_diff, run_command
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -404,6 +404,33 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(run["status"], "BLOCKED")
         self.assertTrue(any("timeout" in error for error in run["integrity_errors"]))
 
+
+    def test_generic_runner_does_not_load_candidate_sitecustomize(self):
+        source = self.workspace / "src"
+        source.mkdir(parents=True)
+        marker = self.root / "sitecustomize-was-executed"
+        (source / "sitecustomize.py").write_text(
+            "from pathlib import Path\\n"
+            + f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\\n",
+            encoding="utf-8",
+        )
+        config = {"command": ["{python}", "-c", "print('safe')"],
+                  "environment": {"PYTHONPATH": "{workspace}/src"}, "timeout_seconds": 10}
+        result = run_command(config, self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertFalse(marker.exists(), "candidate sitecustomize must not execute at interpreter startup")
+
+    def test_zero_test_success_cannot_produce_harness_pass(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = ["{python}", "-c", "from pathlib import Path; import sys; marker=Path('.baseline-complete'); exec(\"if marker.exists(): print('Ran 0 tests'); sys.exit(0)\\nelse: marker.write_text('yes'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); sys.exit(1)\")"]
+        data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        self.prepare()
+        finalized = self.cli("finalize", "--config", self.config, "--workspace", self.workspace, "--artifacts", self.artifacts)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertNotEqual(run["status"], "HARNESS_PASS", finalized.stdout + finalized.stderr)
+        self.assertEqual(finalized.returncode, 1)
 
 if __name__ == "__main__":
     unittest.main()
