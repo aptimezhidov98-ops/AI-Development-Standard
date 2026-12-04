@@ -416,3 +416,14 @@
 - Зафиксирован план платформенных backend: Windows Job Object с назначением процесса до исполнения candidate-кода; Linux namespaces/container/cgroups; macOS поддерживаемая OS sandbox/container стратегия. Для неизвестных платформ — fail closed для недоверенного кода.
 - В этот коммит внесена только документация аудита и ограничения. Исполняемая реализация не менялась; sandbox не объявляется готовой.
 - Следующий технический этап: отдельное проектирование backend-контракта и тестов process-tree escape, inherited handles, timeout cleanup и filesystem/network/resource isolation. До появления backend runner допускается только для доверенных fixture в изолированной учётной записи.
+
+## 35. Sandbox Backend architecture — 2026-12-05
+
+- Добавлен проектный документ `docs/benchmark-runs/SANDBOX-BACKEND-DESIGN.md`: модель угроз, защищаемые активы, fail-closed правила, контракт backend, lifecycle запуска, требования к файловой системе/сети/секретам/ресурсам, платформенные варианты и adversarial test matrix.
+- Зафиксировано разделение управления процессами и OS-level isolation. Windows Job Object отвечает за process grouping/resource controls, но сам по себе не изолирует файловую систему и сеть; требуется restricted token и/или AppContainer.
+- Для Linux описана композиция rootless runtime, namespaces, cgroup v2, read-only mounts, network isolation, capabilities reduction, no_new_privs и seccomp. Seccomp отдельно не считается sandbox.
+- Для macOS не заявляется универсальный CLI backend: сначала нужен подтверждённый прототип на поддерживаемом механизме App Sandbox/подписанного helper и adversarial tests. До этого платформа unsupported для untrusted execution.
+- Утверждён принцип fail closed: отсутствие backend/capability или ошибка применения policy запрещает запуск недоверенного кода; fallback на обычный subprocess запрещён.
+- Этот этап — архитектурная спецификация и threat model. Исполняемый код runner не менялся; sandbox не реализована и не считается готовой.
+- Следующий шаг: отдельный backend interface + fake backend для unit tests, затем Linux prototype и adversarial integration tests. Windows/macOS подключать только после платформенных тестов.
+- Официальные платформенные источники и ограничения перечислены в самом design document.
