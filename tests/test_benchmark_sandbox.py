@@ -342,6 +342,20 @@ if os.getuid() != 65534 or os.geteuid() != 65534:
 if os.getgid() != 65534 or os.getegid() != 65534:
     raise SystemExit("FAIL: candidate is not running as sandbox GID 65534")
 
+try:
+    os.setuid(0)
+except PermissionError:
+    pass
+else:
+    raise SystemExit("FAIL: candidate can switch to UID 0")
+
+try:
+    os.setgid(0)
+except PermissionError:
+    pass
+else:
+    raise SystemExit("FAIL: candidate can switch to GID 0")
+
 Path("/workspace/unprivileged-write-check.txt").write_text("writable")
 Path("/tmp/unprivileged-write-check.txt").write_text("writable")
 print("PASS: candidate uses unprivileged UID/GID and retains private writes")
