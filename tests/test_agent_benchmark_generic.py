@@ -405,5 +405,24 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertTrue(any("timeout" in error for error in run["integrity_errors"]))
 
 
+    def test_robustness_profile_accounts_for_all_eight_baseline_test_outcomes(self):
+        profile_path = ROOT / "examples/benchmark-profiles/python-robustness.json"
+        profile = json.loads(profile_path.read_text(encoding="utf-8"))
+        acceptance_path = ROOT / FIXTURE / "acceptance_tests/test_username.py"
+        import ast
+        tree = ast.parse(acceptance_path.read_text(encoding="utf-8"))
+        test_names = {
+            node.name for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+        }
+        accounted = set(profile.get("baseline_expected_failures", [])) | set(
+            profile.get("baseline_expected_passes", [])
+        )
+        self.assertEqual(len(test_names), 8)
+        self.assertEqual(accounted, test_names)
+        self.assertEqual(set(profile["baseline_expected_failures"]), test_names)
+        self.assertEqual(profile.get("baseline_expected_passes", []), [])
+
+
 if __name__ == "__main__":
     unittest.main()
