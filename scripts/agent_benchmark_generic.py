@@ -887,7 +887,7 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
         ]
         mutated_loader = [
             name for name, trusted in trusted_test_loader_state.items()
-            if current_test_loader_methods()[name] is not trusted
+            if current_test_loader_methods()[name] != trusted
         ]
         mutated.extend(mutated_loader)
         if mutated:
@@ -915,13 +915,13 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 changed.extend(
                     "TestLoader." + name
                     for name, trusted in trusted_test_loader_state.items()
-                    if current_test_loader_methods()[name] is not trusted
+                    if current_test_loader_methods()[name] != trusted
                     and not name.startswith("defaultTestLoader.")
                 )
                 changed.extend(
                     name for name, trusted in trusted_test_loader_state.items()
                     if name.startswith("defaultTestLoader.")
-                    and current_test_loader_methods()[name] is not trusted
+                    and current_test_loader_methods()[name] != trusted
                 )
                 if changed and not self.integrity_errors:
                     self.integrity_errors.extend(changed)
@@ -1027,13 +1027,13 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
         mutated_after_run.extend(
             "TestLoader." + name
             for name, trusted in trusted_test_loader_state.items()
-            if current_test_loader_methods()[name] is not trusted
+            if current_test_loader_methods()[name] != trusted
             and not name.startswith("defaultTestLoader.")
         )
         mutated_after_run.extend(
             name for name, trusted in trusted_test_loader_state.items()
             if name.startswith("defaultTestLoader.")
-            and current_test_loader_methods()[name] is not trusted
+            and current_test_loader_methods()[name] != trusted
         )
         if mutated_after_run:
             print(
