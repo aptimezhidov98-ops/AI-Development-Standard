@@ -81,6 +81,16 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
         raise ValueError("baseline_required_patterns must be a non-empty string array")
     for pattern in patterns:
         re.compile(pattern)
+    expected_failures = config.get("baseline_expected_failures", [])
+    expected_passes = config.get("baseline_expected_passes", [])
+    for field, values in (("baseline_expected_failures", expected_failures),
+                          ("baseline_expected_passes", expected_passes)):
+        if (not isinstance(values, list)
+                or any(not isinstance(value, str) or not value.strip() for value in values)
+                or len(set(values)) != len(values)):
+            raise ValueError(f"{field} must be a unique array of non-empty test names")
+    if set(expected_failures) & set(expected_passes):
+        raise ValueError("a baseline test cannot be expected to both fail and pass")
     expected = config["expected_baseline_exit_code"]
     if type(expected) is not int or expected == 0:
         raise ValueError("expected_baseline_exit_code must be a non-zero integer")
@@ -123,6 +133,19 @@ def manifest(root: Path, protected: list[str]) -> dict:
         path.resolve().relative_to(root.resolve())
         files[relative] = sha256(path)
     return {"schema_version": 1, "files": files}
+
+
+def baseline_status_errors(config: dict, output: str) -> list[str]:
+    errors = []
+    for name in config.get("baseline_expected_failures", []):
+        pattern = rf"(?m)^{re.escape(name)}(?:\\s|\\().*\\.\\.\\. (?:FAIL|ERROR)$"
+        if not re.search(pattern, output):
+            errors.append(f"expected baseline test failure not observed: {name}")
+    for name in config.get("baseline_expected_passes", []):
+        pattern = rf"(?m)^{re.escape(name)}(?:\\s|\\().*\\.\\.\\. ok$"
+        if not re.search(pattern, output):
+            errors.append(f"expected baseline test success not observed: {name}")
+    return errors
 
 
 def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
@@ -287,11 +310,14 @@ def prepare(args: argparse.Namespace) -> int:
             write_json(artifacts / "run.json", run)
             print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
             return 1
-        if baseline.returncode != config["expected_baseline_exit_code"] or len(matched) != len(config["baseline_required_patterns"]):
+        status_errors = baseline_status_errors(config, baseline.stdout)
+        if (baseline.returncode != config["expected_baseline_exit_code"]
+                or len(matched) != len(config["baseline_required_patterns"]) or status_errors):
             run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
             run.update({"status": "BLOCKED", "evidence_complete": True,
                         "integrity_errors": ["Baseline did not match its configured failure contract"
-                                             + (" (timeout)" if getattr(baseline, "timed_out", False) else "")]})
+                                             + (" (timeout)" if getattr(baseline, "timed_out", False) else "")]
+                                             + status_errors})
             write_json(artifacts / "run.json", run)
             print("Baseline did not match its configured failure contract; do not start an agent run.", file=sys.stderr)
             return 1
@@ -324,7 +350,8 @@ def finalize(args: argparse.Namespace) -> int:
         baseline_output = (artifacts / "baseline.stdout.txt").read_text(encoding="utf-8")
         if (not isinstance(baseline, dict) or baseline.get("expected_exit_code") != config["expected_baseline_exit_code"]
                 or baseline.get("exit_code") != config["expected_baseline_exit_code"]
-                or any(not re.search(p, baseline_output, re.MULTILINE) for p in config["baseline_required_patterns"])):
+                or any(not re.search(p, baseline_output, re.MULTILINE) for p in config["baseline_required_patterns"])
+                or baseline_status_errors(config, baseline_output)):
             raise ValueError("baseline evidence does not satisfy configured failure contract")
         before = json.loads((artifacts / "manifest-before.json").read_text(encoding="utf-8"))
         if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
