@@ -66,6 +66,7 @@ EXTRA_REQUIRED = [
     "tests/test_agent_benchmark_assets.py",
     "tests/fixtures/robustness-project/README.md",
     "tests/fixtures/robustness-project/AGENTS.md",
+    "tests/fixtures/robustness-project/GEMINI.md",
     "tests/fixtures/robustness-project/.ai-standard/AI-START-HERE.md",
     "tests/fixtures/robustness-project/.ai-standard/docs/CORE_RULES.md",
     "tests/fixtures/robustness-project/.ai-standard/docs/DEVELOPMENT_WORKFLOW.md",
