@@ -222,8 +222,10 @@ def _baseline_evidence_is_valid(artifacts: Path) -> bool:
     return (
         baseline.get("command") == TEST_COMMAND
         and baseline.get("expected") == "FAIL"
-        and isinstance(baseline.get("exit_code"), int)
-        and baseline["exit_code"] != 0
+        # unittest's expected failing baseline exits with code 1. Use an exact
+        # type check because bool is a subclass of int in Python.
+        and type(baseline.get("exit_code")) is int
+        and baseline["exit_code"] == 1
         and "Ran 8 tests" in output
         and "FAILED (" in output
         and failed == set(EXPECTED_FAILURES)
