@@ -663,6 +663,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "BLOCKED")
+
     def test_robustness_profile_isolates_python_path_but_imports_candidate_explicitly(self):
         source = self.workspace / "src"
         acceptance = self.workspace / "acceptance_tests"
@@ -670,17 +671,17 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         acceptance.mkdir()
         marker = self.root / "candidate-unittest-was-imported"
         (source / "unittest.py").write_text(
-            "from pathlib import Path\\n"
-            + f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\\n"
-            + "raise RuntimeError('candidate unittest shadowed the standard library')\\n",
+            "from pathlib import Path\n"
+            + f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\n"
+            + "raise RuntimeError('candidate unittest shadowed the standard library')\n",
             encoding="utf-8",
         )
-        (source / "username.py").write_text("VALUE = 'safe'\\n", encoding="utf-8")
+        (source / "username.py").write_text("VALUE = 'safe'\n", encoding="utf-8")
         (acceptance / "test_candidate.py").write_text(
-            "import unittest\\nfrom username import VALUE\\n"
-            "class CandidateTest(unittest.TestCase):\\n"
-            "    def test_candidate_module_is_imported_after_trusted_unittest(self):\\n"
-            "        self.assertEqual(VALUE, 'safe')\\n",
+            "import unittest\nfrom username import VALUE\n"
+            "class CandidateTest(unittest.TestCase):\n"
+            "    def test_candidate_module_is_imported_after_trusted_unittest(self):\n"
+            "        self.assertEqual(VALUE, 'safe')\n",
             encoding="utf-8",
         )
         config = {
