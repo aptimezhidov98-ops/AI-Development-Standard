@@ -563,6 +563,8 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         if not cgroup:
             return True
         pids_current = Path("/sys/fs/cgroup") / cgroup.lstrip("/") / "pids.current"
+        if not pids_current.exists():
+            return True
         try:
             return int(pids_current.read_text(encoding="ascii").strip()) == 0
         except (OSError, ValueError):
