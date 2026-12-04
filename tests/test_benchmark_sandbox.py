@@ -13,10 +13,67 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.agent_benchmark_generic import prepare, run_command
+from scripts.agent_benchmark_generic import load_config, prepare, run_command
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
+
+
+class SandboxConfigValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.config_path = Path(self.temp.name) / "profile.json"
+
+    def write_config(self, sandbox):
+        config = {
+            "schema_version": 1,
+            "name": "sandbox-config-validation",
+            "fixture": "tests/fixtures/robustness-project",
+            "command": ["{python}", "-c", "print('baseline')"],
+            "timeout_seconds": 5,
+            "expected_baseline_exit_code": 1,
+            "baseline_required_patterns": ["baseline"],
+            "baseline_expected_failures": ["test_example"],
+            "baseline_expected_passes": [],
+            "protected_files": [
+                "TASK.md",
+                "AGENTS.md",
+                "acceptance_tests/test_username.py",
+            ],
+            "sandbox": sandbox,
+        }
+        self.config_path.write_text(json.dumps(config), encoding="utf-8")
+        return config
+
+    def test_load_config_accepts_required_cgroup_controls(self):
+        config = self.write_config({
+            "mode": "required",
+            "cgroup_mode": "required",
+            "memory_bytes": 256 * 1024 * 1024,
+            "processes": 32,
+            "cpu_quota_percent": 50,
+        })
+        loaded, _, _ = load_config(self.config_path)
+        self.assertEqual(loaded["sandbox"], config["sandbox"])
+
+    def test_load_config_rejects_cgroup_mode_without_required_sandbox(self):
+        self.write_config({"mode": "disabled", "cgroup_mode": "required"})
+        with self.assertRaisesRegex(ValueError, "requires sandbox.mode='required'"):
+            load_config(self.config_path)
+
+    def test_load_config_validates_cgroup_mode_and_cpu_quota(self):
+        invalid_settings = (
+            ({"mode": "required", "cgroup_mode": "sometimes"}, "sandbox.cgroup_mode"),
+            ({"mode": "required", "cgroup_mode": "required", "cpu_quota_percent": 0}, "cpu_quota_percent"),
+            ({"mode": "required", "cgroup_mode": "required", "cpu_quota_percent": 801}, "cpu_quota_percent"),
+            ({"mode": "required", "cgroup_mode": "required", "cpu_quota_percent": True}, "cpu_quota_percent"),
+        )
+        for sandbox, expected_error in invalid_settings:
+            with self.subTest(sandbox=sandbox):
+                self.write_config(sandbox)
+                with self.assertRaisesRegex(ValueError, expected_error):
+                    load_config(self.config_path)
 
 
 LINUX_BWRAP_AVAILABLE = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
