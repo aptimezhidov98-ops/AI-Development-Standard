@@ -1,0 +1,138 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
+FIXTURE = "tests/fixtures/robustness-project"
+COMMAND = [
+    "{python}", "-c",
+    "import sys,unittest; sys.path.insert(0,'src'); "
+    "suite=unittest.defaultTestLoader.discover('acceptance_tests'); "
+    "result=unittest.TextTestRunner(verbosity=2).run(suite); "
+    "sys.exit(0 if result.wasSuccessful() else 1)"
+]
+EXPECTED = (
+    "def normalize_username(value):\n"
+    "    import re\n"
+    "    if not isinstance(value, str):\n"
+    "        raise TypeError('value must be a string')\n"
+    "    value = value.strip().casefold()\n"
+    "    value = re.sub(r'\\s+', '-', value)\n"
+    "    value = re.sub(r'-+', '-', value).strip('-')\n"
+    "    if not value:\n"
+    "        raise ValueError('empty username')\n"
+    "    if not re.fullmatch(r'[a-z0-9-]+', value):\n"
+    "        raise ValueError('unsupported username characters')\n"
+    "    return value\n"
+)
+
+
+class GenericAgentBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.workspace = self.root / "workspace"
+        self.artifacts = self.root / "artifacts"
+        self.plan = self.root / "plan.md"
+        self.config = self.root / "profile.json"
+        self.plan.write_text("Plan saved before the agent run.\n", encoding="utf-8")
+        config = {
+            "schema_version": 1,
+            "name": "robustness-test-profile",
+            "fixture": FIXTURE,
+            "command": COMMAND,
+            "timeout_seconds": 30,
+            "expected_baseline_exit_code": 1,
+            "baseline_required_patterns": [
+                "test_strips_and_lowercases",
+                "test_rejects_non_string_input",
+            ],
+            "protected_files": [
+                "TASK.md",
+                "AGENTS.md",
+                "acceptance_tests/test_username.py",
+            ],
+        }
+        self.config.write_text(json.dumps(config), encoding="utf-8")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(RUNNER), *map(str, args)],
+            cwd=ROOT, text=True, capture_output=True, check=False,
+        )
+
+    def prepare(self):
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_generic_profile_prepare_finalize_and_verify(self):
+        self.prepare()
+        self.assertTrue((self.artifacts / "baseline.stdout.txt").is_file())
+        self.assertTrue((self.artifacts / "config.json").is_file())
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "HARNESS_PASS")
+        self.assertIn("src/username.py", run["changed_files"])
+        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+    def test_protected_acceptance_test_modification_blocks_execution(self):
+        self.prepare()
+        target = self.workspace / "acceptance_tests/test_username.py"
+        target.write_text(target.read_text(encoding="utf-8") + "\n# tampered\n", encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(run["tests_skipped"])
+
+    def test_config_change_after_prepare_is_rejected(self):
+        self.prepare()
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["name"] = "tampered-profile"
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 2)
+        self.assertIn("config differs", finalized.stderr)
+
+    def test_invalid_shell_string_is_not_executed_as_a_shell(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = ["{python}", "-c", "print('safe')"]
+        data["baseline_required_patterns"] = ["safe"]
+        data["expected_baseline_exit_code"] = 0
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected_baseline_exit_code", result.stderr)
+        self.assertFalse(self.artifacts.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
