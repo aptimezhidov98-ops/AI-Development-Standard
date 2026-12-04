@@ -363,7 +363,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_acceptance_command_cannot_modify_protected_files_and_still_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
-        pycmd = "from pathlib import Path; import sys; marker=Path('.benchmark-marker'); exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\nelse: marker.write_text('baseline'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"
+        pycmd = "from pathlib import Path; import sys; marker=Path('.benchmark-marker'); exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\nelse: marker.write_text('baseline'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"
         data["command"] = ["{python}", "-c", pycmd]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
@@ -469,7 +469,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
     def test_tampered_fixture_and_rewritten_pre_run_manifest_are_rejected(self):
         self.prepare()
         target = self.workspace / "acceptance_tests/test_username.py"
-        target.write_text("import unittest\\nclass Tampered(unittest.TestCase):\\n    @unittest.skip('tampered')\\n    def test_fake_pass(self): pass\\n", encoding="utf-8")
+        target.write_text("import unittest\nclass Tampered(unittest.TestCase):\n    @unittest.skip('tampered')\n    def test_fake_pass(self): pass\n", encoding="utf-8")
         manifest_path = self.artifacts / "manifest-before.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["files"]["acceptance_tests/test_username.py"] = hashlib.sha256(target.read_bytes()).hexdigest()
@@ -968,7 +968,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_zero_test_success_cannot_produce_harness_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
-        data["command"] = ["{python}", "-c", "from pathlib import Path; import sys; marker=Path('.baseline-complete'); exec(\"if marker.exists(): print('Ran 0 tests'); sys.exit(0)\\nelse: marker.write_text('yes'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"]
+        data["command"] = ["{python}", "-c", "from pathlib import Path; import sys; marker=Path('.baseline-complete'); exec(\"if marker.exists(): print('Ran 0 tests'); sys.exit(0)\nelse: marker.write_text('yes'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         self.config.write_text(json.dumps(data), encoding="utf-8")
