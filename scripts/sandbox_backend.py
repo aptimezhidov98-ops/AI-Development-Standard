@@ -166,7 +166,7 @@ class FakeSandboxBackend:
 
     def start(self, handle: ExecutionHandle) -> None:
         state = self._state(handle)
-        if state.cleaned or state.started:
+        if state.cleaned or state.started or state.terminated:
             raise InvalidLifecycleError("handle cannot be started in its current state")
         state.started = True
         self.calls.append(("start", handle))
@@ -174,7 +174,7 @@ class FakeSandboxBackend:
 
     def wait(self, handle: ExecutionHandle, timeout: int) -> ExecutionResult:
         state = self._state(handle)
-        if not state.started or state.cleaned or state.waited:
+        if not state.started or state.cleaned or state.waited or state.terminated:
             raise InvalidLifecycleError("handle is not waiting for completion")
         if timeout < 1:
             raise ValueError("timeout must be positive")
@@ -204,5 +204,7 @@ class FakeSandboxBackend:
         state = self._state(handle)
         if state.cleaned:
             return
+        if state.started and not state.waited and not state.terminated:
+            raise InvalidLifecycleError("cannot clean up while execution may still be active")
         state.cleaned = True
         self.calls.append(("cleanup", handle))
