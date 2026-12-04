@@ -121,6 +121,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "process-group termination is implemented for POSIX")
     def test_timeout_terminates_descendants_that_inherit_output_pipe(self):
+        self.workspace.mkdir()
         marker = self.root / "late-descendant-write.txt"
         child = (
             "import time; from pathlib import Path; time.sleep(0.6); "
@@ -143,6 +144,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "process-group termination is implemented for POSIX")
     def test_successful_command_cannot_leave_redirected_background_writer(self):
+        self.workspace.mkdir()
         marker = self.root / "background-write.txt"
         child = (
             "import time; from pathlib import Path; time.sleep(0.6); "
