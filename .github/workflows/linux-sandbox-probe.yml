@@ -256,7 +256,7 @@ jobs:
             echo "systemd-run or runuser is unavailable; aggregate cgroup probe skipped."
             exit 0
           fi
-          if ! sudo -n systemctl is-system-running >/dev/null 2>&1; then
+          if ! sudo -n systemctl list-units --no-legend >/dev/null 2>&1; then
             echo "A privileged system systemd manager is unavailable; aggregate cgroup probe skipped."
             exit 0
           fi
@@ -265,8 +265,6 @@ jobs:
           set +e
           sudo -n systemd-run \
             --scope \
-            --wait \
-            --collect \
             --quiet \
             --unit="$unit" \
             --property=MemoryMax=256M \
