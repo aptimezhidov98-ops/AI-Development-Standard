@@ -33,7 +33,7 @@ The current Python runtime uses `/usr/bin/python3` and read-only `/usr`, `/lib`,
 
 ## Namespace and process contract
 
-- Create private user, PID, network, IPC, UTS and (where supported) cgroup namespaces.
+- Create private user, PID, network, IPC, UTS and (where supported) cgroup namespaces. The runner explicitly requests these namespaces and uses Bubblewrap `--disable-userns` to prevent candidate code from creating nested user namespaces.
 - Do not share the host network namespace. A network-isolation failure is a hard failure, not a reason to retry with `--share-net`.
 - Use `--die-with-parent` and a dedicated process group; retain parent-side timeout and descendant cleanup.
 - The process must run as the ordinary runner identity mapped inside the user namespace, not as host root.
@@ -66,7 +66,7 @@ The dedicated CI probe must demonstrate all of the following on the actual hoste
 9. A timeout terminates the sandbox and its descendants.
 10. A candidate cannot access or rewrite the evidence directory or the checked-out repository.
 
-The companion workflow verifies items 1-10 on the hosted runner and runs the actual runner integration tests. The focused integration suite covers hidden host/evidence paths, blocked host loopback, writable workspace, attempts to write to runtime/system paths, ordinary and new-session detached-descendant cleanup, fail-closed behavior, enforced per-process resource ceilings, and a complete prepare/finalize/evidence-verification cycle. The latest confirmed hosted run completed all 8 focused sandbox tests and all 107 repository unit tests successfully. It also confirmed that cgroup v2 controllers are visible but the job has no writable delegated cgroup directory. Aggregate CPU/memory quotas, process-count control, total workspace disk quota, additional runtime compatibility, and broader hostile escape attempts remain follow-up work.
+The companion workflow verifies items 1-10 on the hosted runner and runs the actual runner integration tests. The focused integration suite covers hidden host/evidence paths, blocked host loopback, writable workspace, attempts to write to runtime/system paths, blocked nested user-namespace creation, ordinary and new-session detached-descendant cleanup, fail-closed behavior, enforced per-process resource ceilings, and a complete prepare/finalize/evidence-verification cycle. The latest confirmed hosted run before nested-user-namespace hardening completed all 8 focused sandbox tests and all 107 repository unit tests successfully. The new namespace restriction and its regression test require a fresh CI run before their result can be claimed. Aggregate CPU/memory quotas, process-count control, total workspace disk quota, additional runtime compatibility, and broader hostile escape attempts remain follow-up work.
 
 ## Rollout rules
 
