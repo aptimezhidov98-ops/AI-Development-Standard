@@ -740,6 +740,14 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
         test_result_class = unittest.TestResult
         test_loader_class = unittest.TestLoader
         default_test_loader = unittest.defaultTestLoader
+        def method_identity(method):
+            # Bound-method objects are recreated on attribute access; compare
+            # their stable owner/function pair instead of object identity.
+            return (
+                getattr(method, "__self__", None),
+                getattr(method, "__func__", method),
+            )
+
         trusted_test_loader_method_names = (
             "loadTestsFromTestCase",
             "loadTestsFromModule",
@@ -753,11 +761,11 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             "_match_path",
         )
         trusted_test_loader_methods = {
-            name: getattr(test_loader_class, name, None)
+            name: method_identity(getattr(test_loader_class, name, None))
             for name in trusted_test_loader_method_names
         }
         trusted_test_loader_instance_methods = {
-            name: getattr(default_test_loader, name, None)
+            name: method_identity(getattr(default_test_loader, name, None))
             for name in trusted_test_loader_method_names
         }
         trusted_unittest_methods = {
@@ -794,11 +802,11 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 "defaultTestLoader": unittest.defaultTestLoader,
             }
             current.update({
-                name: getattr(test_loader_class, name, None)
+                name: method_identity(getattr(test_loader_class, name, None))
                 for name in trusted_test_loader_method_names
             })
             current.update({
-                "defaultTestLoader." + name: getattr(default_test_loader, name, None)
+                "defaultTestLoader." + name: method_identity(getattr(default_test_loader, name, None))
                 for name in trusted_test_loader_method_names
             })
             return current
