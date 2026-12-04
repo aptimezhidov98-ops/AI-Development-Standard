@@ -226,7 +226,7 @@ def read_protected_file(root: Path, relative: str) -> bytes:
             after = os.fstat(file_fd)
             if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
                     after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
-                raise ValueError(f"protected file changed while reading: {relative}")
+                raise ValueError(f"protected file changed while hashing: {relative}")
             return b"".join(chunks)
         except OSError as error:
             if error.errno in (errno.ELOOP, errno.ENOTDIR):
@@ -453,7 +453,7 @@ def validate_artifacts(path: Path, prepared: bool) -> None:
     for name in ARTIFACT_FILES + ("evidence-manifest.json",):
         candidate = path / name
         if candidate.is_symlink() or (candidate.exists() and not candidate.is_file()):
-            raise ValueError("unsafe artifact: " + name)
+            raise ValueError("unsafe artifact (symlink or non-file): " + name)
     if prepared:
         for name in ("run.json", "config.json", "manifest-before.json", "baseline.json",
                      "baseline.stdout.txt", "plan-before-run.md"):
