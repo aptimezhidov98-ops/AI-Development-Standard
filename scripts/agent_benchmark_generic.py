@@ -20,7 +20,7 @@ ARTIFACT_FILES = (
     "baseline.stdout.txt", "plan-before-run.md", "manifest-after.json",
     "final.json", "final.stdout.txt", "result.diff",
 )
-PLACEHOLDERS = {"{python}": sys.executable}
+PLACEHOLDERS = {"{python}": sys.executable, "{runner}": str(Path(__file__).resolve())}
 
 
 def sha256(path: Path) -> str:
@@ -497,6 +497,41 @@ def verify(args: argparse.Namespace) -> int:
         return 1
 
 
+
+def run_acceptance_tests(args: argparse.Namespace) -> int:
+    """Run workspace acceptance tests while containing import-time SystemExit."""
+    try:
+        workspace = args.workspace.expanduser().resolve(strict=True)
+        if not workspace.is_dir():
+            raise ValueError("workspace must be a directory")
+        import unittest
+
+        source = workspace / "src"
+        if source.is_dir():
+            sys.path.insert(0, str(source))
+        suite = unittest.defaultTestLoader.discover(
+            str(workspace / "acceptance_tests"),
+            pattern="test*.py",
+            top_level_dir=str(workspace),
+        )
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        if result.testsRun == 0:
+            print("ACCEPTANCE_EXECUTION_ABORTED: no tests were discovered", file=sys.stderr)
+            return 86
+        return 0 if result.wasSuccessful() else 1
+    except BaseException as error:
+        # Candidate modules are imported during discovery. In particular,
+        # SystemExit(0) during import must never escape as a successful process.
+        import traceback
+        print(
+            "ACCEPTANCE_EXECUTION_ABORTED: "
+            + type(error).__name__ + ": " + str(error),
+            file=sys.stderr,
+        )
+        traceback.print_exc()
+        return 86
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -511,6 +546,9 @@ def main() -> int:
     prep.add_argument("--plan-file", type=Path, required=True)
     prep.set_defaults(func=prepare)
     finish.set_defaults(func=finalize)
+    test_run = commands.add_parser("run-tests")
+    test_run.add_argument("--workspace", type=Path, required=True)
+    test_run.set_defaults(func=run_acceptance_tests)
     check = commands.add_parser("verify-evidence")
     check.add_argument("--artifacts", type=Path, required=True)
     check.add_argument("--expected-manifest-sha256", help="Digest stored independently of the artifacts directory")
