@@ -103,16 +103,15 @@ The current executor is **not a security boundary** and its process-tree guarant
 
 | Platform | Current behavior | Security consequence |
 |---|---|---|
-| POSIX (Linux/macOS) | Starts a new session and kills the invocation process group after completion or timeout | Ordinary descendants in that group are stopped. A descendant that deliberately calls `setsid()` or otherwise escapes the group is not contained. |
+| Linux | Starts a new session and kills the invocation process group after completion or timeout | Ordinary descendants in that group are stopped. A descendant that deliberately calls `setsid()` or otherwise escapes the group is not contained. |
 | Windows | Uses the compatibility path and terminates only the direct child process | Descendants may survive a successful command and continue changing the workspace. On timeout, a descendant retaining inherited stdout/stderr handles may also delay pipe EOF while the parent is waiting in `communicate()`; this needs a Windows-specific regression test. |
-| Other platforms | Uses the non-POSIX compatibility path unless a platform-specific executor is added | No process-tree containment guarantee is made. |
+| Windows | Uses the compatibility path and terminates only the direct child process | Descendants may survive; no sandbox guarantee is made. |
 
-The repository's current GitHub Actions workflow runs on `ubuntu-24.04` only. Its green result therefore does not validate Windows or macOS behavior.
+The repository's current GitHub Actions workflow runs on `ubuntu-24.04` only. Its green result therefore does not validate Windows behavior.
 
 Do not describe the current executor as a sandbox. Before claiming cross-platform process containment, add a platform backend and CI coverage:
 - Windows: a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, with the child assigned before untrusted code can execute (avoid a post-spawn assignment race).
 - Linux: a dedicated container or namespace/cgroup-based executor with explicit filesystem, network, process and resource limits; process groups alone are insufficient.
-- macOS: a supported OS-level sandbox/container strategy with explicit filesystem, network, process and resource limits; process groups alone are insufficient.
 - Other platforms: fail closed for untrusted execution until a reviewed backend exists.
 
 Each backend needs adversarial tests for a child that outlives its parent, a child that redirects standard handles, timeout cleanup, and an attempted escape from the containment boundary. Until then, label the generic runner as a trusted-fixture benchmark harness only.
