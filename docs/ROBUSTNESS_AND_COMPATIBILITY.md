@@ -50,7 +50,8 @@
 
 Ссылки на документацию (проверены 2026-12-03):
 - [GitHub Copilot — repository custom instructions](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/add-custom-instructions/add-repository-instructions)
-- [GitHub Copilot — custom instructions and precedence](https://docs.github.com/en/copilot/concepts/prompting-and-context/custom-instructions)\n- [GitHub Copilot — supported instruction file types](https://docs.github.com/en/copilot/reference/custom-instructions-support)
+- [GitHub Copilot — custom instructions and precedence](https://docs.github.com/en/copilot/concepts/prompting-and-context/custom-instructions)
+- [GitHub Copilot — supported instruction file types](https://docs.github.com/en/copilot/reference/custom-instructions-support)
 - [Claude Code — CLAUDE.md and project context](https://code.claude.com/docs/en/how-claude-code-works)
 - [Gemini CLI — GEMINI.md context files](https://google-gemini.github.io/gemini-cli/docs/cli/gemini-md.html)
 
