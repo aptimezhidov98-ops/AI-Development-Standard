@@ -105,7 +105,7 @@ The current executor is **not a security boundary** and its process-tree guarant
 |---|---|---|
 | Linux | Starts a new session and kills the invocation process group after completion or timeout | Ordinary descendants in that group are stopped. A descendant that deliberately calls `setsid()` or otherwise escapes the group is not contained. |
 | Windows | Uses the compatibility path and terminates only the direct child process | Descendants may survive a successful command and continue changing the workspace. On timeout, a descendant retaining inherited stdout/stderr handles may also delay pipe EOF while the parent is waiting in `communicate()`; this needs a Windows-specific regression test. |
-| Windows | Uses the compatibility path and terminates only the direct child process | Descendants may survive; no sandbox guarantee is made. |
+| Other platforms | No backend support is claimed; untrusted execution must be rejected. | No process-tree or sandbox guarantee is made. |
 
 The repository's current GitHub Actions workflow runs on `ubuntu-24.04` only. Its green result therefore does not validate Windows behavior.
 
