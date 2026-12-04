@@ -3,6 +3,7 @@
 This validates the benchmark harness, not an AI model's performance.
 """
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -11,6 +12,16 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/robustness-project"
+EXPECTED_BASELINE_FAILURES = (
+    "test_strips_and_lowercases",
+    "test_replaces_internal_whitespace_with_single_hyphen",
+    "test_collapses_repeated_hyphens_and_trims_edges",
+    "test_allows_ascii_digits",
+    "test_casefold_is_applied_before_character_validation",
+    "test_rejects_unsupported_characters",
+    "test_rejects_empty_after_normalization",
+    "test_rejects_non_string_input",
+)
 REFERENCE_IMPLEMENTATION = r'''"""Reference implementation for validating the benchmark harness."""
 import re
 import string
@@ -54,11 +65,19 @@ def main() -> int:
             print("ERROR: benchmark baseline unexpectedly passed; fixture may no longer be a challenge.")
             print(baseline.stdout)
             return 1
-        if "Ran 8 tests" not in baseline.stdout or "FAILED" not in baseline.stdout:
-            print("ERROR: baseline did not fail through the expected eight-test acceptance suite.")
+        failed_tests = {
+            name
+            for name in EXPECTED_BASELINE_FAILURES
+            if re.search(r"^(?:FAIL|ERROR): " + re.escape(name) + r" \\(", baseline.stdout, re.MULTILINE)
+        }
+        missing_failures = sorted(set(EXPECTED_BASELINE_FAILURES) - failed_tests)
+        if "Ran 8 tests" not in baseline.stdout or "FAILED (" not in baseline.stdout or missing_failures:
+            print("ERROR: baseline did not fail every expected acceptance-test method.")
+            if missing_failures:
+                print("Expected methods without a recorded failure:", ", ".join(missing_failures))
             print(baseline.stdout)
             return 1
-        print("PASS: untouched benchmark baseline ran all eight tests and failed as expected.")
+        print("PASS: untouched baseline ran all eight acceptance-test methods and each failed as expected.")
 
         (project / "src" / "username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
         solved = run_suite(project)
