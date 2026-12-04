@@ -231,6 +231,8 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "else: marker.write_text('baseline'); print('test_strips_and_lowercases test_rejects_non_string_input'); sys.exit(1)\")"
         ]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        data["baseline_expected_passes"] = []
         self.config.write_text(json.dumps(data), encoding="utf-8")
         self.prepare()
         finalized = self.cli(
