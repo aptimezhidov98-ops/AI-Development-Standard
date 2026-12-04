@@ -1205,29 +1205,27 @@ def normalize_username(value):
         self.assertEqual(finalized.returncode, 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
     def test_finalization_lock_excludes_a_second_process_and_releases_after_close(self):
-        import fcntl
-        from scripts.agent_benchmark_generic import acquire_finalization_lock
+        from scripts.agent_benchmark_generic import acquire_finalization_lock, fcntl
+        if fcntl is None:
+            self.skipTest("POSIX directory flock is unavailable")
 
         self.artifacts.mkdir()
         lock_fd = acquire_finalization_lock(self.artifacts)
+        contender_code = (
+            "import sys\\n"
+            "from pathlib import Path\\n"
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock\\n"
+            "try:\\n"
+            "    acquire_finalization_lock(Path(sys.argv[1]))\\n"
+            "except RuntimeError as error:\\n"
+            "    print(error)\\n"
+            "    raise SystemExit(0)\\n"
+            "raise SystemExit(3)\\n"
+        )
         contender = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "from pathlib import Path; "
-                "from scripts.agent_benchmark_generic import acquire_finalization_lock; "
-                "import sys; "
-                "try: acquire_finalization_lock(Path(sys.argv[1]))\n"
-                "except RuntimeError as error: "
-                "print(error); raise SystemExit(0)\n"
-                "raise SystemExit(3)",
-                str(self.artifacts),
-            ],
+            [sys.executable, "-c", contender_code, str(self.artifacts)],
             cwd=ROOT,
             text=True,
             capture_output=True,
@@ -1242,14 +1240,18 @@ if __name__ == "__main__":
         os.close(released)
 
     def test_finalization_lock_is_released_when_owner_process_is_killed(self):
-        import fcntl
+        from scripts.agent_benchmark_generic import acquire_finalization_lock, fcntl
+        if fcntl is None:
+            self.skipTest("POSIX directory flock is unavailable")
 
         self.artifacts.mkdir()
         child_code = (
-            "import sys, time; from pathlib import Path; "
-            "from scripts.agent_benchmark_generic import acquire_finalization_lock; "
-            "fd = acquire_finalization_lock(Path(sys.argv[1])); "
-            "print('LOCK_ACQUIRED', flush=True); time.sleep(60)"
+            "import sys, time\\n"
+            "from pathlib import Path\\n"
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock\\n"
+            "fd = acquire_finalization_lock(Path(sys.argv[1]))\\n"
+            "print('LOCK_ACQUIRED', flush=True)\\n"
+            "time.sleep(60)\\n"
         )
         child = subprocess.Popen(
             [sys.executable, "-c", child_code, str(self.artifacts)],
@@ -1262,7 +1264,6 @@ if __name__ == "__main__":
             self.assertEqual(child.stdout.readline().strip(), "LOCK_ACQUIRED")
             child.kill()
             child.wait(timeout=10)
-            from scripts.agent_benchmark_generic import acquire_finalization_lock
             released = acquire_finalization_lock(self.artifacts)
             os.close(released)
         finally:
@@ -1286,3 +1287,6 @@ if __name__ == "__main__":
 
         with self.assertRaisesRegex(ValueError, "real directory"):
             acquire_finalization_lock(alias)
+
+if __name__ == "__main__":
+    unittest.main()
