@@ -104,7 +104,7 @@ def markdown_sources():
 def validate_local_links():
     errors = []
     pattern = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
-    code_fence = re.compile(r"(?ms)^(\`){3}.*?^(\`){3}\s*")
+    code_fence = re.compile(r"(?ms)^(?:`{3,}|~{3,}).*?^(?:`{3,}|~{3,})\s*")
     for source in markdown_sources():
         content = code_fence.sub("", source.read_text(encoding="utf-8"))
         for match in pattern.finditer(content):
