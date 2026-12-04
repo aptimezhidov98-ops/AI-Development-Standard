@@ -171,6 +171,8 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
             "from pathlib import Path\n"
             "assert not Path(os.environ['HOST_SECRET_PATH']).exists()\n"
             "assert not Path(os.environ['HOST_EVIDENCE_PATH']).exists()\n"
+            "assert not Path('/proc/' + os.environ['HOST_PID']).exists()\n"
+            "assert Path('/proc/1/root').resolve() == Path('/')\n"
             "Path('/workspace/candidate-output.txt').write_text('inside workspace')\n"
             "s = socket.socket(); s.settimeout(0.3)\n"
             "try:\n"
@@ -187,6 +189,7 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
                     script,
                     HOST_SECRET_PATH=str(self.secret),
                     HOST_EVIDENCE_PATH=str(self.evidence),
+                    HOST_PID=str(os.getpid()),
                 ),
                 self.workspace,
             )
