@@ -96,3 +96,5 @@ jobs:
           persist-credentials: false
       - name: Test cross-platform finalization locking
         run: python -m unittest discover -s tests -p test_finalization_lock.py -v
+      - name: Verify Windows finalization fails before evidence mutation
+        run: python -m unittest discover -s tests -p test_agent_benchmark_generic.py -k windows_finalize_fails_closed -v
