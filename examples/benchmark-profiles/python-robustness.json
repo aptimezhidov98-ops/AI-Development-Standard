@@ -39,5 +39,8 @@
     "test_rejects_empty_after_normalization",
     "test_rejects_non_string_input"
   ],
-  "baseline_expected_passes": []
+  "baseline_expected_passes": [],
+  "sandbox": {
+    "mode": "required"
+  }
 }
