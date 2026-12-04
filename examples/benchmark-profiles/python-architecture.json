@@ -35,6 +35,10 @@
     "test_domain_logic_is_independent_and_testable"
   ],
   "sandbox": {
-    "mode": "required"
+    "mode": "required",
+    "cgroup_mode": "required",
+    "memory_bytes": 2147483648,
+    "processes": 128,
+    "cpu_quota_percent": 100
   }
 }
