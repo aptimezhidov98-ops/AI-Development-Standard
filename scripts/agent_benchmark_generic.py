@@ -459,16 +459,21 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
 
     def apply_resource_limits():
         # Per-process ceilings inherited by descendants; not aggregate cgroup quotas.
+        def lower_limit(kind, soft_target, hard_target=None):
+            _, current_hard = resource.getrlimit(kind)
+            if hard_target is None:
+                hard_target = soft_target
+            hard = min(hard_target, current_hard) if current_hard != resource.RLIM_INFINITY else hard_target
+            soft = min(soft_target, hard)
+            resource.setrlimit(kind, (soft, hard))
+
         cpu = limits["cpu_seconds"]
-        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
-        memory = limits["memory_bytes"]
-        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
-        file_size = limits["file_size_bytes"]
-        resource.setrlimit(resource.RLIMIT_FSIZE, (file_size, file_size))
-        open_files = limits["open_files"]
-        resource.setrlimit(resource.RLIMIT_NOFILE, (open_files, open_files))
+        lower_limit(resource.RLIMIT_CPU, cpu, cpu + 1)
+        lower_limit(resource.RLIMIT_AS, limits["memory_bytes"])
+        lower_limit(resource.RLIMIT_FSIZE, limits["file_size_bytes"])
+        lower_limit(resource.RLIMIT_NOFILE, limits["open_files"])
         if hasattr(resource, "RLIMIT_CORE"):
-            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            lower_limit(resource.RLIMIT_CORE, 0)
 
     process = subprocess.Popen(
         command,
