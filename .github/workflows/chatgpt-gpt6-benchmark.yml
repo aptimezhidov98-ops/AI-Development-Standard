@@ -72,16 +72,21 @@ jobs:
         env:
           ARTIFACTS: ${{ runner.temp }}/chatgpt-gpt6-artifacts
         run: |
+          workflow_sha="$GITHUB_SHA"
+          fixture_sha="$(git rev-parse HEAD)"
+          plan_sha="$(sha256sum benchmark-runs/chatgpt-gpt6-2026-12-04/PLAN.md | cut -d ' ' -f 1)"
+          candidate_sha="$(sha256sum benchmark-runs/chatgpt-gpt6-2026-12-04/username.py | cut -d ' ' -f 1)"
           {
             echo "## ChatGPT GPT-6 candidate replay"
             echo
             echo "- Mode: recorded candidate replay, not live model execution inside Actions"
-            echo "- Workflow commit: `$GITHUB_SHA`"
-            echo "- Source fixture commit: `$(git rev-parse HEAD)`"
-            echo "- Plan SHA-256: `$(sha256sum benchmark-runs/chatgpt-gpt6-2026-12-04/PLAN.md | cut -d ' ' -f 1)`"
-            echo "- Candidate SHA-256: `$(sha256sum benchmark-runs/chatgpt-gpt6-2026-12-04/username.py | cut -d ' ' -f 1)`"
+            echo "- Workflow commit: $workflow_sha"
+            echo "- Source fixture commit: $fixture_sha"
+            echo "- Plan SHA-256: $plan_sha"
+            echo "- Candidate SHA-256: $candidate_sha"
             if [ -f "$ARTIFACTS/evidence-manifest.json" ]; then
-              echo "- Evidence manifest SHA-256: `$(sha256sum "$ARTIFACTS/evidence-manifest.json" | cut -d ' ' -f 1)`"
+              evidence_sha="$(sha256sum "$ARTIFACTS/evidence-manifest.json" | cut -d ' ' -f 1)"
+              echo "- Evidence manifest SHA-256: $evidence_sha"
             else
               echo "- Evidence manifest: not produced"
             fi
