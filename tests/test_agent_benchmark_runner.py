@@ -516,8 +516,9 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
 
             self.assertEqual(result, 1)
             run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
-            self.assertEqual(run["status"], "PREPARED")
+            self.assertEqual(run["status"], "BLOCKED")
             self.assertFalse(run.get("evidence_complete", False))
+            self.assertTrue(any("timed out" in error for error in run["integrity_errors"]))
 
 
 if __name__ == "__main__":
