@@ -347,6 +347,84 @@ jobs:
           fi
           echo "PASS: temporary workspace tmpfs was unmounted and mountpoint removed"
 
+      - name: Probe systemd watchdog cleanup for an orphaned workspace mount
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v systemd-run >/dev/null 2>&1 || ! sudo -n systemctl list-units --no-legend >/dev/null 2>&1; then
+            echo "::error::systemd is required to validate orphaned workspace cleanup."
+            exit 1
+          fi
+
+          mountpoint="/run/benchmark-workspace-watchdog-${GITHUB_RUN_ID}"
+          marker="${mountpoint}.owner"
+          cleanup_script="/run/benchmark-workspace-watchdog-cleanup-${GITHUB_RUN_ID}.py"
+          unit="benchmark-workspace-watchdog-${GITHUB_RUN_ID}"
+          sudo mkdir -m 0700 "$mountpoint"
+
+          sudo mount -t tmpfs -o "size=16M,nr_inodes=256,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$mountpoint"
+          mount_id=$(awk -v target="$mountpoint" '$5 == target {print $1}' /proc/self/mountinfo)
+          if [[ -z "$mount_id" ]]; then
+            echo "::error::Could not identify the workspace tmpfs mount."
+            exit 1
+          fi
+          printf '%s\n' "$mount_id" | sudo tee "$marker" >/dev/null
+          sudo chmod 0600 "$marker"
+
+          sudo tee "$cleanup_script" >/dev/null <<'PY'
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          mountpoint = Path(sys.argv[1])
+          marker = Path(sys.argv[2])
+          if mountpoint.is_symlink() or marker.is_symlink():
+              raise SystemExit("refusing cleanup through a symlink")
+          expected = marker.read_text(encoding="ascii").strip()
+          if not expected.isdecimal():
+              raise SystemExit("invalid workspace mount identity")
+
+          matches = []
+          for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+              fields = line.split()
+              if len(fields) > 6 and fields[4] == str(mountpoint):
+                  separator = fields.index("-")
+                  matches.append((fields[0], fields[separator + 1], fields[separator + 2]))
+
+          if not matches:
+              marker.unlink(missing_ok=True)
+              print("workspace mount was already absent")
+              raise SystemExit(0)
+          if len(matches) != 1 or matches[0] != (expected, "tmpfs", "tmpfs"):
+              raise SystemExit("workspace mount identity changed; refusing to unmount")
+          subprocess.run(["/usr/bin/umount", str(mountpoint)], check=True)
+          marker.unlink()
+          print("PASS: watchdog unmounted only its recorded tmpfs mount")
+          PY
+          sudo chmod 0700 "$cleanup_script"
+
+          sudo systemd-run --quiet --unit="$unit" --on-active=5s /usr/bin/python3 "$cleanup_script" "$mountpoint" "$marker"
+          if ! sudo systemctl is-active --quiet "$unit.timer"; then
+            echo "::error::Workspace cleanup timer was not activated."
+            exit 1
+          fi
+
+          # Deliberately do not install a shell EXIT trap: the timer must own cleanup.
+          for attempt in $(seq 1 20); do
+            if ! mountpoint -q "$mountpoint"; then
+              break
+            fi
+            sleep 1
+          done
+          if mountpoint -q "$mountpoint" || sudo test -e "$marker"; then
+            echo "::error::Watchdog failed to clean up the orphaned workspace mount."
+            exit 1
+          fi
+          sudo rmdir "$mountpoint"
+          sudo rm -f "$cleanup_script"
+          echo "PASS: systemd timer cleaned an orphaned workspace mount without parent-process cleanup"
+
       - name: Probe systemd scope for bounded tmpfs workspace
         shell: bash
         run: |
