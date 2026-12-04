@@ -113,8 +113,12 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
 def manifest(root: Path, protected: list[str]) -> dict:
     files = {}
     for relative in protected:
-        path = root / relative
-        if path.is_symlink() or not path.is_file():
+        path = root
+        for part in Path(relative).parts:
+            path = path / part
+            if path.is_symlink():
+                raise ValueError(f"symlink in protected path: {relative}")
+        if not path.is_file():
             raise ValueError(f"protected file missing or unsafe: {relative}")
         path.resolve().relative_to(root.resolve())
         files[relative] = sha256(path)
