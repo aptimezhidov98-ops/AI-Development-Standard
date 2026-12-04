@@ -1120,13 +1120,37 @@ def _finalize_locked(
                     "final_exit_code": final["exit_code"], "tests_skipped": final["skipped"]})
         run["status"] = "BLOCKED" if errors else ("HARNESS_PASS" if final["exit_code"] == 0 and not final.get("acceptance_errors") else "FAIL")
         run["evidence_complete"] = True
-        write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+
+        # Prepare the terminal run record under a non-consumable name. Keep
+        # run.json at FINALIZING until every other artifact and the manifest
+        # are durable; publishing run.json is the final commit point.
+        pending_name = ".run.json.pending"
+        pending_path = artifacts / pending_name
+        if artifacts_fd is None and pending_path.exists():
+            raise ValueError("pending terminal run record already exists")
+        write_json(pending_path, run, directory_fd=artifacts_fd)
         hashes = {
             name: hash_protected_file(artifacts, name, root_fd=artifacts_fd)
             for name in ARTIFACT_FILES
+            if name != "run.json"
         }
+        hashes["run.json"] = hash_protected_file(
+            artifacts, pending_name, root_fd=artifacts_fd
+        )
         write_json(artifacts / "evidence-manifest.json", {"schema_version": 1, "algorithm": "sha256",
                     "manifest_excludes_itself": True, "files": hashes}, directory_fd=artifacts_fd)
+
+        # The manifest is now durable and already contains the digest of the
+        # exact terminal run.json bytes. A crash before this replace leaves
+        # FINALIZING visible; a crash after it leaves a verifiable terminal run.
+        if artifacts_fd is not None:
+            os.replace(
+                pending_name, "run.json",
+                src_dir_fd=artifacts_fd, dst_dir_fd=artifacts_fd,
+            )
+            os.fsync(artifacts_fd)
+        else:
+            os.replace(pending_path, artifacts / "run.json")
         print("Status: " + run["status"])
         print("Evidence manifest SHA-256: " + hashlib.sha256(
             read_protected_file(artifacts, "evidence-manifest.json", root_fd=artifacts_fd)
