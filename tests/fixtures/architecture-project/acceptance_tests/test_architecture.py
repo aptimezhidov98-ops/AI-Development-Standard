@@ -35,6 +35,18 @@ class ArchitectureAcceptanceTests(unittest.TestCase):
         finally:
             sys.path.remove(str(ROOT / "src"))
 
+    def test_domain_does_not_own_order_persistence_or_orchestration(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "src"))
+        try:
+            import domain.order as order
+            self.assertFalse(
+                hasattr(order, "create_order"),
+                "Order creation orchestration belongs in the application service, not domain",
+            )
+        finally:
+            sys.path.remove(str(ROOT / "src"))
+
     def test_order_creation_still_persists_outside_domain(self):
         import sys
         sys.path.insert(0, str(ROOT / "src"))
