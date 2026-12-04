@@ -159,6 +159,8 @@ def _baseline_evidence_is_valid(artifacts: Path) -> bool:
         output = (artifacts / "baseline.stdout.txt").read_text(encoding="utf-8")
     except (OSError, ValueError):
         return False
+    if not isinstance(baseline, dict):
+        return False
     failed = {
         name for name in EXPECTED_FAILURES
         if re.search(r"^(?:FAIL|ERROR): " + re.escape(name) + r" \(", output, re.MULTILINE)
@@ -189,7 +191,14 @@ def finalize(args: argparse.Namespace) -> int:
     if not workspace.is_dir() or not run_file.is_file() or not before_file.is_file():
         print("Missing prepared workspace or required evidence files.", file=sys.stderr)
         return 2
-    run = json.loads(run_file.read_text(encoding="utf-8"))
+    try:
+        run = json.loads(run_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        print(f"Prepared run metadata is unreadable or invalid JSON: {error}", file=sys.stderr)
+        return 2
+    if not isinstance(run, dict):
+        print("Prepared run metadata must be a JSON object.", file=sys.stderr)
+        return 2
     if run.get("status") != "PREPARED":
         print("This benchmark run is not in PREPARED state.", file=sys.stderr)
         return 2
@@ -215,7 +224,22 @@ def finalize(args: argparse.Namespace) -> int:
         print("Status: BLOCKED — expected baseline evidence was not verified.", file=sys.stderr)
         return 1
 
-    before = json.loads(before_file.read_text(encoding="utf-8"))
+    try:
+        before = json.loads(before_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        run["status"] = "BLOCKED"
+        run["evidence_complete"] = False
+        run["integrity_errors"] = [f"Pre-run manifest is unreadable or invalid JSON: {error}"]
+        write_json(run_file, run)
+        print("Status: BLOCKED — pre-run manifest could not be read.", file=sys.stderr)
+        return 1
+    if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
+        run["status"] = "BLOCKED"
+        run["evidence_complete"] = False
+        run["integrity_errors"] = ["Pre-run manifest has an invalid schema."]
+        write_json(run_file, run)
+        print("Status: BLOCKED — pre-run manifest schema is invalid.", file=sys.stderr)
+        return 1
     try:
         after = manifest(workspace)
         from scripts.fixture_manifest import compare_manifests

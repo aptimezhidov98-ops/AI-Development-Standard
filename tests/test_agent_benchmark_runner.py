@@ -162,5 +162,60 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertFalse(artifacts.exists())
 
 
+    def _prepare_fixture_run(self, root):
+        workspace, artifacts, plan = root / "workspace", root / "artifacts", root / "plan.md"
+        plan.write_text("Plan recorded before changes.\\n", encoding="utf-8")
+        prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+        self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+        return workspace, artifacts
+
+    def test_finalize_blocks_when_baseline_json_is_not_an_object(self):
+        for invalid_json in ("[]", "null", '"string"'):
+            with self.subTest(invalid_json=invalid_json), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace, artifacts = self._prepare_fixture_run(root)
+                (artifacts / "baseline.json").write_text(invalid_json, encoding="utf-8")
+
+                finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+                self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+                self.assertNotIn("Traceback", finalized.stderr)
+                run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+                self.assertEqual(run["status"], "BLOCKED")
+                self.assertFalse(run["evidence_complete"])
+                self.assertFalse((artifacts / "final.stdout.txt").exists())
+
+    def test_finalize_rejects_malformed_or_non_object_run_metadata_without_traceback(self):
+        for invalid_json in ("{", "[]", "null"):
+            with self.subTest(invalid_json=invalid_json), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace, artifacts = self._prepare_fixture_run(root)
+                (artifacts / "run.json").write_text(invalid_json, encoding="utf-8")
+
+                finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+                self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+                self.assertNotIn("Traceback", finalized.stderr)
+                self.assertFalse((artifacts / "final.stdout.txt").exists())
+
+    def test_finalize_blocks_when_pre_run_manifest_is_malformed_or_has_wrong_schema(self):
+        for invalid_json in ("{", "[]", '{"schema_version": 2, "files": {}}',
+                             '{"schema_version": 1, "files": []}'):
+            with self.subTest(invalid_json=invalid_json), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                workspace, artifacts = self._prepare_fixture_run(root)
+                (artifacts / "manifest-before.json").write_text(invalid_json, encoding="utf-8")
+
+                finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+                self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+                self.assertNotIn("Traceback", finalized.stderr)
+                run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+                self.assertEqual(run["status"], "BLOCKED")
+                self.assertFalse(run["evidence_complete"])
+                self.assertFalse((artifacts / "final.stdout.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
