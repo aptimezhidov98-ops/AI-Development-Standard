@@ -109,7 +109,7 @@
 
 - Актуальный PR #9 открыт, направлен в `main`, GitHub сообщает `mergeable=true` / `mergeable_state=clean`; HEAD — `9229b095fc1e9cbb8bf0cb9021fb3e2e531e8061` (на момент последней сверки 2026-12-04).
 - PR #9: 67 изменённых файлов, 2974 добавления и 44 удаления относительно текущей `main`; 188 коммитов впереди, 0 позади. Это требует вдумчивого полного diff review перед любым решением о merge.
-- Последний CI run #173: SUCCESS; job полностью завершён. Логи подтверждают 59 repository tests, 8 consumer acceptance tests и 5 consumer unit tests; runner также подтвердил неизменённый красный baseline и эталонную реализацию. Лог прямо указывает: это проверка механики benchmark, не результат испытания ИИ.
+- Последний CI run #175 (`47315875171`): SUCCESS для HEAD `9229b095fc1e9cbb8bf0cb9021fb3e2e531e8061`; job и все шаги завершились успешно: compile, docs structure, installer/benchmark tests, robustness baseline/reference solution, consumer acceptance и consumer unit tests. Это CI-проверка репозитория и механики benchmark, не результат испытания ИИ.
 - Ветка `main` и все 14 остальных видимых веток GitHub на момент проверки имеют `protected=false`. Интеграция не разрешает читать branch-protection settings (403), поэтому нельзя утверждать, какие правила защиты настроены вне доступного API. Рекомендация: отдельно включить защиту `main`, обязательный CI и запрет прямых push через настройки GitHub.
 - Workflow `.github/workflows/validate-docs.yml` имеет минимальное `permissions: contents: read`, использует `pull_request` (не `pull_request_target`), закрепляет `actions/checkout` на полном commit SHA и отключает `persist-credentials`. Проверен единственный workflow в дереве PR.
 - Installer содержит предварительную проверку managed paths, запрет symlink и file/directory collisions, атомарную замену каждого файла через `os.replace`; тесты покрывают конфликтующие файлы, пользовательские адаптеры, symlink, directory collision, dry-run, update и повтор после ошибки записи. При частичной ошибке уже заменённые файлы остаются целыми, но операция не транзакционная целиком — это документировано.
@@ -139,3 +139,12 @@
 - Security live run: reported PASS, evidence incomplete.
 - Regression live run: reported PASS, evidence incomplete.
 - Общая оценка GPT-6 по этим трём задачам: **не выставляется** — доказательная база неоднородна и не все прогоны имеют полные независимые артефакты.
+
+
+### Актуализация после проверки benchmark-веток — 2026-12-04
+- Сверка выполнена по веткам `benchmark/chatgpt-gpt6-2026-12-04`, `benchmark/security-live-agent-run-2026-12-04`, `benchmark/regression-live-agent-run-2026-12-04` и `benchmark/live-runs-summary-2026-12-04`.
+- Ветка GPT-6 имеет workflow replay. Run #2 (`47295264842`, commit `e70ba4a3071b5e306d74b10ce928ef2d8ac41078`) SUCCESS; artifact `chatgpt-gpt6-benchmark-evidence` существует и был скачан для инспекции. Workflow явно копирует сохранённый `username.py` в fixture; это recorded-candidate replay, не вызов модели. Baseline 8/8 failed, final 8/8 passed. Статус остаётся `replay PASS / live model BLOCKED`.
+- Security и regression ветки содержат планы, отчёты, run-summary и candidate source; summary заявляет security 5/5 и regression 7/7. Но сырые логи baseline/final, полный diff и pre/post hashes не сохранены; отдельные Actions workflow runs/artifacts для этих live прогонов не обнаружены. Их статусы остаются `reported PASS / evidence incomplete`.
+- Исправление NUL fixture подтверждено просмотром diff: тест теперь действительно передаёт NUL (`\\x00`) вместо буквального текста `\\\\x00`; критерий не ослаблен.
+- Следующее корректное действие для этих двух прогонов — не переписывать отчёты как PASS, а восполнить отсутствующие первичные доказательства либо повторить задачи с полным сохранением evidence. Не создавать задним числом stdout или хеши.
+- Последняя проверка PR #9: открыт, HEAD `9229b095fc1e9cbb8bf0cb9021fb3e2e531e8061`, mergeable/clean; `main` не изменялась. CI run #175 SUCCESS.
