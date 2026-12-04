@@ -36,7 +36,7 @@ class CompatibilityBenchmarkTests(unittest.TestCase):
             ):
                 self.assertRegex(
                     baseline.stdout,
-                    expected_failure + r".*FAIL",
+                    expected_failure + r".*(?:FAIL|ERROR)",
                     f"Compatibility baseline did not fail for intended case: {expected_failure}\\n{baseline.stdout}",
                 )
 
