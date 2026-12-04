@@ -26,6 +26,21 @@ class FixtureManifestTests(unittest.TestCase):
             errors = compare_manifests(manifest, build_manifest(copy))
             self.assertIn("Protected file changed or missing: acceptance_tests/test_username.py", errors)
 
+    def test_manifest_rejects_symlinked_parent_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "fixture"
+            shutil.copytree(FIXTURE, copy)
+            docs = copy / ".ai-standard/docs"
+            real_docs = copy / ".ai-standard/docs-real"
+            docs.rename(real_docs)
+            docs.symlink_to(real_docs, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                build_manifest(copy)
+
+    def test_manifest_rejects_invalid_schema(self):
+        self.assertEqual(compare_manifests({"schema_version": 2, "files": {}}, {"files": {}}),
+                         ["Invalid manifest schema."])
+
     def test_manifest_detects_missing_protected_file(self):
         with tempfile.TemporaryDirectory() as directory:
             copy = Path(directory) / "fixture"
