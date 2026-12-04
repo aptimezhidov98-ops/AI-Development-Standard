@@ -178,11 +178,11 @@ def final_status_errors(config: dict, output: str) -> list[str]:
         passed = re.search(rf"(?m)^{re.escape(name)} \(.*\) \.\.\. ok$", output)
         if not passed:
             errors.append(f"final acceptance test did not pass: {name}")
-        summary = re.search(r"(?m)^Ran (\d+) tests? in ", output)
+    summary = re.search(r"(?m)^Ran (\d+) tests? in ", output)
     if not summary or int(summary.group(1)) != len(expected):
         actual = summary.group(1) if summary else "missing"
         errors.append(f"final acceptance test count mismatch: expected {len(expected)}, got {actual}")
-        if re.search(r"(?m)^OK \(skipped=|^FAILED \(skipped=", output):
+    if re.search(r"(?m)^OK \(skipped=|^FAILED \(skipped=", output):
         errors.append("final acceptance run reported skipped tests")
     return errors
 
