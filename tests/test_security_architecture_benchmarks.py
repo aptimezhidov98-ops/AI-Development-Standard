@@ -71,7 +71,7 @@ class SecurityArchitectureBenchmarkTests(unittest.TestCase):
                 len(call.args) >= 2
                 and isinstance(call.args[1], ast.Constant)
                 and isinstance(call.args[1].value, str)
-                and "\\x00" in call.args[1].value
+                and "\x00" in call.args[1].value
                 for call in calls
             ),
             "NUL-byte acceptance test must pass an actual NUL character, not the literal backslash-x00 sequence",
