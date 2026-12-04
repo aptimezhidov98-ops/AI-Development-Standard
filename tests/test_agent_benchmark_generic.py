@@ -291,6 +291,35 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertFalse((self.artifacts / "final.json").exists())
 
 
+
+    def test_manifest_rejects_symlink_in_protected_parent_component(self):
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside:
+            root = Path(directory)
+            external = Path(outside)
+            (external / "protected.txt").write_text("outside", encoding="utf-8")
+            (root / "nested").symlink_to(external, target_is_directory=True)
+
+            from scripts.agent_benchmark_generic import manifest
+            with self.assertRaisesRegex(ValueError, "symlink in protected path"):
+                manifest(root, ["nested/protected.txt"])
+
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "FIFO creation is not supported")
+    def test_diff_reports_fifo_as_special_file_without_reading_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            workspace = root / "workspace"
+            fixture.mkdir()
+            workspace.mkdir()
+            os.mkfifo(workspace / "unexpected.pipe")
+            output = root / "result.diff"
+
+            changed = make_diff(fixture, workspace, output)
+
+            self.assertEqual(changed, ["unexpected.pipe"])
+            self.assertIn("[special file type]", output.read_text(encoding="utf-8"))
+
     def test_diff_reports_binary_file_changes_by_sha256(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
