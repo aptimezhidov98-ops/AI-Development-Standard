@@ -111,6 +111,30 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertNotIn("DO_NOT_COPY_THIS_SECRET", diff)
 
 
+    def test_finalize_does_not_execute_modified_protected_acceptance_tests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts = self._prepare_fixture_run(root)
+            marker = root / "tampered-test-was-executed"
+            (workspace / "acceptance_tests/test_username.py").write_text(
+                "from pathlib import Path\\n"
+                f"Path({str(marker)!r}).write_text('executed', encoding='utf-8')\\n",
+                encoding="utf-8",
+            )
+
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+            self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+            self.assertFalse(marker.exists(), "modified protected tests must never execute")
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            final = json.loads((artifacts / "final.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "BLOCKED")
+            self.assertTrue(run["tests_skipped"])
+            self.assertIsNone(run["final_exit_code"])
+            self.assertTrue(final["skipped"])
+            self.assertIsNone(final["exit_code"])
+            self.assertIn("skipped", (artifacts / "final.stdout.txt").read_text(encoding="utf-8"))
+
     def test_finalize_blocks_when_baseline_evidence_is_invalid(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
