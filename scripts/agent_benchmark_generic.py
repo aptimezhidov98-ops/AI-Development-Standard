@@ -175,14 +175,14 @@ def final_status_errors(config: dict, output: str) -> list[str]:
     if not expected:
         return ["profile does not declare any acceptance-test outcomes"]
     for name in expected:
-        passed = re.search(rf"(?m)^{re.escape(name)} \\(.*\\) \\.\\.\\. ok$", output)
+        passed = re.search(rf"(?m)^{re.escape(name)} \(.*\) \.\.\. ok$", output)
         if not passed:
             errors.append(f"final acceptance test did not pass: {name}")
-    summary = re.search(r"(?m)^Ran (\\d+) tests? in ", output)
+        summary = re.search(r"(?m)^Ran (\d+) tests? in ", output)
     if not summary or int(summary.group(1)) != len(expected):
         actual = summary.group(1) if summary else "missing"
         errors.append(f"final acceptance test count mismatch: expected {len(expected)}, got {actual}")
-    if re.search(r"(?m)^OK \\(skipped=|^FAILED \\(skipped=", output):
+        if re.search(r"(?m)^OK \(skipped=|^FAILED \(skipped=", output)
         errors.append("final acceptance run reported skipped tests")
     return errors
 
@@ -359,7 +359,7 @@ def prepare(args: argparse.Namespace) -> int:
             return 1
         status_errors = baseline_status_errors(config, baseline.stdout)
         declared_tests = config["baseline_expected_failures"] + config["baseline_expected_passes"]
-        summary = re.search(r"(?m)^Ran (\\d+) tests? in ", baseline.stdout)
+        summary = re.search(r"(?m)^Ran (\d+) tests? in ", output)
         if not declared_tests:
             status_errors.append("profile must declare at least one expected baseline test outcome")
         if not summary or int(summary.group(1)) != len(declared_tests):
