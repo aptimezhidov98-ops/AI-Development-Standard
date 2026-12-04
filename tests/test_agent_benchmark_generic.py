@@ -259,6 +259,40 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
 
 
+
+    def test_acceptance_process_cannot_rewrite_prepared_artifacts(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        names = data["baseline_expected_failures"]
+        script = (
+            "from pathlib import Path; import sys; "
+            "names = " + repr(names) + "; "
+            "marker = Path('.baseline-seen'); "
+            "if not marker.exists(): "
+            "marker.write_text('yes'); "
+            "[print('FAIL: ' + name + ' (Suite.' + name + ')') for name in names]; "
+            "print('Ran 8 tests in 0.001s'); print('FAILED (failures=8)'); sys.exit(1); "
+            "artifacts = Path.cwd().parent / 'artifacts'; "
+            "(artifacts / 'plan-before-run.md').write_text('tampered during acceptance'); "
+            "[print(name + ' (Suite.' + name + ') ... ok') for name in names]; "
+            "print('Ran 8 tests in 0.001s'); print('OK')"
+        )
+        data["command"] = ["{python}", "-c", script]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        self.prepare()
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((self.artifacts / "final.json").read_text(encoding="utf-8"))
+        self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+        self.assertEqual(final["exit_code"], 0)
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertIn("prepared evidence changed during acceptance execution", run["integrity_errors"])
+
+
     def test_run_identity_metadata_is_bound_to_prepared_evidence(self):
         self.prepare()
         run_path = self.artifacts / "run.json"
