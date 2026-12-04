@@ -742,6 +742,9 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             "TestResult.addError": unittest.TestResult.addError,
             "TestResult.wasSuccessful": unittest.TestResult.wasSuccessful,
             "TextTestRunner": unittest.TextTestRunner,
+            "TextTestRunner.__init__": unittest.TextTestRunner.__init__,
+            "TextTestRunner._makeResult": unittest.TextTestRunner._makeResult,
+            "TextTestRunner.run": unittest.TextTestRunner.run,
         }
 
         source = workspace / "src"
@@ -762,6 +765,9 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 "TestResult.addError": unittest.TestResult.addError,
                 "TestResult.wasSuccessful": unittest.TestResult.wasSuccessful,
                 "TextTestRunner": unittest.TextTestRunner,
+            "TextTestRunner.__init__": unittest.TextTestRunner.__init__,
+            "TextTestRunner._makeResult": unittest.TextTestRunner._makeResult,
+            "TextTestRunner.run": unittest.TextTestRunner.run,
             }[name] is not trusted
         ]
         if mutated:
