@@ -363,7 +363,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_acceptance_command_cannot_modify_protected_files_and_still_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
-        pycmd = "from pathlib import Path; import sys; marker=Path('.benchmark-marker'); exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\nelse: marker.write_text('baseline'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"
+        pycmd = "from pathlib import Path; import sys; marker=Path('.benchmark-marker'); exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\nelse: marker.write_text('baseline'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"
         data["command"] = ["{python}", "-c", pycmd]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
@@ -469,7 +469,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
     def test_tampered_fixture_and_rewritten_pre_run_manifest_are_rejected(self):
         self.prepare()
         target = self.workspace / "acceptance_tests/test_username.py"
-        target.write_text("import unittest\nclass Tampered(unittest.TestCase):\n    @unittest.skip('tampered')\n    def test_fake_pass(self): pass\n", encoding="utf-8")
+        target.write_text("import unittest\\nclass Tampered(unittest.TestCase):\\n    @unittest.skip('tampered')\\n    def test_fake_pass(self): pass\\n", encoding="utf-8")
         manifest_path = self.artifacts / "manifest-before.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["files"]["acceptance_tests/test_username.py"] = hashlib.sha256(target.read_bytes()).hexdigest()
@@ -968,7 +968,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_zero_test_success_cannot_produce_harness_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
-        data["command"] = ["{python}", "-c", "from pathlib import Path; import sys; marker=Path('.baseline-complete'); exec(\"if marker.exists(): print('Ran 0 tests'); sys.exit(0)\nelse: marker.write_text('yes'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"]
+        data["command"] = ["{python}", "-c", "from pathlib import Path; import sys; marker=Path('.baseline-complete'); exec(\"if marker.exists(): print('Ran 0 tests'); sys.exit(0)\\nelse: marker.write_text('yes'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         self.config.write_text(json.dumps(data), encoding="utf-8")
@@ -1214,15 +1214,15 @@ def normalize_username(value):
         self.artifacts.mkdir()
         lock_fd = acquire_finalization_lock(self.artifacts)
         contender_code = (
-            "import sys\n"
-            "from pathlib import Path\n"
-            "from scripts.agent_benchmark_generic import acquire_finalization_lock\n"
-            "try:\n"
-            "    acquire_finalization_lock(Path(sys.argv[1]))\n"
-            "except RuntimeError as error:\n"
-            "    print(error)\n"
-            "    raise SystemExit(0)\n"
-            "raise SystemExit(3)\n"
+            "import sys\\n"
+            "from pathlib import Path\\n"
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock\\n"
+            "try:\\n"
+            "    acquire_finalization_lock(Path(sys.argv[1]))\\n"
+            "except RuntimeError as error:\\n"
+            "    print(error)\\n"
+            "    raise SystemExit(0)\\n"
+            "raise SystemExit(3)\\n"
         )
         contender = subprocess.run(
             [sys.executable, "-c", contender_code, str(self.artifacts)],
@@ -1246,12 +1246,95 @@ def normalize_username(value):
 
         self.artifacts.mkdir()
         child_code = (
-            "import sys, time\n"
-            "from pathlib import Path\n"
-            "from scripts.agent_benchmark_generic import acquire_finalization_lock\n"
-            "fd = acquire_finalization_lock(Path(sys.argv[1]))\n"
-            "print('LOCK_ACQUIRED', flush=True)\n"
-            "time.sleep(60)\n"
+            "import sys, time\\n"
+            "from pathlib import Path\\n"
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock\\n"
+            "fd = acquire_finalization_lock(Path(sys.argv[1]))\\n"
+            "print('LOCK_ACQUIRED', flush=True)\\n"
+            "time.sleep(60)\\n"
+        )
+        child = subprocess.Popen(
+            [sys.executable, "-c", child_code, str(self.artifacts)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "LOCK_ACQUIRED")
+            child.kill()
+            child.wait(timeout=10)
+            released = acquire_finalization_lock(self.artifacts)
+            os.close(released)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+            if child.stdout:
+                child.stdout.close()
+            if child.stderr:
+                child.stderr.close()
+
+    def test_finalization_lock_rejects_symlinked_artifacts_directory(self):
+        from scripts.agent_benchmark_generic import acquire_finalization_lock
+
+        self.artifacts.mkdir()
+        alias = self.root / "artifacts-alias"
+        try:
+            alias.symlink_to(self.artifacts, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks are unavailable")
+
+        with self.assertRaisesRegex(ValueError, "real directory"):
+            acquire_finalization_lock(alias)
+
+
+    def test_finalization_lock_excludes_a_second_process_and_releases_after_close(self):
+        from scripts.agent_benchmark_generic import acquire_finalization_lock, fcntl
+        if fcntl is None:
+            self.skipTest("POSIX directory flock is unavailable")
+
+        self.artifacts.mkdir()
+        lock_fd = acquire_finalization_lock(self.artifacts)
+        contender_code = (
+            "import sys\\n"
+            "from pathlib import Path\\n"
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock\\n"
+            "try:\\n"
+            "    acquire_finalization_lock(Path(sys.argv[1]))\\n"
+            "except RuntimeError as error:\\n"
+            "    print(error)\\n"
+            "    raise SystemExit(0)\\n"
+            "raise SystemExit(3)\\n"
+        )
+        contender = subprocess.run(
+            [sys.executable, "-c", contender_code, str(self.artifacts)],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(contender.returncode, 0, contender.stdout + contender.stderr)
+        self.assertIn("another finalization is already active", contender.stdout)
+        os.close(lock_fd)
+
+        released = acquire_finalization_lock(self.artifacts)
+        os.close(released)
+
+    def test_finalization_lock_is_released_when_owner_process_is_killed(self):
+        from scripts.agent_benchmark_generic import acquire_finalization_lock, fcntl
+        if fcntl is None:
+            self.skipTest("POSIX directory flock is unavailable")
+
+        self.artifacts.mkdir()
+        child_code = (
+            "import sys, time\\n"
+            "from pathlib import Path\\n"
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock\\n"
+            "fd = acquire_finalization_lock(Path(sys.argv[1]))\\n"
+            "print('LOCK_ACQUIRED', flush=True)\\n"
+            "time.sleep(60)\\n"
         )
         child = subprocess.Popen(
             [sys.executable, "-c", child_code, str(self.artifacts)],
