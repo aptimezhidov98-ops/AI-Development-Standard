@@ -79,5 +79,26 @@ class FixtureManifestTests(unittest.TestCase):
                 build_manifest(copy)
 
 
+    def test_cli_rejects_symlink_manifest_output_without_overwriting_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            shutil.copytree(FIXTURE, fixture)
+            outside = root / "important.txt"
+            outside.write_text("keep this file", encoding="utf-8")
+            output = root / "manifest.json"
+            output.symlink_to(outside)
+
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--fixture", str(fixture), "--output", str(output)],
+                text=True, capture_output=True, check=False,
+            )
+
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("symbolic link", result.stderr)
+            self.assertEqual(outside.read_text(encoding="utf-8"), "keep this file")
+            self.assertTrue(output.is_symlink())
+
+
 if __name__ == "__main__":
     unittest.main()
