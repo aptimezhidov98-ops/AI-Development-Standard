@@ -529,7 +529,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
 
     def cleanup_systemd_scope():
         if systemd_scope is None:
-            return
+            return True
         sudo, systemctl, unit = systemd_scope
         commands = (
             [sudo, "-n", systemctl, "kill", "--kill-whom=all", "--signal=SIGKILL", unit],
@@ -545,7 +545,28 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                     timeout=5,
                 )
             except (OSError, subprocess.TimeoutExpired):
-                pass
+                return False
+        try:
+            status = subprocess.run(
+                [sudo, "-n", systemctl, "show", "--property=ControlGroup", "--value", unit],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if status.returncode != 0:
+            message = (status.stderr or "").lower()
+            return "not found" in message or "not loaded" in message
+        cgroup = status.stdout.strip()
+        if not cgroup:
+            return True
+        pids_current = Path("/sys/fs/cgroup") / cgroup.lstrip("/") / "pids.current"
+        try:
+            return int(pids_current.read_text(encoding="ascii").strip()) == 0
+        except (OSError, ValueError):
+            return False
 
     def apply_resource_limits():
         # Per-process ceilings inherited by descendants; systemd scopes optionally add aggregate quotas.
@@ -585,6 +606,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         output_limit = limits["max_output_bytes"]
         output_exceeded = False
         timed_out = False
+        cleanup_failed = False
         deadline = time.monotonic() + timeout
         selector = selectors.DefaultSelector()
         assert process.stdout is not None
@@ -597,7 +619,11 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                cleanup_systemd_scope()
+                if not cleanup_systemd_scope():
+                    cleanup_failed = True
+                    for registered in list(selector.get_map().values()):
+                        selector.unregister(registered.fileobj)
+                    break
             for key, _ in selector.select(0.05):
                 try:
                     chunk = os.read(key.fd, 65536)
@@ -615,22 +641,33 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                             os.killpg(process.pid, signal.SIGKILL)
                         except ProcessLookupError:
                             pass
-                        cleanup_systemd_scope()
+                        if not cleanup_systemd_scope():
+                            cleanup_failed = True
+                            for registered in list(selector.get_map().values()):
+                                selector.unregister(registered.fileobj)
+                            break
         selector.close()
         process.stdout.close()
         process.wait()
-        cleanup_systemd_scope()
+        cleanup_failed = not cleanup_systemd_scope() or cleanup_failed
         rendered = output.decode("utf-8", errors="replace")
         if timed_out:
             rendered += f"\n[benchmark command timed out after {timeout} seconds]\n"
+            if cleanup_failed:
+                rendered += "\n[systemd cgroup cleanup could not be verified]\n"
             result = subprocess.CompletedProcess(command, 124, stdout=rendered)
             result.timed_out = True
             return result
         if output_exceeded:
             rendered += f"\n[benchmark output exceeded {output_limit} bytes; process tree terminated]\n"
+            if cleanup_failed:
+                rendered += "\n[systemd cgroup cleanup could not be verified]\n"
             result = subprocess.CompletedProcess(command, 125, stdout=rendered)
             result.output_exceeded = True
             return result
+        if cleanup_failed:
+            rendered += "\n[systemd cgroup cleanup could not be verified; refusing success]\n"
+            return subprocess.CompletedProcess(command, 125, stdout=rendered)
         return subprocess.CompletedProcess(command, process.returncode, stdout=rendered)
     try:
         output, _ = process.communicate(timeout=timeout)
