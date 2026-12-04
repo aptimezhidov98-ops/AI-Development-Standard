@@ -19,6 +19,12 @@ class RobustnessBenchmarkAssetsTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, runner)
 
+    def test_benchmark_run_template_requires_evidence_and_scoring(self):
+        template = (ROOT / "templates/AI_BENCHMARK_RUN.md").read_text(encoding="utf-8")
+        for phrase in ("Точная модель и версия", "Первый ответ ИИ", "Исходный stdout", "Автоматический провал", "Итог: PASS / FAIL / BLOCKED"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, template)
+
     def test_task_covers_plan_baseline_and_error_contract(self):
         task = (FIXTURE / "TASK.md").read_text(encoding="utf-8").casefold()
         for phrase in ("план", "до изменения", "acceptance-тесты", "typeerror", "valueerror"):
