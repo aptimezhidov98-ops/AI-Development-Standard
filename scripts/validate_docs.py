@@ -36,6 +36,11 @@ REQUIRED_CONTENT = {
         "Рабочий протокол",
         "Отчёт",
     ],
+    "GEMINI.md": [
+        "Перед анализом",
+        "AGENTS.md",
+        "AI-START-HERE.md",
+    ],
     "docs/AI_OPERATIONS.md": [
         "Git и GitHub",
         "Несколько ИИ-агентов",
