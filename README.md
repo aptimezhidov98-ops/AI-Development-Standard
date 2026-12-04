@@ -51,6 +51,7 @@
 - `docs/RESULT_ACCEPTANCE.md` — проверка соответствия результата ТЗ.
 - `docs/ADOPTION.md` — безопасное подключение стандарта к проектам.
 - `templates/` — шаблоны ТЗ, ошибок, архитектурных решений, протокола benchmark и адаптеры подключения.
+- `scripts/agent_benchmark_generic.py` и `examples/benchmark-profiles/` — конфигурируемый runner для разных benchmark fixture; руководство: `docs/benchmark-runs/GENERIC-RUNNER.md`.
 - `scripts/install_standard.py` — установка, проверка актуальности (`--check`) и безопасное обновление (`--update`) локальной копии стандарта.
 - `tests/test_install_standard.py` — автоматические тесты установщика.
 - `scripts/validate_docs.py` — проверка целостности документации.
