@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Dict, Mapping, Optional, Protocol, Tuple, runtime_checkable
 
 
@@ -34,13 +35,37 @@ class SandboxPolicy:
     )
     network_enabled: bool = False
     timeout_seconds: int = 300
+    cpu_seconds: int = 300
+    memory_bytes: int = 536870912
+    pids_limit: int = 64
+    disk_bytes: int = 1073741824
+    output_bytes: int = 1048576
+    open_files_limit: int = 256
 
     def __post_init__(self) -> None:
-        if self.timeout_seconds < 1:
-            raise ValueError("timeout_seconds must be positive")
-        if self.network_enabled and "network_isolation" in self.required_capabilities:
-            # Isolation is still required when explicitly allowing selected egress.
-            return
+        if not isinstance(self.required_capabilities, tuple) or not self.required_capabilities:
+            raise ValueError("required_capabilities must be a non-empty tuple")
+        if any(not isinstance(item, str) or not item for item in self.required_capabilities):
+            raise ValueError("required_capabilities must contain non-empty strings")
+        if len(set(self.required_capabilities)) != len(self.required_capabilities):
+            raise ValueError("required_capabilities must not contain duplicates")
+        limits = {
+            "timeout_seconds": self.timeout_seconds,
+            "cpu_seconds": self.cpu_seconds,
+            "memory_bytes": self.memory_bytes,
+            "pids_limit": self.pids_limit,
+            "disk_bytes": self.disk_bytes,
+            "output_bytes": self.output_bytes,
+            "open_files_limit": self.open_files_limit,
+        }
+        for name, value in limits.items():
+            if type(value) is not int or value < 1:
+                raise ValueError(name + " must be a positive integer")
+        if type(self.network_enabled) is not bool:
+            raise TypeError("network_enabled must be a bool")
+        # Even when selected egress is allowed, network policy enforcement is mandatory.
+        if self.network_enabled and "network_isolation" not in self.required_capabilities:
+            raise ValueError("network isolation capability is mandatory when network is enabled")
 
 
 @dataclass(frozen=True)
@@ -63,17 +88,23 @@ class ExecutionRequest:
     environment: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if not self.argv or any(not isinstance(arg, str) for arg in self.argv):
-            raise ValueError("argv must be a non-empty tuple of strings")
+        if not isinstance(self.argv, tuple) or not self.argv or any(
+            not isinstance(arg, str) or not arg for arg in self.argv
+        ):
+            raise ValueError("argv must be a non-empty tuple of non-empty strings")
         if any("\x00" in arg for arg in self.argv):
             raise ValueError("argv cannot contain NUL characters")
         if not isinstance(self.workspace, Path):
             raise TypeError("workspace must be a pathlib.Path")
         if any(not isinstance(path, Path) for path in self.read_only_inputs):
             raise TypeError("read_only_inputs must contain pathlib.Path values")
-        if any(not isinstance(key, str) or not isinstance(value, str)
-               for key, value in self.environment.items()):
-            raise TypeError("environment must map strings to strings")
+        if any(
+            not isinstance(key, str) or not key or "=" in key or "\x00" in key
+            or not isinstance(value, str) or "\x00" in value
+            for key, value in self.environment.items()
+        ):
+            raise TypeError("environment must map valid strings to strings")
+        object.__setattr__(self, "environment", MappingProxyType(dict(self.environment)))
 
 
 @dataclass(frozen=True)
