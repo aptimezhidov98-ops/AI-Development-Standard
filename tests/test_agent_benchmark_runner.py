@@ -277,8 +277,6 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertIn("symbolic link", finalized.stderr)
             self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP THIS FILE")
 
-if __name__ == "__main__":
-    unittest.main()
 
     def test_finalize_seals_evidence_and_verifier_accepts_unchanged_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -326,3 +324,23 @@ if __name__ == "__main__":
                     (artifacts / "unexpected.txt").write_text("extra", encoding="utf-8")
                 verified = self.run_cli("verify-evidence", "--artifacts", artifacts)
                 self.assertNotEqual(verified.returncode, 0)
+
+    def test_finalize_diff_excludes_python_bytecode_generated_by_test_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts = self._prepare_fixture_run(root)
+            (workspace / "src/username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
+
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+            self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "HARNESS_PASS")
+            generated = [
+                name for name in run["changed_files"]
+                if "__pycache__" in Path(name).parts or name.endswith(".pyc")
+            ]
+            self.assertEqual(generated, [], "Generated Python bytecode must not pollute the solution diff")
+
+if __name__ == "__main__":
+    unittest.main()
