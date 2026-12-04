@@ -506,5 +506,48 @@ print("PASS: RLIMIT_NPROC stopped process creation at the configured ceiling")
         self.assertFalse(marker.exists(), "detached descendant survived systemd scope cleanup")
 
 
+    def test_required_systemd_scope_kills_detached_descendant_on_output_overflow(self):
+        required = ("sudo", "systemd-run", "runuser", "systemctl")
+        if not all(shutil.which(name) for name in required):
+            self.skipTest("requires sudo, systemd-run, runuser and systemctl")
+        probe = subprocess.run(
+            [shutil.which("sudo"), "-n", shutil.which("systemctl"), "list-units", "--no-legend"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if probe.returncode != 0:
+            self.skipTest("requires a privileged system systemd manager")
+
+        marker = self.workspace / "systemd-output-overflow-descendant-write.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(1.0); "
+            "Path('/workspace/systemd-output-overflow-descendant-write.txt').write_text('late')"
+        )
+        script = (
+            "import subprocess; subprocess.Popen("
+            "[ '/usr/bin/python3', '-S', '-c', " + repr(child) + "], "
+            "start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            "print('x' * 20000)"
+        )
+        config = self.config(script)
+        config["sandbox"]["max_output_bytes"] = 1024
+        config["sandbox"].update({
+            "cgroup_mode": "required",
+            "memory_bytes": 256 * 1024 * 1024,
+            "processes": 32,
+            "cpu_quota_percent": 50,
+        })
+        result = run_command(config, self.workspace)
+        self.assertEqual(result.returncode, 125, result.stdout)
+        self.assertTrue(getattr(result, "output_exceeded", False))
+        self.assertNotIn("systemd cgroup cleanup could not be verified", result.stdout)
+        time.sleep(1.3)
+        self.assertFalse(
+            marker.exists(),
+            "detached descendant survived systemd scope cleanup after output overflow",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
