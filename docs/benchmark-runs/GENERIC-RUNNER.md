@@ -88,3 +88,5 @@ Protected-file fingerprints are read through descriptor-relative opens with no-f
 The workspace diff records symbolic links and special filesystem objects (for example FIFOs) by type instead of silently omitting them or attempting to read them. This is an integrity inventory, not an operating-system sandbox.
 
 The protected-file reader also compares descriptor identity, size, modification time and change time before and after hashing. If a concurrent writer changes the opened file while its digest is being computed, manifest generation fails closed rather than recording a potentially mixed snapshot.
+
+Before finalizing evidence, the runner re-hashes all prepare-stage artifacts after the acceptance subprocess returns. A candidate process that rewrites the saved plan, baseline, configuration snapshot or pre-run manifest during acceptance is marked BLOCKED even if its printed test transcript looks successful. The prepared-evidence digest uses length-prefixed filenames and content digests to avoid ambiguous concatenation.
