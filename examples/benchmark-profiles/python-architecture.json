@@ -25,5 +25,13 @@
     "README.md",
     "TASK.md",
     "acceptance_tests/test_architecture.py"
+  ],
+  "baseline_expected_failures": [
+    "test_domain_does_not_import_infrastructure_or_delivery",
+    "test_domain_does_not_own_order_persistence_or_orchestration",
+    "test_order_creation_still_persists_outside_domain"
+  ],
+  "baseline_expected_passes": [
+    "test_domain_logic_is_independent_and_testable"
   ]
 }
