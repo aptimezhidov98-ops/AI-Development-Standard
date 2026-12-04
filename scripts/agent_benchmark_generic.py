@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import shutil
 import secrets
 import subprocess
@@ -329,15 +330,33 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             raise ValueError("environment values must be strings")
         value = value.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
         env[key] = value
+    timeout = config.get("timeout_seconds", 300)
+    process = subprocess.Popen(
+        command,
+        cwd=workspace,
+        env=env,
+        shell=False,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=(os.name == "posix"),
+    )
     try:
-        return subprocess.run(command, cwd=workspace, env=env, shell=False, text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              check=False, timeout=config.get("timeout_seconds", 300))
-    except subprocess.TimeoutExpired as error:
-        output = error.stdout or ""
-        if isinstance(output, bytes):
-            output = output.decode("utf-8", errors="replace")
-        output += f"\n[benchmark command timed out after {config.get('timeout_seconds', 300)} seconds]\n"
+        output, _ = process.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(command, process.returncode, stdout=output)
+    except subprocess.TimeoutExpired:
+        # On POSIX, terminate the complete process group, not only its leader.
+        # Descendants inherit the group and may otherwise keep writing to the
+        # workspace or retain the captured output pipe after the parent exits.
+        if os.name == "posix":
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            process.kill()
+        output, _ = process.communicate()
+        output += f"\n[benchmark command timed out after {timeout} seconds]\n"
         timed_out = subprocess.CompletedProcess(command, 124, stdout=output)
         timed_out.timed_out = True
         return timed_out

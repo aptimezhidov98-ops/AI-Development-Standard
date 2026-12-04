@@ -119,6 +119,28 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             atomic_write(link_dir / "result.txt", "must not be written")
         self.assertFalse((real_dir / "result.txt").exists())
 
+    @unittest.skipUnless(os.name == "posix", "process-group termination is implemented for POSIX")
+    def test_timeout_terminates_descendants_that_inherit_output_pipe(self):
+        marker = self.root / "late-descendant-write.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(0.6); "
+            + "Path(" + repr(str(marker)) + ").write_text('late', encoding='utf-8')"
+        )
+        parent = (
+            "import subprocess,sys; "
+            + "subprocess.Popen([sys.executable, '-S', '-c', " + repr(child) + "]); "
+            + "print('parent exited')"
+        )
+        result = run_command(
+            {"command": ["{python}", "-c", parent], "timeout_seconds": 0.15},
+            self.workspace,
+        )
+        self.assertTrue(getattr(result, "timed_out", False))
+        self.assertIn("parent exited", result.stdout)
+        import time
+        time.sleep(0.7)
+        self.assertFalse(marker.exists(), "descendant survived timeout and modified workspace")
+
     def test_generic_profile_prepare_finalize_and_verify(self):
         self.prepare()
         self.assertTrue((self.artifacts / "baseline.stdout.txt").is_file())
