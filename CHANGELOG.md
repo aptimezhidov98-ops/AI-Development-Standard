@@ -9,7 +9,7 @@ All notable changes to AI-Development-Standard are documented here.
 - Added operational guidance for AI tools, GitHub workflows, multi-agent work, budget controls, and external actions.
 - Added release, backup, recovery, and rollback guidance.
 - Hardened the offline installer against symlink traversal and file/directory collisions; added atomic per-file replacement.
-- Added a reproducible robustness benchmark and a consumer-project integration fixture.
+- Added a reproducible robustness benchmark, a protected-fixture SHA-256 manifest tool, and a consumer-project integration fixture.
 - Expanded CI with Python compilation, required-document checks, local Markdown-link validation, and automated tests.
 - Added a documented compatibility matrix that distinguishes documented file support from actual behavioral validation.
 
