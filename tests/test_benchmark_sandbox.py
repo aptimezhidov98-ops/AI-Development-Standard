@@ -76,6 +76,20 @@ class SandboxConfigValidationTests(unittest.TestCase):
                     load_config(self.config_path)
 
 
+class ExampleProfileSandboxTests(unittest.TestCase):
+    def test_all_shipped_benchmark_profiles_require_linux_sandbox(self):
+        profiles = sorted((ROOT / "examples/benchmark-profiles").glob("*.json"))
+        self.assertTrue(profiles, "expected shipped benchmark profiles")
+        for profile in profiles:
+            with self.subTest(profile=profile.name):
+                config, _, _ = load_config(profile)
+                self.assertEqual(
+                    config["sandbox"].get("mode"),
+                    "required",
+                    f"{profile.name} must not silently run candidate code unsandboxed",
+                )
+
+
 LINUX_BWRAP_AVAILABLE = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
 
 
