@@ -9,6 +9,8 @@ import hashlib
 import json
 import os
 import re
+import resource
+import selectors
 import signal
 import shutil
 import secrets
@@ -16,6 +18,7 @@ import subprocess
 import stat
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -196,8 +199,22 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     sandbox = config.get("sandbox", {"mode": "disabled"})
     if (not isinstance(sandbox, dict)
             or sandbox.get("mode", "disabled") not in {"disabled", "required"}
-            or set(sandbox) - {"mode"}):
-        raise ValueError("sandbox must be an object containing only mode='disabled' or mode='required'")
+            ):
+        raise ValueError("sandbox must be an object with mode='disabled' or mode='required'")
+    allowed_limits = {
+        "cpu_seconds": (1, 3600),
+        "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024),
+        "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024),
+        "open_files": (16, 1024),
+        "max_output_bytes": (1024, 64 * 1024 * 1024),
+    }
+    unknown_limits = set(sandbox) - {"mode"} - set(allowed_limits)
+    if unknown_limits:
+        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unknown_limits)))
+    for field, (minimum, maximum) in allowed_limits.items():
+        value = sandbox.get(field)
+        if value is not None and (type(value) is not int or not minimum <= value <= maximum):
+            raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
     return config, fixture, hashlib.sha256(raw).hexdigest()
 
 
@@ -316,8 +333,21 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     if not isinstance(sandbox, dict) or sandbox.get("mode", "disabled") not in {"disabled", "required"}:
         raise ValueError("sandbox.mode must be 'disabled' or 'required'")
     sandbox_required = sandbox.get("mode", "disabled") == "required"
-    if set(sandbox) - {"mode"}:
-        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(set(sandbox) - {"mode"})))
+    allowed_limits = {
+        "cpu_seconds": (1, 3600, 60),
+        "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
+        "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024, 64 * 1024 * 1024),
+        "open_files": (16, 1024, 128),
+        "max_output_bytes": (1024, 64 * 1024 * 1024, 8 * 1024 * 1024),
+    }
+    if set(sandbox) - {"mode"} - set(allowed_limits):
+        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(set(sandbox) - {"mode"} - set(allowed_limits))))
+    limits = {}
+    for field, (minimum, maximum, default) in allowed_limits.items():
+        value = sandbox.get(field, default)
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
+        limits[field] = value
 
     if sandbox_required:
         if not sys.platform.startswith("linux"):
