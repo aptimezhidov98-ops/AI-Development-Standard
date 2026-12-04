@@ -31,6 +31,26 @@ class SecurityArchitectureBenchmarkTests(unittest.TestCase):
             shutil.copytree(FIXTURES / project, target)
             baseline = run_suite(workspace, project)
             self.assertNotEqual(baseline.returncode, 0, "Vulnerable baseline unexpectedly passed")
+            baseline_output = baseline.stdout + baseline.stderr
+            expected_failures = (
+                ("security-project", (
+                    "test_rejects_parent_traversal",
+                    "test_rejects_absolute_path",
+                    "test_rejects_symlink_escape",
+                    "test_rejects_nul_byte",
+                    "test_redacts_secret_from_error",
+                )),
+                ("architecture-project", (
+                    "test_domain_does_not_import_infrastructure_or_delivery",
+                )),
+            )
+            expected_for_project = dict(expected_failures)[project]
+            for expected_failure in expected_for_project:
+                self.assertRegex(
+                    baseline_output,
+                    expected_failure + r".*FAIL",
+                    f"{project} baseline did not fail for intended case: {expected_failure}\\n{baseline_output}",
+                )
             for relative in reference_files:
                 source = target / "reference" / relative
                 destination = target / "src" / relative
