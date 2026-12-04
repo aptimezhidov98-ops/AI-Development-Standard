@@ -62,7 +62,7 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 
 def write_json(path: Path, value: dict) -> None:
-    _atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\\n")
+    _atomic_write_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
 
 def _external_directory(path: Path, label: str) -> Path:
     """Resolve an output directory, rejecting a symlink at the directory boundary."""
