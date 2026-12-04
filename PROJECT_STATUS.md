@@ -427,3 +427,11 @@
 - Этот этап — архитектурная спецификация и threat model. Исполняемый код runner не менялся; sandbox не реализована и не считается готовой.
 - Следующий шаг: отдельный backend interface + fake backend для unit tests, затем Linux prototype и adversarial integration tests. Windows/macOS подключать только после платформенных тестов.
 - Официальные платформенные источники и ограничения перечислены в самом design document.
+
+## 36. Уточнение целевых платформ sandbox — 2026-12-05
+
+- По решению пользователя macOS полностью исключена из объёма проекта: не проектировать, не реализовывать и не тестировать macOS backend; отдельный macOS CI job не нужен.
+- Целевая матрица OS-level Sandbox Backend ограничена двумя платформами: Linux и Windows.
+- Все остальные платформы, включая macOS, имеют статус `unsupported` для запуска недоверенного candidate-кода; небезопасный subprocess fallback запрещён.
+- Обновлён `docs/benchmark-runs/SANDBOX-BACKEND-DESIGN.md`: удалены macOS-специфичные требования и ссылки на Apple, уточнены платформа/CI scope.
+- Следующий этап реализации: общий backend contract + fake backend, затем Linux и Windows backend с отдельными adversarial tests на каждой целевой ОС.
