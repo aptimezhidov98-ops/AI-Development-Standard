@@ -422,5 +422,48 @@ print("PASS: RLIMIT_NPROC stopped process creation at the configured ceiling")
         self.assertIn("PASS: RLIMIT_NPROC stopped process creation at the configured ceiling", result.stdout)
 
 
+    def test_required_systemd_cgroup_mode_applies_aggregate_limits(self):
+        required = ("sudo", "systemd-run", "runuser", "systemctl")
+        if not all(shutil.which(name) for name in required):
+            self.skipTest("requires sudo, systemd-run, runuser and systemctl")
+        probe = subprocess.run(
+            [shutil.which("sudo"), "-n", shutil.which("systemctl"), "list-units", "--no-legend"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if probe.returncode != 0:
+            self.skipTest("requires a privileged system systemd manager")
+
+        script = """
+from pathlib import Path
+
+membership = next(
+    line.split(":", 2)[2].strip()
+    for line in Path("/proc/self/cgroup").read_text().splitlines()
+    if line.startswith("0::")
+)
+cgroup = Path("/sys/fs/cgroup") / membership.lstrip("/")
+memory_max = int((cgroup / "memory.max").read_text().strip())
+pids_max = int((cgroup / "pids.max").read_text().strip())
+cpu_quota, cpu_period = map(int, (cgroup / "cpu.max").read_text().split())
+
+assert memory_max == 256 * 1024 * 1024, memory_max
+assert pids_max == 40, pids_max
+assert 0 < cpu_quota <= cpu_period // 2, (cpu_quota, cpu_period)
+print("PASS: aggregate memory, task and CPU quotas are active")
+"""
+        config = self.config(script)
+        config["sandbox"].update({
+            "cgroup_mode": "required",
+            "memory_bytes": 256 * 1024 * 1024,
+            "processes": 32,
+            "cpu_quota_percent": 50,
+        })
+        result = run_command(config, self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASS: aggregate memory, task and CPU quotas are active", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
