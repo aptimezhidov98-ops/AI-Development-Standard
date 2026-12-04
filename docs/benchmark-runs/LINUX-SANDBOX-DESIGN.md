@@ -66,7 +66,7 @@ The dedicated CI probe must demonstrate all of the following on the actual hoste
 9. A timeout terminates the sandbox and its descendants.
 10. A candidate cannot access or rewrite the evidence directory or the checked-out repository.
 
-The companion workflow currently probes items 1-8. Items 9-10, runtime compatibility, resource limits, and hostile escape attempts remain explicit follow-up work. Passing the probe is a prerequisite for implementation, not a security certification.
+The companion workflow probes items 1-10 on the hosted runner, including a timed descendant-cleanup check and explicit checks that checkout and evidence sentinel files are not mounted into the candidate namespace. Runtime compatibility, resource limits, and broader hostile escape attempts remain follow-up work. Passing the probe is a prerequisite for implementation, not a security certification.
 
 ## Rollout rules
 
