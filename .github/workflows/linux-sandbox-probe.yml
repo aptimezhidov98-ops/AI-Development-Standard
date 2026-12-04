@@ -404,6 +404,19 @@ jobs:
           PY
           sudo chmod 0700 "$cleanup_script"
 
+          # Negative control: a stale/replaced mount ID must never be unmounted.
+          printf '0\\n' | sudo tee "$marker" >/dev/null
+          if sudo /usr/bin/python3 "$cleanup_script" "$mountpoint" "$marker"; then
+            echo "::error::Cleanup accepted a mismatched mount identity."
+            exit 1
+          fi
+          if ! mountpoint -q "$mountpoint" || ! sudo test -e "$marker"; then
+            echo "::error::Mismatched mount identity caused destructive cleanup."
+            exit 1
+          fi
+          printf '%s\\n' "$mount_id" | sudo tee "$marker" >/dev/null
+          sudo chmod 0600 "$marker"
+
           sudo systemd-run --quiet --unit="$unit" --on-active=5s /usr/bin/python3 "$cleanup_script" "$mountpoint" "$marker"
           if ! sudo systemctl is-active --quiet "$unit.timer"; then
             echo "::error::Workspace cleanup timer was not activated."
