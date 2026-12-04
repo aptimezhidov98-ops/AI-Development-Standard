@@ -7,7 +7,7 @@ FIXTURE = ROOT / "tests/fixtures/robustness-project"
 
 class RobustnessBenchmarkAssetsTests(unittest.TestCase):
     def test_fixture_has_task_instructions_and_implementation(self):
-        for relative in ("README.md", "AGENTS.md", "TASK.md", ".ai-standard/AI-START-HERE.md",
+        for relative in ("README.md", "AGENTS.md", "GEMINI.md", "TASK.md", ".ai-standard/AI-START-HERE.md",
                          ".ai-standard/docs/CORE_RULES.md", ".ai-standard/docs/DEVELOPMENT_WORKFLOW.md",
                          "src/username.py", "acceptance_tests/test_username.py"):
             with self.subTest(path=relative):
