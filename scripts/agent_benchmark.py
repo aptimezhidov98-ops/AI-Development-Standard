@@ -45,8 +45,11 @@ def write_json(path: Path, value: dict) -> None:
 
 
 def _external_directory(path: Path, label: str) -> Path:
-    """Resolve a future output directory and reject paths inside/above the repository."""
-    resolved = path.expanduser().resolve()
+    """Resolve an output directory, rejecting a symlink at the directory boundary."""
+    expanded = path.expanduser()
+    if expanded.is_symlink():
+        raise ValueError(f"{label} directory must not be a symbolic link.")
+    resolved = expanded.resolve()
     try:
         resolved.relative_to(ROOT)
         overlaps_repository = True
@@ -59,6 +62,31 @@ def _external_directory(path: Path, label: str) -> Path:
     if overlaps_repository:
         raise ValueError(f"{label} must be outside the repository root.")
     return resolved
+
+
+ARTIFACT_FILES = (
+    "run.json", "manifest-before.json", "baseline.json", "baseline.stdout.txt",
+    "plan-before-run.md", "manifest-after.json", "final.json", "final.stdout.txt",
+    "result.diff",
+)
+
+
+def _validate_artifact_directory(artifacts: Path, *, require_prepared: bool) -> None:
+    """Reject symlinked artifact roots and evidence files before reading or writing them."""
+    if artifacts.is_symlink() or not artifacts.is_dir():
+        raise ValueError("Artifacts path must be an existing, real directory (not a symlink).")
+    for name in ARTIFACT_FILES:
+        candidate = artifacts / name
+        if candidate.is_symlink():
+            raise ValueError(f"Artifact must not be a symbolic link: {name}")
+        if candidate.exists() and not candidate.is_file():
+            raise ValueError(f"Artifact must be a regular file: {name}")
+    if require_prepared:
+        for name in ("run.json", "manifest-before.json", "baseline.json",
+                     "baseline.stdout.txt", "plan-before-run.md"):
+            candidate = artifacts / name
+            if not candidate.is_file() or candidate.is_symlink():
+                raise ValueError(f"Missing or unsafe prepared artifact: {name}")
 
 
 def prepare(args: argparse.Namespace) -> int:
@@ -185,6 +213,12 @@ def finalize(args: argparse.Namespace) -> int:
         return 2
     if workspace == artifacts or workspace in artifacts.parents or artifacts in workspace.parents:
         print("Workspace and artifacts must be separate, non-nested directories.", file=sys.stderr)
+        return 2
+
+    try:
+        _validate_artifact_directory(artifacts, require_prepared=True)
+    except ValueError as error:
+        print(f"Unsafe benchmark artifacts: {error}", file=sys.stderr)
         return 2
 
     run_file, before_file = artifacts / "run.json", artifacts / "manifest-before.json"
