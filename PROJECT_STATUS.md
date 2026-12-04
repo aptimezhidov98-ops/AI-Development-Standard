@@ -117,3 +117,25 @@
 - Остаточные ограничения остаются: проверяемый Python-код и acceptance tests исполняются в одном процессе; полноценной OS-level sandbox нет. Реальные поведенческие прогоны разных внешних AI-клиентов не заменяются CI.
 - PR #1 — открытый устаревший дубликат части v1.0.0: шесть файлов его diff также есть в PR #9; он отстаёт от текущей `main` и имеет `mergeable_state=dirty`. Не закрывать автоматически.
 - На GitHub видно 15 веток; кроме `main`, PR #9 и устаревшей `upgrade/standard-v1`, остальные feature/test/benchmark ветки — исторические или отдельные экспериментальные материалы. Не удалять их, пока не проверены и не перенесены нужные доказательства.
+
+
+## 10. Проверка реальных benchmark-доказательств 2026-12-04
+
+### Username / GPT-6
+- Ветка `benchmark/chatgpt-gpt6-2026-12-04` содержит workflow `.github/workflows/chatgpt-gpt6-benchmark.yml`. Его шаг `Replay recorded candidate into isolated workspace` копирует заранее сохранённый `benchmark-runs/chatgpt-gpt6-2026-12-04/username.py` в workspace; сам workflow не вызывает ChatGPT и не запускает модель. Это явно отражено в `run.json` как `GPT-6 (recorded conversation; candidate replay)`.
+- Артефакт Actions run #150 (ID `47295264842`) скачан и проверен: в архиве есть baseline stdout (8 тестовых методов ожидаемо падают), final stdout (8 проходят), plan, diff, manifest-before/after, run/final JSON и SHA-256 evidence manifest. Архив доказывает, что сохранённая реализация проходит acceptance suite в изолированном replay; он НЕ доказывает, что модель сама выполнила изменение в этом workflow.
+- Это согласуется с отчётом `docs/benchmark-runs/CHATGPT-2026-12-04.md`: предыдущая оценка 14/16 отозвана, AI-agent score = BLOCKED. Не возвращать эту оценку и не представлять run #150 как live AI-agent run.
+
+### Security и regression live-run
+- Ветки `benchmark/security-live-agent-run-2026-12-04` и `benchmark/regression-live-agent-run-2026-12-04` содержат отдельные PLAN/REPORT/run-summary.json, candidate source и acceptance tests. Сами задания и код можно предметно проверить; заявленные результаты: security 5/5, regression 7/7.
+- Однако в деревьях этих веток не обнаружены raw baseline/final stdout, result diff, pre/post hashes или архив доказательств. В Actions run history не обнаружены отдельные workflow runs для этих веток; следовательно, заявленные live-run результаты нельзя независимо перепроверить по GitHub artifacts. На текущем этапе классифицировать их как **reported PASS / evidence incomplete**, а не как полностью verified benchmark runs.
+- В security fixture исходный NUL test действительно был исправлен: исходная строка представляла буквальные символы `\\x00`, исправленная — escape `\x00`, дающий NUL в runtime. Это важная правка качества теста; тест не был ослаблен.
+- Ручная проверка сохранённых candidate source и критериев выявила, что они в целом соответствуют опубликованным заданиям. Это code review репозитория, не повторный запуск отсутствующих live logs.
+- Следующее действие для подтверждения этих двух прогонов: сохранить в соответствующих benchmark-ветках baseline stdout, final stdout, полный diff, SHA-256 acceptance tests до/после, source hash, точную команду и архив с манифестом; затем проверить архив независимо. До этого не агрегировать 5/5 и 7/7 в общий числовой score модели.
+
+### Обобщённый статус
+- Harness/fixture mechanics: CI PASS.
+- Username candidate replay: replay PASS, live model result BLOCKED.
+- Security live run: reported PASS, evidence incomplete.
+- Regression live run: reported PASS, evidence incomplete.
+- Общая оценка GPT-6 по этим трём задачам: **не выставляется** — доказательная база неоднородна и не все прогоны имеют полные независимые артефакты.
