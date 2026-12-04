@@ -819,10 +819,10 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "Ran 8 tests in 0.001s",
             "OK",
         ]
-        payload = "\\nimport unittest\\ndef forged_run(self, suite):\\n"
-        payload += "".join("    print(" + repr(line) + ")\\n" for line in fake_lines)
-        payload += "    class ForgedResult:\\n        testsRun = 8\\n        def wasSuccessful(self): return True\\n    return ForgedResult()\\n"
-        payload += "unittest.TextTestRunner.run = forged_run\\n"
+        payload = "\nimport unittest\ndef forged_run(self, suite):\n"
+        payload += "".join("    print(" + repr(line) + ")\n" for line in fake_lines)
+        payload += "    class ForgedResult:\n        testsRun = 8\n        def wasSuccessful(self): return True\n    return ForgedResult()\n"
+        payload += "unittest.TextTestRunner.run = forged_run\n"
         malicious.write_text(
             malicious.read_text(encoding="utf-8") + payload,
             encoding="utf-8",
