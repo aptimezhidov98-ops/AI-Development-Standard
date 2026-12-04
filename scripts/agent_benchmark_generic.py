@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -140,18 +141,69 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     return config, fixture, hashlib.sha256(raw).hexdigest()
 
 
+def hash_protected_file(root: Path, relative: str) -> str:
+    """Hash a regular file without following symlinks in any path component."""
+    parts = Path(relative).parts
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"unsafe protected path: {relative}")
+
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
+    nonblock = getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+
+    if os.open in getattr(os, "supports_dir_fd", set()) and nofollow and directory:
+        current_fd = os.open(root, flags | directory)
+        opened = [current_fd]
+        try:
+            for part in parts[:-1]:
+                current_fd = os.open(part, flags | directory | nofollow, dir_fd=current_fd)
+                opened.append(current_fd)
+            file_fd = os.open(parts[-1], flags | nofollow | nonblock, dir_fd=current_fd)
+            opened.append(file_fd)
+            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+                raise ValueError(f"protected path is not a regular file: {relative}")
+            digest = hashlib.sha256()
+            while True:
+                chunk = os.read(file_fd, 1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+            return digest.hexdigest()
+        except OSError as error:
+            if error.errno == getattr(os, "ELOOP", 40):
+                raise ValueError(f"symlink in protected path: {relative}") from error
+            raise
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+
+    # Portable fallback: reject symlinks before opening and verify the opened
+    # object is regular. This cannot provide the same race-resistant guarantee.
+    path = root
+    for part in parts:
+        path = path / part
+        if path.is_symlink():
+            raise ValueError(f"symlink in protected path: {relative}")
+    fd = os.open(path, flags | nonblock | nofollow)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"protected path is not a regular file: {relative}")
+        digest = hashlib.sha256()
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def manifest(root: Path, protected: list[str]) -> dict:
     files = {}
     for relative in protected:
-        path = root
-        for part in Path(relative).parts:
-            path = path / part
-            if path.is_symlink():
-                raise ValueError(f"symlink in protected path: {relative}")
-        if not path.is_file():
-            raise ValueError(f"protected file missing or unsafe: {relative}")
-        path.resolve().relative_to(root.resolve())
-        files[relative] = sha256(path)
+        files[relative] = hash_protected_file(root, relative)
     return {"schema_version": 1, "files": files}
 
 
@@ -239,19 +291,25 @@ def tree(root: Path) -> dict[str, tuple[str, str]]:
         base = Path(current)
         for name in list(dirs):
             path = base / name
-            if path.is_symlink():
-                result[path.relative_to(root).as_posix()] = ("symlink", os.readlink(path))
+            mode = path.lstat().st_mode
+            relative = path.relative_to(root).as_posix()
+            if stat.S_ISLNK(mode):
+                result[relative] = ("symlink", os.readlink(path))
+                dirs.remove(name)
+            elif not stat.S_ISDIR(mode):
+                result[relative] = ("special", oct(stat.S_IFMT(mode)))
                 dirs.remove(name)
             elif name == "__pycache__":
                 dirs.remove(name)
         for name in files:
             path = base / name
             rel = path.relative_to(root).as_posix()
-            if path.is_symlink():
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
                 result[rel] = ("symlink", os.readlink(path))
             elif path.suffix == ".pyc":
                 continue
-            elif path.is_file():
+            elif stat.S_ISREG(mode):
                 raw = path.read_bytes()
                 if b"\x00" in raw:
                     result[rel] = ("binary", hashlib.sha256(raw).hexdigest())
@@ -262,6 +320,8 @@ def tree(root: Path) -> dict[str, tuple[str, str]]:
                         result[rel] = ("binary", hashlib.sha256(raw).hexdigest())
                     else:
                         result[rel] = ("file", content)
+            else:
+                result[rel] = ("special", oct(stat.S_IFMT(mode)))
     return result
 
 
