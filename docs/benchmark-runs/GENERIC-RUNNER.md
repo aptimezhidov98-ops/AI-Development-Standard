@@ -86,3 +86,5 @@ Runner не запускает ChatGPT, Copilot, Claude Code или Gemini CLI �
 Protected-file fingerprints are read through descriptor-relative opens with no-follow flags on platforms that support them. Every path component is opened without following symlinks, and the final descriptor must refer to a regular file. Platforms without these primitives use a documented best-effort fallback and do not provide the same race-resistant guarantee.
 
 The workspace diff records symbolic links and special filesystem objects (for example FIFOs) by type instead of silently omitting them or attempting to read them. This is an integrity inventory, not an operating-system sandbox.
+
+The protected-file reader also compares descriptor identity, size, modification time and change time before and after hashing. If a concurrent writer changes the opened file while its digest is being computed, manifest generation fails closed rather than recording a potentially mixed snapshot.
