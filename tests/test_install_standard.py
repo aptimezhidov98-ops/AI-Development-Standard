@@ -17,7 +17,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((target / "AGENTS.md").is_file())
             self.assertTrue((target / ".github/copilot-instructions.md").is_file())
             self.assertTrue((target / ".ai-standard/AI-START-HERE.md").is_file())
-            self.assertTrue((target / ".ai-standard/docs/SECURITY.md").is_file())
+            self.assertTrue((target / ".ai-standard/docs/SECURITY.md").is_file())\n            self.assertTrue((target / ".ai-standard/docs/AI_OPERATIONS.md").is_file())\n            self.assertTrue((target / ".ai-standard/docs/RELEASE_AND_RECOVERY.md").is_file())
             self.assertTrue((target / ".ai-standard/STANDARD_VERSION").is_file())
 
     def test_refuses_to_overwrite_existing_user_file(self):
@@ -64,7 +64,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(install(target, update=True), 0)
             self.assertEqual(adapter.read_text(encoding="utf-8"), "project-specific instructions\n")
             self.assertNotEqual(readme.read_text(encoding="utf-8"), "old snapshot\n")
-            self.assertEqual(version.read_text(encoding="utf-8").strip(), "0.2.0")
+            self.assertEqual(version.read_text(encoding="utf-8").strip(), "1.0.0")
             self.assertEqual(install(target, check=True), 0)  # custom adapters are project-owned
 
     def test_integrates_with_existing_consumer_project_without_overwriting_project_files(self):
