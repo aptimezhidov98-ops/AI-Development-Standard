@@ -4,6 +4,7 @@
   "fixture": "tests/fixtures/robustness-project",
   "command": [
     "{python}",
+    "-I",
     "-S",
     "{runner}",
     "run-tests",
