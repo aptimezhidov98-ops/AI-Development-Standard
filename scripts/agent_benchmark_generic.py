@@ -332,7 +332,8 @@ def prepare(args: argparse.Namespace) -> int:
             print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
             return 1
         status_errors = baseline_status_errors(config, baseline.stdout)
-        if (baseline.returncode != config["expected_baseline_exit_code"]
+        if (getattr(baseline, "timed_out", False)
+                or baseline.returncode != config["expected_baseline_exit_code"]
                 or len(matched) != len(config["baseline_required_patterns"]) or status_errors):
             run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
             run.update({"status": "BLOCKED", "evidence_complete": True,
@@ -373,6 +374,7 @@ def finalize(args: argparse.Namespace) -> int:
         baseline_output = (artifacts / "baseline.stdout.txt").read_text(encoding="utf-8")
         if (not isinstance(baseline, dict) or baseline.get("expected_exit_code") != config["expected_baseline_exit_code"]
                 or baseline.get("exit_code") != config["expected_baseline_exit_code"]
+                or baseline.get("timed_out") is not False
                 or any(not re.search(p, baseline_output, re.MULTILINE) for p in config["baseline_required_patterns"])
                 or baseline_status_errors(config, baseline_output)):
             raise ValueError("baseline evidence does not satisfy configured failure contract")
