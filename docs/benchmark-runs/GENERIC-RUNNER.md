@@ -122,7 +122,22 @@ With `required`, both the baseline command and the final acceptance command run 
 
 The namespace exposes the candidate workspace at `/workspace` as writable, a private `/tmp`, isolated `/proc` and `/dev`, and read-only `/usr`, `/lib`, and `/lib64` runtime mounts. Network and other namespaces are unshared. The checkout and evidence directory are not mounted. The trusted runner entry-point is exposed read-only at `/opt/benchmark/runner.py` so the Python acceptance wrapper can execute without exposing the repository. `{workspace}` and `{fixture}` resolve to `/workspace`; `{python}` resolves to `/usr/bin/python3`; `{runner}` resolves to the read-only runner entry-point.
 
-The host process remains responsible for writing and verifying evidence after the sandboxed subprocess exits. This keeps the evidence writer outside the candidate namespace. The sandbox is not a complete virtual machine: it shares the host kernel, and the current implementation does not yet enforce dedicated CPU, memory, process-count, or file-descriptor quotas. The configured wall-clock timeout and process-group cleanup remain active. Use only profiles whose runtime dependencies are available in the read-only system mounts or in the candidate workspace; network installation is unavailable inside the sandbox.
+The host process remains responsible for writing and verifying evidence after the sandboxed subprocess exits. This keeps the evidence writer outside the candidate namespace. The sandbox is not a complete virtual machine: it shares the host kernel. It applies inherited per-process limits for CPU time (default 60 seconds), virtual address space (2 GiB), individual file size (64 MiB), and open file descriptors (128). Combined stdout/stderr capture is capped at 8 MiB by default; exceeding the cap terminates the sandbox process group and returns a non-success status. These are per-process/per-file ceilings, not aggregate cgroup quotas: they do not impose a reliable total memory, CPU, workspace-disk, or process-count limit across all descendants. The hosted runner exposes cgroup v2 controllers but does not delegate a writable cgroup to this job. Wall-clock timeout and process-group cleanup remain active. Use only profiles whose runtime dependencies are available in the read-only system mounts or in the candidate workspace; network installation is unavailable inside the sandbox.
+
+The limits can be adjusted per profile within validated bounds. For example:
+```json
+{
+  "sandbox": {
+    "mode": "required",
+    "cpu_seconds": 60,
+    "memory_bytes": 2147483648,
+    "file_size_bytes": 67108864,
+    "open_files": 128,
+    "max_output_bytes": 8388608
+  }
+}
+```
+
 
 The CI integration test verifies that host checkout/evidence paths are hidden, workspace writes remain possible, host loopback is unreachable, detached descendants do not survive, and missing Bubblewrap causes a hard failure.
 
