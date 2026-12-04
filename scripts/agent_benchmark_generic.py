@@ -180,7 +180,13 @@ def tree(root: Path) -> dict[str, tuple[str, str]]:
             elif path.suffix == ".pyc":
                 continue
             elif path.is_file():
-                result[rel] = ("file", path.read_text(encoding="utf-8", errors="replace"))
+                raw = path.read_bytes()
+                try:
+                    content = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    result[rel] = ("binary", hashlib.sha256(raw).hexdigest())
+                else:
+                    result[rel] = ("file", content)
     return result
 
 
@@ -192,9 +198,20 @@ def make_diff(fixture: Path, workspace: Path, output: Path) -> list[str]:
         if old == new:
             continue
         changed.append(relative)
-        old_lines = [f"[symlink] {old[1]}\n"] if old and old[0] == "symlink" else old[1].splitlines(True) if old else []
-        new_lines = [f"[symlink] {new[1]}\n"] if new and new[0] == "symlink" else new[1].splitlines(True) if new else []
-        chunks.extend(difflib.unified_diff(old_lines, new_lines, fromfile="a/" + relative, tofile="b/" + relative))
+
+        def render(item):
+            if item is None:
+                return []
+            if item[0] == "symlink":
+                return [f"[symlink] {item[1]}\\n"]
+            if item[0] == "binary":
+                return [f"[binary sha256] {item[1]}\\n"]
+            return item[1].splitlines(True)
+
+        chunks.extend(difflib.unified_diff(
+            render(old), render(new),
+            fromfile="a/" + relative, tofile="b/" + relative,
+        ))
     atomic_write(output, "".join(chunks))
     return changed
 
