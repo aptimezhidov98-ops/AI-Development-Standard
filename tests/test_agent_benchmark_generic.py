@@ -319,5 +319,41 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("expected baseline test success not observed", errors)
 
 
+    def test_invalid_baseline_regex_is_reported_without_traceback(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["baseline_required_patterns"] = ["("]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid baseline_required_patterns regex", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse(self.artifacts.exists())
+
+    def test_evidence_verifier_rejects_non_object_files_schema_without_traceback(self):
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+        manifest_path = self.artifacts / "evidence-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"] = None
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+
+        self.assertEqual(verified.returncode, 1)
+        self.assertIn("invalid evidence manifest schema", verified.stderr)
+        self.assertNotIn("Traceback", verified.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
