@@ -196,6 +196,8 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
     def test_evidence_verifier_detects_modified_and_missing_artifacts(self):
         for mutation in ("modify", "delete"):
             with self.subTest(mutation=mutation):
+                self.workspace = self.root / ("workspace-" + mutation)
+                self.artifacts = self.root / ("artifacts-" + mutation)
                 self.prepare()
                 (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
                 finalized = self.cli(
