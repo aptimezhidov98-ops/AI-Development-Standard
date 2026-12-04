@@ -134,3 +134,71 @@ jobs:
           print("PASS: outbound network unavailable")
           print("PASS: isolated procfs mounted")
           '
+
+      - name: Verify timeout cleanup and checkout/evidence isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspace="$RUNNER_TEMP/bwrap-hostile-workspace"
+          evidence="$RUNNER_TEMP/bwrap-hostile-evidence"
+          mkdir -p "$workspace" "$evidence"
+          printf 'checkout-secret\n' > "$GITHUB_WORKSPACE/host-checkout-secret.txt"
+          printf 'evidence-secret\n' > "$evidence/host-evidence-secret.txt"
+
+          bwrap \
+            --unshare-all \
+            --die-with-parent \
+            --new-session \
+            --ro-bind /usr /usr \
+            --ro-bind /lib /lib \
+            --ro-bind /lib64 /lib64 \
+            --proc /proc \
+            --dev /dev \
+            --tmpfs /tmp \
+            --bind "$workspace" /workspace \
+            --chdir /workspace \
+            --setenv PATH /usr/bin:/bin \
+            --setenv HOST_CHECKOUT_PATH "$GITHUB_WORKSPACE/host-checkout-secret.txt" \
+            --setenv HOST_EVIDENCE_PATH "$evidence/host-evidence-secret.txt" \
+            -- /usr/bin/python3 -S -c '
+          import os
+          from pathlib import Path
+
+          for key in ("HOST_CHECKOUT_PATH", "HOST_EVIDENCE_PATH"):
+              if Path(os.environ[key]).exists():
+                  raise SystemExit("FAIL: host checkout/evidence path is visible: " + key)
+
+          print("PASS: checked-out repository is not mounted")
+          print("PASS: host evidence directory is not mounted")
+          '
+
+          # The sandbox is deliberately stopped while a child is waiting to
+          # write a marker. If the namespace survives its parent timeout, the
+          # child will create a host-visible marker in the bound workspace.
+          set +e
+          timeout --signal=TERM --kill-after=2s 1s bwrap \
+            --unshare-all \
+            --die-with-parent \
+            --new-session \
+            --ro-bind /usr /usr \
+            --ro-bind /lib /lib \
+            --ro-bind /lib64 /lib64 \
+            --proc /proc \
+            --dev /dev \
+            --tmpfs /tmp \
+            --bind "$workspace" /workspace \
+            --chdir /workspace \
+            --setenv PATH /usr/bin:/bin \
+            -- /bin/sh -c '(sleep 3; touch /workspace/descendant-survived) & wait'
+          timeout_status=$?
+          set -e
+          if [[ "$timeout_status" -ne 124 ]]; then
+            echo "::error::Expected timeout exit 124, got $timeout_status"
+            exit 1
+          fi
+          sleep 3
+          if [[ -e "$workspace/descendant-survived" ]]; then
+            echo "::error::A sandbox descendant survived its parent timeout."
+            exit 1
+          fi
+          echo "PASS: timeout terminated the sandbox and its descendant"
