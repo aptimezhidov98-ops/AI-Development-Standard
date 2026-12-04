@@ -41,6 +41,7 @@ class InstallerTests(unittest.TestCase):
             result = install(target)
             self.assertEqual(result, 3)
             self.assertEqual(existing.read_text(encoding="utf-8"), "project-specific rules\n")
+            self.assertFalse((target / ".ai-standard").exists())
 
     def test_rejects_nonexistent_target(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -148,6 +149,7 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue(copilot.is_file())
             self.assertIn("AI-Development-Standard", copilot.read_text(encoding="utf-8"))
             self.assertEqual(gemini.read_text(encoding="utf-8"), "custom Gemini instructions\n")
+            self.assertEqual(install(target, check=True), 0)
 
     def test_refuses_symlinked_managed_directory_without_writing_outside_target(self):
         with tempfile.TemporaryDirectory() as directory:
