@@ -359,7 +359,7 @@ def prepare(args: argparse.Namespace) -> int:
             return 1
         status_errors = baseline_status_errors(config, baseline.stdout)
         declared_tests = config["baseline_expected_failures"] + config["baseline_expected_passes"]
-        summary = re.search(r"(?m)^Ran (\d+) tests? in ", output)
+        summary = re.search(r"(?m)^Ran (\d+) tests? in ", baseline.stdout)
         if not declared_tests:
             status_errors.append("profile must declare at least one expected baseline test outcome")
         if not summary or int(summary.group(1)) != len(declared_tests):
