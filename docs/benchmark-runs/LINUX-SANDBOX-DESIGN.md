@@ -36,7 +36,7 @@ The current Python runtime uses `/usr/bin/python3` and read-only `/usr`, `/lib`,
 - Create private user, PID, network, IPC, UTS and (where supported) cgroup namespaces. The runner explicitly requests these namespaces and uses Bubblewrap `--disable-userns` to prevent candidate code from creating nested user namespaces.
 - Do not share the host network namespace. A network-isolation failure is a hard failure, not a reason to retry with `--share-net`.
 - Use `--die-with-parent` and a dedicated process group; retain parent-side timeout and descendant cleanup.
-- The process must run as the ordinary runner identity mapped inside the user namespace, not as host root.
+- The candidate runs as nonzero UID/GID 65534 inside the private user namespace, mapped to the invoking runner identity on the host. It is not host root; the runner drops capabilities before candidate execution.
 - A successful namespace probe does not establish a syscall policy. Evaluate a seccomp policy separately before claiming syscall-level containment.
 
 ## Resource limits
@@ -47,9 +47,10 @@ Bubblewrap is not a resource limiter. The runner now enforces and tests:
 - per-process virtual address space via `RLIMIT_AS` (default 2 GiB);
 - per-file size via `RLIMIT_FSIZE` (default 64 MiB);
 - per-process open-file descriptors via `RLIMIT_NOFILE` (default 128);
+- per-sandbox-UID process/thread count via `RLIMIT_NPROC` (default 128);
 - combined captured stdout/stderr via bounded incremental capture (default 8 MiB), terminating the sandbox process group on overflow.
 
-These are deliberately described as per-process or per-file limits. They do not provide an aggregate CPU/memory budget for all descendants, a total workspace disk quota, or a reliable process-count ceiling. The hosted runner exposes cgroup v2 controllers but does not delegate a writable cgroup directory to this job, so cgroup enforcement is unavailable in this environment. Do not claim complete resource containment until aggregate limits and process-count control are implemented and tested.
+These are per-process, per-file, or per-sandbox-UID limits. `RLIMIT_NPROC` counts processes/threads for the candidate's nonzero UID inside its private user namespace; the candidate cannot create nested user namespaces or switch back to UID/GID 0. The hosted runner exposes cgroup v2 controllers but does not delegate a writable cgroup directory to this job, so aggregate CPU/memory quotas and total workspace disk quotas remain unavailable. This is still not complete resource containment.
 
 ## Acceptance tests and remaining gaps
 
@@ -66,7 +67,7 @@ The dedicated CI probe must demonstrate all of the following on the actual hoste
 9. A timeout terminates the sandbox and its descendants.
 10. A candidate cannot access or rewrite the evidence directory or the checked-out repository.
 
-The companion workflow verifies items 1-10 on the hosted runner and runs the actual runner integration tests. The focused integration suite covers hidden host/evidence paths, blocked host loopback, writable workspace, attempts to write to runtime/system paths, blocked nested user-namespace creation, ordinary and new-session detached-descendant cleanup, fail-closed behavior, enforced per-process resource ceilings, and a complete prepare/finalize/evidence-verification cycle. The latest confirmed hosted Ubuntu 24.04 run, including nested-user-namespace hardening, completed all 9 focused sandbox tests and all 108 repository unit tests successfully. The nested-user-namespace regression test confirmed that candidate code cannot create another user namespace. Aggregate CPU/memory quotas, process-count control, total workspace disk quota, additional runtime compatibility, and broader hostile escape attempts remain follow-up work.
+The companion workflow verifies items 1-10 on the hosted runner and runs the actual runner integration tests. The focused integration suite covers hidden host/evidence paths, blocked host loopback, writable workspace, attempts to write to runtime/system paths, blocked nested user-namespace creation, unprivileged UID/GID mapping, process-count enforcement, ordinary and new-session detached-descendant cleanup, fail-closed behavior, per-process resource ceilings, and a complete prepare/finalize/evidence-verification cycle. The latest confirmed hosted Ubuntu 24.04 run completed all 11 focused sandbox tests and all 110 repository unit tests successfully, including a real fork-limit test that reached `EAGAIN` at the configured process ceiling. A further regression now checks that candidate code cannot regain UID/GID 0; its result awaits the next CI run. Aggregate CPU/memory quotas, total workspace disk quota, additional runtime compatibility, and broader hostile escape attempts remain follow-up work.
 
 ## Rollout rules
 
