@@ -331,5 +331,25 @@ print("PASS: nested user namespace creation is blocked")
         self.assertIn("PASS: nested user namespace creation is blocked", result.stdout)
 
 
+    def test_candidate_runs_as_unprivileged_uid_and_can_write_workspace(self):
+        script = """
+import os
+from pathlib import Path
+
+if os.getuid() != 65534 or os.geteuid() != 65534:
+    raise SystemExit("FAIL: candidate is not running as sandbox UID 65534")
+if os.getgid() != 65534 or os.getegid() != 65534:
+    raise SystemExit("FAIL: candidate is not running as sandbox GID 65534")
+
+Path("/workspace/unprivileged-write-check.txt").write_text("writable")
+Path("/tmp/unprivileged-write-check.txt").write_text("writable")
+print("PASS: candidate uses unprivileged UID/GID and retains private writes")
+"""
+        result = run_command(self.config(script), self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASS: candidate uses unprivileged UID/GID and retains private writes", result.stdout)
+        self.assertTrue((self.workspace / "unprivileged-write-check.txt").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
