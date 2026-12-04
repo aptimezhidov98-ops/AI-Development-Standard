@@ -186,8 +186,8 @@ def read_protected_text(root: Path, relative: str) -> str:
     return read_protected_file(root, relative).decode("utf-8")
 
 
-def hash_protected_file(root: Path, relative: str) -> str:
-    return hashlib.sha256(read_protected_file(root, relative)).hexdigest()
+def hash_protected_file(root: Path, relative: str, root_fd: int | None = None) -> str:
+    return hashlib.sha256(read_protected_file(root, relative, root_fd=root_fd)).hexdigest()
 
 
 def manifest(root: Path, protected: list[str]) -> dict:
@@ -672,20 +672,39 @@ def make_diff(fixture: Path, workspace: Path, output: Path) -> list[str]:
     return changed
 
 
-def validate_artifacts(path: Path, prepared: bool) -> None:
-    if path.is_symlink() or not path.is_dir():
-        raise ValueError("artifacts must be an existing real directory")
+def validate_artifacts(path: Path, prepared: bool, root_fd: int | None = None) -> None:
+    if root_fd is None:
+        if path.is_symlink() or not path.is_dir():
+            raise ValueError("artifacts must be an existing real directory")
+        for name in ARTIFACT_FILES + ("evidence-manifest.json",):
+            candidate = path / name
+            if candidate.is_symlink() or (candidate.exists() and not candidate.is_file()):
+                raise ValueError("unsafe artifact (symlink or non-file): " + name)
+        if prepared:
+            for name in ("run.json", "config.json", "manifest-before.json", "baseline.json",
+                         "baseline.stdout.txt", "plan-before-run.md"):
+                if not (path / name).is_file():
+                    raise ValueError("missing prepared artifact: " + name)
+        return
+
+    if not stat.S_ISDIR(os.fstat(root_fd).st_mode):
+        raise ValueError("pinned artifacts descriptor is not a directory")
     for name in ARTIFACT_FILES + ("evidence-manifest.json",):
-        candidate = path / name
-        if candidate.is_symlink() or (candidate.exists() and not candidate.is_file()):
+        try:
+            mode = os.stat(name, dir_fd=root_fd, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(mode):
             raise ValueError("unsafe artifact (symlink or non-file): " + name)
     if prepared:
         for name in ("run.json", "config.json", "manifest-before.json", "baseline.json",
                      "baseline.stdout.txt", "plan-before-run.md"):
-            if not (path / name).is_file():
-                raise ValueError("missing prepared artifact: " + name)
-
-
+            try:
+                mode = os.stat(name, dir_fd=root_fd, follow_symlinks=False).st_mode
+            except FileNotFoundError as error:
+                raise ValueError("missing prepared artifact: " + name) from error
+            if not stat.S_ISREG(mode):
+                raise ValueError("unsafe prepared artifact: " + name)
 
 
 def acquire_finalization_lock(artifacts: Path) -> int:
@@ -746,14 +765,14 @@ def acquire_finalization_lock(artifacts: Path) -> int:
         raise
 
 
-def prepared_evidence_hash(artifacts: Path, identity: dict) -> str:
+def prepared_evidence_hash(artifacts: Path, identity: dict, root_fd: int | None = None) -> str:
     """Fingerprint prepare evidence and the run identity before handoff."""
     names = ("config.json", "manifest-before.json", "baseline.json",
              "baseline.stdout.txt", "plan-before-run.md")
     digest = hashlib.sha256()
     for name in names:
         encoded_name = name.encode("utf-8")
-        file_digest = bytes.fromhex(hash_protected_file(artifacts, name))
+        file_digest = bytes.fromhex(hash_protected_file(artifacts, name, root_fd=root_fd))
         digest.update(len(encoded_name).to_bytes(8, "big"))
         digest.update(encoded_name)
         digest.update(file_digest)
