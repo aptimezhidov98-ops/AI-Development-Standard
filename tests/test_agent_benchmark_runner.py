@@ -521,5 +521,23 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertTrue(any("timed out" in error for error in run["integrity_errors"]))
 
 
+    def test_finalize_blocks_when_baseline_is_marked_timed_out(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts = self._prepare_fixture_run(root)
+            baseline_path = artifacts / "baseline.json"
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            baseline["timed_out"] = True
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+            self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "BLOCKED")
+            self.assertFalse(run["evidence_complete"])
+            self.assertFalse((artifacts / "final.stdout.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
