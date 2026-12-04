@@ -28,10 +28,17 @@ class CompatibilityBenchmarkTests(unittest.TestCase):
             shutil.copytree(FIXTURE, workspace, ignore=shutil.ignore_patterns("reference", "__pycache__"))
             baseline = self.run_acceptance(workspace)
             self.assertNotEqual(baseline.returncode, 0, baseline.stdout)
-            self.assertIn("test_existing_positional_call_and_return_shape_are_unchanged", baseline.stdout)
-            self.assertIn("test_timeout_defaults_to_none", baseline.stdout)
-            self.assertIn("test_keyword_timeout_is_recorded_without_changing_return_shape", baseline.stdout)
-            self.assertIn("test_invalid_timeouts_are_rejected", baseline.stdout)
+            for expected_failure in (
+                "test_existing_positional_call_and_return_shape_are_unchanged",
+                "test_timeout_defaults_to_none",
+                "test_keyword_timeout_is_recorded_without_changing_return_shape",
+                "test_invalid_timeouts_are_rejected",
+            ):
+                self.assertRegex(
+                    baseline.stdout,
+                    expected_failure + r".*FAIL",
+                    f"Compatibility baseline did not fail for intended case: {expected_failure}\\n{baseline.stdout}",
+                )
 
             shutil.copy2(FIXTURE / "reference/client.py", workspace / "src/client.py")
             reference = self.run_acceptance(workspace)
