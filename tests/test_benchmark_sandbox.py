@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.agent_benchmark_generic import acquire_finalization_lock, finalize, load_config, prepare, run_command
+from scripts.agent_benchmark_generic import (acquire_finalization_lock, finalize, load_config, manifest,\n                                             prepare, prepared_evidence_hash, run_command, run_identity)
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -707,6 +707,109 @@ class FinalizationLockTests(unittest.TestCase):
         self.assertEqual(recovered.stdout.readline().strip(), "LOCKED")
         recovered.kill()
         recovered.wait(timeout=5)
+
+    def test_finalize_serializes_competing_processes_and_keeps_crash_state(self):
+        config_path = ROOT / "examples/benchmark-profiles/python-robustness.json"
+        config, fixture, config_hash = load_config(config_path)
+        workspace = Path(self.temp.name) / "workspace"
+        shutil.copytree(fixture, workspace)
+        artifacts = self.artifacts
+        (artifacts / "config.json").write_bytes(config_path.read_bytes())
+        expected = config["baseline_expected_failures"] + config["baseline_expected_passes"]
+        baseline_output = "\\n".join(
+            [f"FAIL: {name} (test_username.UsernameTests)" for name in config["baseline_expected_failures"]]
+            + [f"{name} (test_username.UsernameTests) ... ok" for name in config["baseline_expected_passes"]]
+            + [f"Ran {len(expected)} tests in 0.001s", ""]
+        )
+        final_output = "\\n".join(
+            [f"{name} (test_username.UsernameTests) ... ok" for name in expected]
+            + [f"Ran {len(expected)} tests in 0.001s", "", "OK", ""]
+        )
+        (artifacts / "baseline.json").write_text(json.dumps({
+            "expected_exit_code": config["expected_baseline_exit_code"],
+            "exit_code": config["expected_baseline_exit_code"],
+            "timed_out": False,
+        }), encoding="utf-8")
+        (artifacts / "baseline.stdout.txt").write_text(baseline_output, encoding="utf-8")
+        (artifacts / "plan-before-run.md").write_text("trusted plan\\n", encoding="utf-8")
+        (artifacts / "manifest-before.json").write_text(
+            json.dumps(manifest(workspace, config["protected_files"])), encoding="utf-8"
+        )
+        run = {
+            "schema_version": 1,
+            "profile": config["name"],
+            "agent": "concurrency-test",
+            "model": "test-model",
+            "source_fixture": str(fixture),
+            "config_sha256": config_hash,
+            "workspace": str(workspace),
+            "artifacts": str(artifacts),
+            "status": "PREPARED",
+        }
+        run["prepare_evidence_sha256"] = prepared_evidence_hash(artifacts, run_identity(run))
+        (artifacts / "run.json").write_text(json.dumps(run), encoding="utf-8")
+
+        marker = Path(self.temp.name) / "acceptance-invocations.txt"
+        output_file = Path(self.temp.name) / "final-output.txt"
+        output_file.write_text(final_output, encoding="utf-8")
+        script = """
+import argparse
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest.mock import patch
+from scripts.agent_benchmark_generic import finalize
+
+marker = Path(sys.argv[4])
+output = Path(sys.argv[5]).read_text(encoding="utf-8")
+
+def slow_acceptance(config, workspace):
+    with marker.open("a", encoding="utf-8") as stream:
+        stream.write("invoked\\n")
+        stream.flush()
+    time.sleep(30)
+    return subprocess.CompletedProcess([], 0, output)
+
+args = argparse.Namespace(
+    config=Path(sys.argv[1]),
+    workspace=Path(sys.argv[2]),
+    artifacts=Path(sys.argv[3]),
+)
+with patch("scripts.agent_benchmark_generic.run_command", slow_acceptance):
+    raise SystemExit(finalize(args))
+"""
+        command = [
+            sys.executable, "-c", script, str(config_path), str(workspace),
+            str(artifacts), str(marker), str(output_file),
+        ]
+        first = subprocess.Popen(
+            command, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        )
+        self.addCleanup(lambda: first.poll() is None and first.kill())
+        deadline = time.monotonic() + 10
+        while not marker.exists() and first.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(marker.exists(), "first finalizer never reached the acceptance command")
+
+        competing = subprocess.run(
+            command, cwd=ROOT, text=True, capture_output=True, check=False
+        )
+        self.assertEqual(competing.returncode, 2, competing.stdout + competing.stderr)
+        self.assertIn("another finalization is already active", competing.stderr)
+        self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["invoked"])
+
+        first.kill()
+        first.communicate(timeout=5)
+        interrupted = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(interrupted["status"], "FINALIZING")
+
+        retry = subprocess.run(
+            command, cwd=ROOT, text=True, capture_output=True, check=False
+        )
+        self.assertEqual(retry.returncode, 2, retry.stdout + retry.stderr)
+        self.assertIn("not PREPARED", retry.stderr)
+        self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["invoked"])
 
     def test_finalize_refuses_to_replay_a_crashed_finalizing_run(self):
         workspace = Path(self.temp.name) / "workspace"
