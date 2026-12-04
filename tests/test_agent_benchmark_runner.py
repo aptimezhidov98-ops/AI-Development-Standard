@@ -77,5 +77,49 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertNotIn("DO_NOT_COPY_THIS_SECRET", diff)
 
 
+    def test_prepare_rejects_workspace_inside_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan.md"
+            plan.write_text("Plan recorded before changes.\\n", encoding="utf-8")
+            workspace = ROOT / "tests" / "must-not-create-workspace"
+            artifacts = root / "artifacts"
+            prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                    "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+            self.assertEqual(prepared.returncode, 2)
+            self.assertIn("outside the repository root", prepared.stderr)
+            self.assertFalse(workspace.exists())
+            self.assertFalse(artifacts.exists())
+
+    def test_prepare_rejects_artifacts_inside_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan.md"
+            plan.write_text("Plan recorded before changes.\\n", encoding="utf-8")
+            workspace = root / "workspace"
+            artifacts = ROOT / "tests" / "must-not-create-artifacts"
+            prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                    "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+            self.assertEqual(prepared.returncode, 2)
+            self.assertIn("outside the repository root", prepared.stderr)
+            self.assertFalse(workspace.exists())
+            self.assertFalse(artifacts.exists())
+
+    def test_prepare_rejects_symlink_alias_into_repository(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            plan = root / "plan.md"
+            plan.write_text("Plan recorded before changes.\\n", encoding="utf-8")
+            alias = root / "repo-alias"
+            alias.symlink_to(ROOT / "tests", target_is_directory=True)
+            workspace = alias / "must-not-create-workspace"
+            artifacts = root / "artifacts"
+            prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                    "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+            self.assertEqual(prepared.returncode, 2)
+            self.assertIn("outside the repository root", prepared.stderr)
+            self.assertFalse(artifacts.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

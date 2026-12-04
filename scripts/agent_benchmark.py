@@ -44,9 +44,30 @@ def write_json(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _external_directory(path: Path, label: str) -> Path:
+    """Resolve a future output directory and reject paths inside/above the repository."""
+    resolved = path.expanduser().resolve()
+    try:
+        resolved.relative_to(ROOT)
+        overlaps_repository = True
+    except ValueError:
+        try:
+            ROOT.relative_to(resolved)
+            overlaps_repository = True
+        except ValueError:
+            overlaps_repository = False
+    if overlaps_repository:
+        raise ValueError(f"{label} must be outside the repository root.")
+    return resolved
+
+
 def prepare(args: argparse.Namespace) -> int:
-    workspace = args.workspace.expanduser().absolute()
-    artifacts = args.artifacts.expanduser().absolute()
+    try:
+        workspace = _external_directory(args.workspace, "Workspace")
+        artifacts = _external_directory(args.artifacts, "Artifacts")
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     plan = args.plan_file.expanduser().resolve()
     if not plan.is_file():
         print("Plan file must exist before preparation.", file=sys.stderr)
