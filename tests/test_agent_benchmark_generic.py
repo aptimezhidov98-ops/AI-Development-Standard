@@ -569,7 +569,10 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(run["status"], "FAIL")
         self.assertNotEqual(run["status"], "HARNESS_PASS")
         final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
-        self.assertIn("FAILED (failures=", final_output)
+        self.assertIn(
+            "unittest internals modified during discovery: TextTestRunner",
+            final_output,
+        )
         self.assertEqual(finalized.returncode, 1)
 
 if __name__ == "__main__":
