@@ -327,6 +327,8 @@ print("PASS: private tmpfs has an explicit size ceiling")
         self.assertEqual(status, 2)
         self.assertIn("Preparation failed: required Bubblewrap sandbox is unavailable", stderr.getvalue())
         self.assertNotIn("Traceback", stderr.getvalue())
+        self.assertFalse(args.workspace.exists(), "failed preparation must not leave a partial workspace")
+        self.assertFalse(args.artifacts.exists(), "failed preparation must not leave partial artifacts")
 
 
     def test_prepare_finalize_and_verify_keep_evidence_outside_sandbox(self):
