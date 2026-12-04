@@ -55,6 +55,18 @@ def external_dir(path: Path, label: str) -> Path:
     return resolved
 
 
+def validate_fixture_tree(fixture: Path) -> None:
+    """Reject fixture symlinks so copied workspaces cannot expose host paths."""
+    for current, directories, filenames in os.walk(fixture, followlinks=False):
+        for name in directories + filenames:
+            candidate = Path(current) / name
+            if candidate.is_symlink():
+                raise ValueError(
+                    "symlink in fixture tree is not allowed: "
+                    + candidate.relative_to(fixture).as_posix()
+                )
+
+
 def load_config(path: Path) -> tuple[dict, Path, str]:
     config_path = path.expanduser().resolve(strict=True)
     raw = config_path.read_bytes()
@@ -109,6 +121,7 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     fixture = (ROOT / fixture_arg).resolve(strict=True) if not fixture_arg.is_absolute() else fixture_arg.resolve(strict=True)
     if not fixture.is_dir() or (fixture != ROOT and ROOT not in fixture.parents):
         raise ValueError("fixture must be a directory inside this repository")
+    validate_fixture_tree(fixture)
     for relative in protected:
         rel = Path(relative)
         if rel.is_absolute() or ".." in rel.parts:
