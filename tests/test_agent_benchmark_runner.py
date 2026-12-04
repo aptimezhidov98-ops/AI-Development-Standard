@@ -464,5 +464,30 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertIn("timed out after 1 seconds", result.stdout)
 
 
+    def test_make_diff_reports_binary_file_changes(self):
+        import hashlib
+        from unittest.mock import patch
+        from scripts.agent_benchmark import make_diff
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture"
+            workspace = root / "workspace"
+            fixture.mkdir()
+            workspace.mkdir()
+            (fixture / "image.bin").write_bytes(b"\x00\xffold")
+            (workspace / "image.bin").write_bytes(b"\x00\xfe-new")
+            output = root / "result.diff"
+
+            with patch("scripts.agent_benchmark.FIXTURE", fixture):
+                changed = make_diff(workspace, output)
+
+            self.assertEqual(changed, ["image.bin"])
+            diff = output.read_text(encoding="utf-8")
+            self.assertIn("[binary sha256]", diff)
+            self.assertIn(hashlib.sha256(b"\x00\xffold").hexdigest(), diff)
+            self.assertIn(hashlib.sha256(b"\x00\xfe-new").hexdigest(), diff)
+
+
 if __name__ == "__main__":
     unittest.main()
