@@ -142,6 +142,26 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     return config, fixture, hashlib.sha256(raw).hexdigest()
 
 
+def hash_open_regular_file(file_fd: int, relative: str) -> str:
+    before = os.fstat(file_fd)
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f"protected path is not a regular file: {relative}")
+    digest = hashlib.sha256()
+    while True:
+        chunk = os.read(file_fd, 1024 * 1024)
+        if not chunk:
+            break
+        digest.update(chunk)
+    after = os.fstat(file_fd)
+    identity_before = (before.st_dev, before.st_ino, before.st_size,
+                       before.st_mtime_ns, before.st_ctime_ns)
+    identity_after = (after.st_dev, after.st_ino, after.st_size,
+                      after.st_mtime_ns, after.st_ctime_ns)
+    if identity_before != identity_after:
+        raise ValueError(f"protected file changed while hashing: {relative}")
+    return digest.hexdigest()
+
+
 def hash_protected_file(root: Path, relative: str) -> str:
     """Hash a regular file without following symlinks in any path component."""
     parts = Path(relative).parts
@@ -162,15 +182,7 @@ def hash_protected_file(root: Path, relative: str) -> str:
                 opened.append(current_fd)
             file_fd = os.open(parts[-1], flags | nofollow | nonblock, dir_fd=current_fd)
             opened.append(file_fd)
-            if not stat.S_ISREG(os.fstat(file_fd).st_mode):
-                raise ValueError(f"protected path is not a regular file: {relative}")
-            digest = hashlib.sha256()
-            while True:
-                chunk = os.read(file_fd, 1024 * 1024)
-                if not chunk:
-                    break
-                digest.update(chunk)
-            return digest.hexdigest()
+            return hash_open_regular_file(file_fd, relative)
         except OSError as error:
             if error.errno in (errno.ELOOP, errno.ENOTDIR):
                 raise ValueError(f"symlink in protected path or non-directory component: {relative}") from error
@@ -188,15 +200,7 @@ def hash_protected_file(root: Path, relative: str) -> str:
             raise ValueError(f"symlink in protected path: {relative}")
     fd = os.open(path, flags | nonblock | nofollow)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"protected path is not a regular file: {relative}")
-        digest = hashlib.sha256()
-        while True:
-            chunk = os.read(fd, 1024 * 1024)
-            if not chunk:
-                break
-            digest.update(chunk)
-        return digest.hexdigest()
+        return hash_open_regular_file(fd, relative)
     finally:
         os.close(fd)
 
