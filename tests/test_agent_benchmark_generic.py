@@ -615,6 +615,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "BLOCKED")
+        self.assertFalse(run["evidence_complete"])
         errors = " ".join(run["integrity_errors"])
         self.assertIn("expected baseline test failure not observed", errors)
         self.assertIn("expected baseline test success not observed", errors)
