@@ -424,5 +424,31 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(profile.get("baseline_expected_passes", []), [])
 
 
+    def test_every_example_profile_accounts_for_each_baseline_test_outcome(self):
+        profiles = (
+            ("python-robustness.json", "robustness-project", "test_username.py"),
+            ("python-security.json", "security-project", "test_security.py"),
+            ("python-regression.json", "regression-project", "test_report.py"),
+            ("python-architecture.json", "architecture-project", "test_architecture.py"),
+            ("python-compatibility.json", "compatibility-project", "test_client.py"),
+        )
+        import ast
+        for profile_name, fixture_name, acceptance_name in profiles:
+            with self.subTest(profile=profile_name):
+                profile = json.loads(
+                    (ROOT / "examples/benchmark-profiles" / profile_name).read_text(encoding="utf-8")
+                )
+                acceptance = ROOT / "tests/fixtures" / fixture_name / "acceptance_tests" / acceptance_name
+                tree = ast.parse(acceptance.read_text(encoding="utf-8"))
+                test_names = {
+                    node.name for node in ast.walk(tree)
+                    if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")
+                }
+                expected_failures = set(profile.get("baseline_expected_failures", []))
+                expected_passes = set(profile.get("baseline_expected_passes", []))
+                self.assertFalse(expected_failures & expected_passes)
+                self.assertEqual(expected_failures | expected_passes, test_names)
+
+
 if __name__ == "__main__":
     unittest.main()
