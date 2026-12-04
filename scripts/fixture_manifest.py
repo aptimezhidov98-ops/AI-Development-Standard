@@ -26,8 +26,13 @@ def build_manifest(fixture: Path) -> dict:
     files = {}
     for relative in PROTECTED_FILES:
         path = fixture / relative
-        if path.is_symlink() or not path.is_file():
-            raise FileNotFoundError(f"Missing or unsafe protected fixture file: {relative}")
+        current = fixture
+        for part in Path(relative).parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"Symlink in protected fixture path: {relative}")
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing protected fixture file: {relative}")
         try:
             path.resolve().relative_to(fixture)
         except ValueError as exc:
@@ -61,6 +66,12 @@ def main() -> int:
         actual = build_manifest(args.fixture)
         if args.output:
             output = args.output.expanduser()
+            try:
+                output.resolve().relative_to(args.fixture.expanduser().resolve())
+            except ValueError:
+                pass
+            else:
+                raise ValueError("Manifest output must be outside the benchmark fixture.")
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json.dumps(actual, ensure_ascii=False, indent=2) + "\n",
                               encoding="utf-8")
