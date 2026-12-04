@@ -435,3 +435,13 @@
 - Все остальные платформы, включая macOS, имеют статус `unsupported` для запуска недоверенного candidate-кода; небезопасный subprocess fallback запрещён.
 - Обновлён `docs/benchmark-runs/SANDBOX-BACKEND-DESIGN.md`: удалены macOS-специфичные требования и ссылки на Apple, уточнены платформа/CI scope.
 - Следующий этап реализации: общий backend contract + fake backend, затем Linux и Windows backend с отдельными adversarial tests на каждой целевой ОС.
+
+
+## 37. Sandbox backend contract и fake lifecycle backend — 2026-12-05
+
+- Добавлен модуль `scripts/sandbox_backend.py` с типизированным контрактом `SandboxBackend`, policy/request/capabilities и структурами результата, handle, termination и artifact manifest.
+- Добавлен `FakeSandboxBackend` для unit tests. Он только моделирует переходы lifecycle, не запускает переданный argv и всегда сообщает `isolation_enforced=False`; fake не может считаться sandbox или использоваться для запуска недоверенного кода.
+- Добавлен отдельный набор `tests/test_sandbox_backend.py` для контракта, последовательности lifecycle, некорректных переходов и валидации входных параметров.
+- Текущий `agent_benchmark_generic.py` пока не подключён к backend interface. Это намеренно: до появления и проверки реальных Linux и Windows backend нельзя менять execution path и допускать fallback на обычный subprocess для untrusted execution.
+- Целевые платформы остаются только Linux и Windows. macOS не проектируется, не реализуется и не тестируется.
+- Следующий этап: получить CI для нового контракта; затем реализовать Linux backend с проверкой реальных kernel/runtime capabilities и adversarial integration tests. Windows backend и отдельный Windows CI остаются обязательными до включения sandbox enforcement.
