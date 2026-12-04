@@ -616,6 +616,22 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertTrue(swapped)
         self.assertTrue(candidate.is_symlink())
 
+    def test_external_output_paths_cannot_alias_the_repository(self):
+        from scripts.agent_benchmark_generic import external_dir
+
+        with self.assertRaisesRegex(ValueError, "outside the repository"):
+            external_dir(ROOT / "tests" / "must-not-be-created", "workspace")
+
+        with tempfile.TemporaryDirectory() as directory:
+            alias = Path(directory) / "repository-alias"
+            try:
+                alias.symlink_to(ROOT / "tests", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("directory symlinks are unavailable")
+            with self.assertRaisesRegex(ValueError, "outside the repository"):
+                external_dir(alias / "must-not-be-created", "artifacts")
+
+
     def test_prepare_rejects_external_symlink_inside_source_fixture(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as fixture_dir, tempfile.TemporaryDirectory() as outside_dir:
             fixture = Path(fixture_dir)
