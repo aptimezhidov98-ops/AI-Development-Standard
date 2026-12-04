@@ -264,17 +264,21 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         data = json.loads(self.config.read_text(encoding="utf-8"))
         names = data["baseline_expected_failures"]
         script = (
-            "from pathlib import Path; import sys; "
-            "names = " + repr(names) + "; "
-            "marker = Path('.baseline-seen'); "
-            "if not marker.exists(): "
-            "marker.write_text('yes'); "
-            "[print('FAIL: ' + name + ' (Suite.' + name + ')') for name in names]; "
-            "print('Ran 8 tests in 0.001s'); print('FAILED (failures=8)'); sys.exit(1); "
-            "artifacts = Path.cwd().parent / 'artifacts'; "
-            "(artifacts / 'plan-before-run.md').write_text('tampered during acceptance'); "
-            "[print(name + ' (Suite.' + name + ') ... ok') for name in names]; "
-            "print('Ran 8 tests in 0.001s'); print('OK')"
+            "from pathlib import Path\\n"
+            "import sys\\n"
+            "names = " + json.dumps(names) + "\\n"
+            "marker = Path('.baseline-seen')\\n"
+            "if not marker.exists():\\n"
+            "    marker.write_text('yes')\\n"
+            "    for name in names: print(f'FAIL: {name} (Suite.{name})')\\n"
+            "    print('Ran 8 tests in 0.001s')\\n"
+            "    print('FAILED (failures=8)')\\n"
+            "    raise SystemExit(1)\\n"
+            "artifacts = Path.cwd().parent / 'artifacts'\\n"
+            "(artifacts / 'plan-before-run.md').write_text('tampered during acceptance')\\n"
+            "for name in names: print(f'{name} (Suite.{name}) ... ok')\\n"
+            "print('Ran 8 tests in 0.001s')\\n"
+            "print('OK')\\n"
         )
         data["command"] = ["{python}", "-c", script]
         self.config.write_text(json.dumps(data), encoding="utf-8")
