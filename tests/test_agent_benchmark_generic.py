@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from scripts.agent_benchmark_generic import atomic_write, make_diff, read_protected_file, run_command
+from scripts.agent_benchmark_generic import atomic_write, make_diff, read_protected_file, run_command, tree
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -586,6 +586,33 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("invalid evidence manifest schema", verified.stderr)
         self.assertNotIn("Traceback", verified.stderr)
 
+
+    def test_workspace_diff_rejects_file_swapped_to_symlink_after_lstat(self):
+        root = self.root / "tree-root"
+        root.mkdir()
+        target = self.root / "outside-secret.txt"
+        target.write_text("must not be read", encoding="utf-8")
+        candidate = root / "candidate.txt"
+        candidate.write_text("initial", encoding="utf-8")
+
+        from scripts import agent_benchmark_generic
+        original_reader = agent_benchmark_generic.read_protected_file
+        swapped = False
+
+        def swap_then_read(read_root, relative):
+            nonlocal swapped
+            if relative == "candidate.txt" and not swapped:
+                swapped = True
+                candidate.unlink()
+                candidate.symlink_to(target)
+            return original_reader(read_root, relative)
+
+        with mock.patch("scripts.agent_benchmark_generic.read_protected_file", side_effect=swap_then_read):
+            with self.assertRaises(ValueError):
+                tree(root)
+
+        self.assertTrue(swapped)
+        self.assertTrue(candidate.is_symlink())
 
     def test_prepare_rejects_external_symlink_inside_source_fixture(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as fixture_dir, tempfile.TemporaryDirectory() as outside_dir:
