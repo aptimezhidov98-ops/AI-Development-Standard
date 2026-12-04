@@ -445,3 +445,11 @@
 - Текущий `agent_benchmark_generic.py` пока не подключён к backend interface. Это намеренно: до появления и проверки реальных Linux и Windows backend нельзя менять execution path и допускать fallback на обычный subprocess для untrusted execution.
 - Целевые платформы остаются только Linux и Windows. macOS не проектируется, не реализуется и не тестируется.
 - Следующий этап: получить CI для нового контракта; затем реализовать Linux backend с проверкой реальных kernel/runtime capabilities и adversarial integration tests. Windows backend и отдельный Windows CI остаются обязательными до включения sandbox enforcement.
+
+
+## 38. Ужесточение lifecycle-контракта sandbox backend — 2026-12-05
+
+- Добавлены regression tests для запрещённых переходов fake backend: запуск после termination, ожидание после termination и cleanup, пока выполнение может оставаться активным.
+- Fake backend теперь отклоняет эти переходы через `InvalidLifecycleError`; cleanup разрешён только после завершения/termination и остаётся идемпотентным.
+- Это тестирование orchestration-контракта, а не проверка OS-изоляции. Fake backend по-прежнему не исполняет argv и сообщает `isolation_enforced=False`.
+- Следующий этап остаётся прежним: Linux backend с реальным применением namespaces/filesystem/network/process/resource limits и adversarial integration tests; до этого runner не переводится на untrusted execution.
