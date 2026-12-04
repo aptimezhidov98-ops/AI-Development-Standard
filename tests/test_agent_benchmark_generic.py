@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from scripts.agent_benchmark_generic import atomic_write, make_diff, run_command
+from scripts.agent_benchmark_generic import atomic_write, make_diff, read_protected_file, run_command
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -439,6 +439,20 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "changed while hashing"):
                     manifest(root, ["protected.txt"])
 
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "O_NOFOLLOW"),
+                         "requires POSIX no-follow directory opens")
+    def test_safe_evidence_reader_rejects_symlinked_root(self):
+        real_root = self.root / "real-artifacts"
+        real_root.mkdir()
+        (real_root / "evidence.txt").write_text("trusted", encoding="utf-8")
+        linked_root = self.root / "linked-artifacts"
+        try:
+            linked_root.symlink_to(real_root, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks are unavailable")
+        with self.assertRaises(OSError):
+            read_protected_file(linked_root, "evidence.txt")
 
     def test_verify_evidence_rejects_symlinked_manifest(self):
         self.prepare()

@@ -206,7 +206,7 @@ def read_protected_file(root: Path, relative: str) -> bytes:
     nonblock = getattr(os, "O_NONBLOCK", 0)
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
     if os.open in getattr(os, "supports_dir_fd", set()) and nofollow and directory:
-        current_fd = os.open(root, flags | directory)
+        current_fd = os.open(root, flags | directory | nofollow)
         opened = [current_fd]
         try:
             for part in parts[:-1]:
