@@ -759,7 +759,7 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             "TextTestResult.addSkip": text_result_class.addSkip,
             "TextTestResult.addExpectedFailure": text_result_class.addExpectedFailure,
             "TextTestResult.addUnexpectedSuccess": text_result_class.addUnexpectedSuccess,
-            "TextTestResult._write_status": text_result_class._write_status,
+            "TextTestResult._write_status": getattr(text_result_class, "_write_status", None),
             "TextTestResult.getDescription": text_result_class.getDescription,
             "TextTestResult.printErrors": text_result_class.printErrors,
             "TextTestResult.printErrorList": text_result_class.printErrorList,
@@ -787,7 +787,7 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 "TextTestResult.addSkip": text_result_class.addSkip,
                 "TextTestResult.addExpectedFailure": text_result_class.addExpectedFailure,
                 "TextTestResult.addUnexpectedSuccess": text_result_class.addUnexpectedSuccess,
-                "TextTestResult._write_status": text_result_class._write_status,
+                "TextTestResult._write_status": getattr(text_result_class, "_write_status", None),
                 "TextTestResult.getDescription": text_result_class.getDescription,
                 "TextTestResult.printErrors": text_result_class.printErrors,
                 "TextTestResult.printErrorList": text_result_class.printErrorList,
@@ -803,11 +803,19 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             "addExpectedFailure": test_result_class.addExpectedFailure,
             "addUnexpectedSuccess": test_result_class.addUnexpectedSuccess,
             "wasSuccessful": test_result_class.wasSuccessful,
+            "addSubTest": test_result_class.addSubTest,
         }
-        trusted_write_status = text_result_class._write_status
+        trusted_write_status = getattr(text_result_class, "_write_status", None)
         trusted_get_description = text_result_class.getDescription
         trusted_print_errors = text_result_class.printErrors
         trusted_print_error_list = text_result_class.printErrorList
+
+        def write_status(result, test, status):
+            if trusted_write_status is not None:
+                trusted_write_status(result, test, status)
+            else:
+                result.stream.writeln(status)
+                result.stream.flush()
 
         source = workspace / "src"
         if source.is_dir():
@@ -851,8 +859,13 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 trusted_result_methods["startTest"](self, test)
                 if self.showAll:
                     self.stream.write(trusted_get_description(self, test))
+                    self.stream.write(" ... ")
+                    self.stream.flush()
+                    if hasattr(self, "_newline"):
+                        self._newline = False
                 elif self.dots:
                     self.stream.write(".")
+                    self.stream.flush()
 
             def stopTest(self, test):
                 trusted_result_methods["stopTest"](self, test)
@@ -862,37 +875,50 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 if not self._check_integrity(test):
                     return
                 trusted_result_methods["addSuccess"](self, test)
-                trusted_write_status(self, test, "ok")
+                write_status(self, test, "ok")
 
             def addFailure(self, test, err):
                 if not self._check_integrity(test):
                     return
                 trusted_result_methods["addFailure"](self, test, err)
-                trusted_write_status(self, test, "FAIL")
+                write_status(self, test, "FAIL")
 
             def addError(self, test, err):
                 if not self._check_integrity(test):
                     return
                 trusted_result_methods["addError"](self, test, err)
-                trusted_write_status(self, test, "ERROR")
+                write_status(self, test, "ERROR")
 
             def addSkip(self, test, reason):
                 if not self._check_integrity(test):
                     return
                 trusted_result_methods["addSkip"](self, test, reason)
-                trusted_write_status(self, test, "skipped", reason)
+                write_status(self, test, "skipped {0!r}".format(reason))
 
             def addExpectedFailure(self, test, err):
                 if not self._check_integrity(test):
                     return
                 trusted_result_methods["addExpectedFailure"](self, test, err)
-                trusted_write_status(self, test, "expected failure")
+                self.stream.writeln("expected failure")
+                self.stream.flush()
 
             def addUnexpectedSuccess(self, test):
                 if not self._check_integrity(test):
                     return
                 trusted_result_methods["addUnexpectedSuccess"](self, test)
-                trusted_write_status(self, test, "unexpected success")
+                self.stream.writeln("unexpected success")
+                self.stream.flush()
+
+            def addSubTest(self, test, subtest, err):
+                if not self._check_integrity(test):
+                    return
+                if err is not None and self.showAll:
+                    status = "FAIL" if issubclass(err[0], subtest.failureException) else "ERROR"
+                    write_status(self, subtest, status)
+                elif err is not None and self.dots:
+                    self.stream.write("F" if issubclass(err[0], subtest.failureException) else "E")
+                    self.stream.flush()
+                trusted_result_methods["addSubTest"](self, test, subtest, err)
 
             def wasSuccessful(self):
                 self._check_integrity()
