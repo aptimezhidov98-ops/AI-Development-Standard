@@ -109,7 +109,7 @@ class InstallerTests(unittest.TestCase):
             copilot = target / ".github/copilot-instructions.md"
             copilot.unlink()
             gemini = target / "GEMINI.md"
-            gemini.write_text("custom Gemini instructions\\n", encoding="utf-8")
+            gemini.write_text("custom Gemini instructions\n", encoding="utf-8")
 
             self.assertEqual(install(target, update=True), 0)
             self.assertEqual((target / "AGENTS.md").read_bytes(), custom_agents)
