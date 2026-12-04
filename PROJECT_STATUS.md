@@ -337,4 +337,5 @@
 - Finalize теперь повторно вычисляет prepare seal после возврата acceptance subprocess и до записи итоговых файлов. Изменение любого prepare-stage evidence файла или ошибки безопасного чтения добавляет integrity error и переводит итог в `BLOCKED`, даже если acceptance transcript сообщает об успешных тестах.
 - Fingerprint использует length-prefix кодирование имени файла и SHA-256 содержимого, исключая неоднозначную конкатенацию разделителями.
 - Добавлен регрессионный сценарий: acceptance-команда печатает полный успешный transcript, но одновременно меняет `plan-before-run.md` в artifacts. Ожидаемый результат — `BLOCKED`, не `HARNESS_PASS`.
+- CI #322 (ID 47343850210) для HEAD `074ba9126931725dfd48d49f23c25769f2c34a0c` — SUCCESS. Все 8 workflow steps прошли; repository test suite выполнил 89 тестов, затем прошли robustness baseline/reference и оба consumer-project набора.
 - Ограничение: фоновые потомки процесса могут продолжать работу после завершения основного subprocess; без OS sandbox/контейнера нельзя гарантировать защиту от произвольной последующей записи в artifacts.
