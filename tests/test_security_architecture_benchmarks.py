@@ -42,6 +42,7 @@ class SecurityArchitectureBenchmarkTests(unittest.TestCase):
                 )),
                 ("architecture-project", (
                     "test_domain_does_not_import_infrastructure_or_delivery",
+                    "test_order_creation_still_persists_outside_domain",
                 )),
             )
             expected_for_project = dict(expected_failures)[project]
@@ -63,7 +64,7 @@ class SecurityArchitectureBenchmarkTests(unittest.TestCase):
         self._assert_red_green("security-project", ["secure_store.py"])
 
     def test_architecture_fixture_red_green(self):
-        self._assert_red_green("architecture-project", ["domain/order.py"])
+        self._assert_red_green("architecture-project", ["domain/order.py", "application/order_service.py"])
 
 
     def test_security_fixture_really_supplies_a_nul_byte(self):
