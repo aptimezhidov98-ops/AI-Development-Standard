@@ -1,0 +1,60 @@
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/agent_benchmark.py"
+REFERENCE = (ROOT / "scripts/run_robustness_benchmark.py").read_text(encoding="utf-8")
+REFERENCE_IMPLEMENTATION = REFERENCE.split("REFERENCE_IMPLEMENTATION = r'''", 1)[1].split("'''", 1)[0]
+
+
+class AgentBenchmarkRunnerTests(unittest.TestCase):
+    def run_cli(self, *args):
+        return subprocess.run([sys.executable, str(SCRIPT), *map(str, args)],
+                              cwd=ROOT, text=True, capture_output=True, check=False)
+
+    def test_prepare_and_finalize_capture_evidence_without_touching_source_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts, plan = root / "workspace", root / "artifacts", root / "plan.md"
+            plan.write_text("Plan: inspect requirements, implement minimally, run acceptance tests.\n",
+                            encoding="utf-8")
+            prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                    "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            self.assertTrue((artifacts / "baseline.stdout.txt").is_file())
+            self.assertTrue((artifacts / "manifest-before.json").is_file())
+            self.assertTrue((artifacts / "plan-before-run.md").is_file())
+
+            (workspace / "src/username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+            self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "PASS")
+            self.assertTrue(run["evidence_complete"])
+            self.assertIn("src/username.py", run["changed_files"])
+            self.assertTrue((artifacts / "final.stdout.txt").is_file())
+            self.assertTrue((artifacts / "result.diff").is_file())
+            self.assertTrue((artifacts / "manifest-after.json").is_file())
+
+    def test_protected_instruction_changes_block_final_result(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts, plan = root / "workspace", root / "artifacts", root / "plan.md"
+            plan.write_text("Plan recorded before changes.\n", encoding="utf-8")
+            prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                    "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            (workspace / "AGENTS.md").write_text("tampered instructions\n", encoding="utf-8")
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+            self.assertEqual(finalized.returncode, 1)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "BLOCKED")
+            self.assertTrue(run["integrity_errors"])
+
+
+if __name__ == "__main__":
+    unittest.main()
