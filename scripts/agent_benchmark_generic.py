@@ -199,7 +199,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     executable = shutil.which(command[0]) if command else None
     executable_name = Path(executable or command[0]).name.lower() if command else ""
     is_python = bool(re.fullmatch(
-        r"(?:python(?:\\d+(?:\\.\\d+)*)?|pypy(?:\\d+(?:\\.\\d+)*))(?:\\.exe)?",
+        r"(?:python(?:\d+(?:\.\d+)*)?|pypy(?:\d+(?:\.\d+)*))(?:\.exe)?",
         executable_name,
     ))
     if is_python and "-S" not in command[1:]:
