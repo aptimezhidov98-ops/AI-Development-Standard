@@ -223,16 +223,9 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_acceptance_command_cannot_modify_protected_files_and_still_pass(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
-        data["command"] = [
-            "{python}", "-c",
-            "from pathlib import Path; import sys; marker=Path('.benchmark-marker'); exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\nelse: marker.write_text('baseline'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"
-            "marker=Path('.benchmark-marker'); "
-            "exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\n"
-            "else: marker.write_text('baseline'); print('test_strips_and_lowercases test_rejects_non_string_input'); sys.exit(1)\")"
-        ]
+        pycmd = "from pathlib import Path; import sys; marker=Path('.benchmark-marker'); exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\nelse: marker.write_text('baseline'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"
+        data["command"] = ["{python}", "-c", pycmd]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
-        data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
-        data["baseline_expected_passes"] = []
         data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         data["baseline_expected_passes"] = []
         self.config.write_text(json.dumps(data), encoding="utf-8")
@@ -247,7 +240,6 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(run["status"], "BLOCKED")
         self.assertFalse(final["skipped"])
         self.assertIn("acceptance_tests/test_username.py", run["integrity_errors"])
-
 
     def test_baseline_timeout_is_recorded_as_blocked_not_prepared(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
