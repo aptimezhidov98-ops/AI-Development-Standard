@@ -116,7 +116,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual((target / "AGENTS.md").read_bytes(), custom_agents)
             self.assertTrue(copilot.is_file())
             self.assertIn("AI-Development-Standard", copilot.read_text(encoding="utf-8"))
-            self.assertEqual(gemini.read_text(encoding="utf-8"), "custom Gemini instructions\\n")
+            self.assertEqual(gemini.read_text(encoding="utf-8"), "custom Gemini instructions\n")
 
     def test_refuses_symlinked_managed_directory_without_writing_outside_target(self):
         with tempfile.TemporaryDirectory() as directory:
