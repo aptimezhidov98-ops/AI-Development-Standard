@@ -169,15 +169,15 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
 
     def test_multiple_project_profiles_run_red_green_end_to_end(self):
         cases = (
-            ("python-security.json", "security-project", "reference/secure_store.py", "src/secure_store.py"),
-            ("python-regression.json", "regression-project", "reference/report.py", "src/report.py"),
+            ("python-security.json", "security-project", (("reference/secure_store.py", "src/secure_store.py"),)),
+            ("python-regression.json", "regression-project", (("reference/report.py", "src/report.py"),)),
             ("python-architecture.json", "architecture-project", (
                 ("reference/domain/order.py", "src/domain/order.py"),
                 ("reference/application/order_service.py", "src/application/order_service.py"),
             )),
-            ("python-compatibility.json", "compatibility-project", "reference/client.py", "src/client.py"),
+            ("python-compatibility.json", "compatibility-project", (("reference/client.py", "src/client.py"),)),
         )
-        for profile, fixture_name, reference_path, target_path in cases:
+        for profile, fixture_name, reference_pairs in cases:
             with self.subTest(profile=profile):
                 workspace = self.root / (profile + "-workspace")
                 artifacts = self.root / (profile + "-artifacts")
@@ -190,7 +190,6 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
                 self.assertEqual(baseline["exit_code"], 1)
-                reference_pairs = reference_path if isinstance(reference_path, tuple) else ((reference_path, target_path),)
                 for source_path, destination_path in reference_pairs:
                     destination = workspace / destination_path
                     destination.parent.mkdir(parents=True, exist_ok=True)
