@@ -343,6 +343,15 @@ if os.getuid() != 65534 or os.geteuid() != 65534:
 if os.getgid() != 65534 or os.getegid() != 65534:
     raise SystemExit("FAIL: candidate is not running as sandbox GID 65534")
 
+status = {}
+for line in Path("/proc/self/status").read_text().splitlines():
+    if ":" in line:
+        key, value = line.split(":", 1)
+        status[key] = value.strip()
+for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
+    if int(status[key], 16) != 0:
+        raise SystemExit("FAIL: candidate retains Linux capabilities: " + key)
+
 try:
     os.setuid(0)
 except OSError as error:
