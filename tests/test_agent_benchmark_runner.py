@@ -56,5 +56,26 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertTrue(run["integrity_errors"])
 
 
+    def test_symlink_is_reported_without_reading_its_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts, plan = root / "workspace", root / "artifacts", root / "plan.md"
+            outside = root / "outside-secret.txt"
+            outside.write_text("DO_NOT_COPY_THIS_SECRET", encoding="utf-8")
+            plan.write_text("Plan recorded before changes.\\n", encoding="utf-8")
+            prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                    "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            (workspace / "new-link").symlink_to(outside)
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+            self.assertEqual(finalized.returncode, 1)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "FAIL")
+            self.assertIn("new-link", run["changed_files"])
+            diff = (artifacts / "result.diff").read_text(encoding="utf-8")
+            self.assertIn("[symlink]", diff)
+            self.assertNotIn("DO_NOT_COPY_THIS_SECRET", diff)
+
+
 if __name__ == "__main__":
     unittest.main()
