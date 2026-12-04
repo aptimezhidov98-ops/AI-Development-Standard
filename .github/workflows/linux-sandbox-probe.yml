@@ -296,3 +296,48 @@ jobs:
           if [[ "$status" -ne 0 ]]; then
             echo "Privileged systemd cgroup controls are not available to this hosted runner (probe exit $status)."
           fi
+
+      - name: Probe systemd scope for bounded tmpfs workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v systemd-run >/dev/null 2>&1 || ! command -v runuser >/dev/null 2>&1; then
+            echo "systemd-run or runuser is unavailable; tmpfs quota probe skipped."
+            exit 0
+          fi
+          if ! sudo -n systemctl list-units --no-legend >/dev/null 2>&1; then
+            echo "A privileged system systemd manager is unavailable; tmpfs quota probe skipped."
+            exit 0
+          fi
+
+          unit="benchmark-tmpfs-probe-${GITHUB_RUN_ID}.scope"
+          set +e
+          sudo -n systemd-run \
+            --scope \
+            --quiet \
+            --expand-environment=no \
+            --unit="$unit" \
+            --property=TemporaryFileSystem=/run/benchmark-workspace:size=64M,nr_inodes=1024 \
+            /usr/sbin/runuser -u "$USER" -- /usr/bin/python3 -S -c '
+          import os
+          from pathlib import Path
+
+          mountpoint = Path("/run/benchmark-workspace")
+          assert mountpoint.is_dir(), "systemd did not create the tmpfs mountpoint"
+          stats = os.statvfs(mountpoint)
+          size_bytes = stats.f_blocks * stats.f_frsize
+          assert 0 < size_bytes <= 64 * 1024 * 1024, size_bytes
+          assert 0 < stats.f_files <= 1024, stats.f_files
+          mount = next(
+              line for line in Path("/proc/self/mountinfo").read_text().splitlines()
+              if line.split()[4] == "/run/benchmark-workspace"
+          )
+          assert " - tmpfs " in mount, mount
+          print("PASS: systemd scope provides a bounded tmpfs workspace")
+          print(f"workspace_bytes={size_bytes}; workspace_inodes={stats.f_files}")
+          '
+          status=$?
+          set -e
+          if [[ "$status" -ne 0 ]]; then
+            echo "Privileged systemd tmpfs workspace quotas are not available to this hosted runner (probe exit $status)."
+          fi
