@@ -725,12 +725,12 @@ class FinalizationLockTests(unittest.TestCase):
         artifacts = self.artifacts
         (artifacts / "config.json").write_bytes(config_path.read_bytes())
         expected = config["baseline_expected_failures"] + config["baseline_expected_passes"]
-        baseline_output = "\\n".join(
+        baseline_output = "\n".join(
             [f"FAIL: {name} (test_username.UsernameTests)" for name in config["baseline_expected_failures"]]
             + [f"{name} (test_username.UsernameTests) ... ok" for name in config["baseline_expected_passes"]]
             + [f"Ran {len(expected)} tests in 0.001s", ""]
         )
-        final_output = "\\n".join(
+        final_output = "\n".join(
             [f"{name} (test_username.UsernameTests) ... ok" for name in expected]
             + [f"Ran {len(expected)} tests in 0.001s", "", "OK", ""]
         )
@@ -740,7 +740,7 @@ class FinalizationLockTests(unittest.TestCase):
             "timed_out": False,
         }), encoding="utf-8")
         (artifacts / "baseline.stdout.txt").write_text(baseline_output, encoding="utf-8")
-        (artifacts / "plan-before-run.md").write_text("trusted plan\\n", encoding="utf-8")
+        (artifacts / "plan-before-run.md").write_text("trusted plan\n", encoding="utf-8")
         (artifacts / "manifest-before.json").write_text(
             json.dumps(manifest(workspace, config["protected_files"])), encoding="utf-8"
         )
