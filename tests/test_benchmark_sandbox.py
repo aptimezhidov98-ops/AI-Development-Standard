@@ -658,17 +658,17 @@ class FinalizationLockTests(unittest.TestCase):
 
     def _lock_process_code(self):
         return (
-            "import os, sys, time\\n"
-            "from pathlib import Path\\n"
-            "from scripts.agent_benchmark_generic import acquire_finalization_lock\\n"
-            "try:\\n"
-            "    fd = acquire_finalization_lock(Path(sys.argv[1]))\\n"
-            "except RuntimeError as error:\\n"
-            "    print('BUSY: ' + str(error), flush=True)\\n"
-            "    raise SystemExit(3)\\n"
-            "print('LOCKED', flush=True)\\n"
-            "time.sleep(30)\\n"
-            "os.close(fd)\\n"
+            "import os, sys, time\n"
+            "from pathlib import Path\n"
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock\n"
+            "try:\n"
+            "    fd = acquire_finalization_lock(Path(sys.argv[1]))\n"
+            "except RuntimeError as error:\n"
+            "    print('BUSY: ' + str(error), flush=True)\n"
+            "    raise SystemExit(3)\n"
+            "print('LOCKED', flush=True)\n"
+            "time.sleep(30)\n"
+            "os.close(fd)\n"
         )
 
     def test_exclusive_lock_blocks_a_second_process_and_releases_after_crash(self):
