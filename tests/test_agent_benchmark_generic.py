@@ -225,12 +225,14 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         data = json.loads(self.config.read_text(encoding="utf-8"))
         data["command"] = [
             "{python}", "-c",
-            "from pathlib import Path; import sys; "
+            "from pathlib import Path; import sys; marker=Path('.benchmark-marker'); exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\nelse: marker.write_text('baseline'); print('FAIL: test_strips_and_lowercases (Suite.test_strips_and_lowercases)'); print('FAIL: test_rejects_non_string_input (Suite.test_rejects_non_string_input)'); print('Ran 2 tests in 0.001s'); print('FAILED (failures=2)'); sys.exit(1)\")"
             "marker=Path('.benchmark-marker'); "
             "exec(\"if marker.exists(): Path('acceptance_tests/test_username.py').write_text('tampered'); print('final pass')\\n"
             "else: marker.write_text('baseline'); print('test_strips_and_lowercases test_rejects_non_string_input'); sys.exit(1)\")"
         ]
         data["baseline_required_patterns"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
+        data["baseline_expected_passes"] = []
         data["baseline_expected_failures"] = ["test_strips_and_lowercases", "test_rejects_non_string_input"]
         data["baseline_expected_passes"] = []
         self.config.write_text(json.dumps(data), encoding="utf-8")
