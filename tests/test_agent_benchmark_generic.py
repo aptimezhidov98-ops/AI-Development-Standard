@@ -355,5 +355,28 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertNotIn("Traceback", verified.stderr)
 
 
+    def test_prepare_rejects_external_symlink_inside_source_fixture(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as fixture_dir, tempfile.TemporaryDirectory() as outside_dir:
+            fixture = Path(fixture_dir)
+            shutil.copytree(ROOT / FIXTURE, fixture, dirs_exist_ok=True)
+            outside_file = Path(outside_dir) / "host-secret.txt"
+            outside_file.write_text("must not be copied into candidate workspace", encoding="utf-8")
+            (fixture / "unprotected-link.txt").symlink_to(outside_file)
+            data = json.loads(self.config.read_text(encoding="utf-8"))
+            data["fixture"] = fixture.relative_to(ROOT).as_posix()
+            self.config.write_text(json.dumps(data), encoding="utf-8")
+
+            result = self.cli(
+                "prepare", "--config", self.config, "--workspace", self.workspace,
+                "--artifacts", self.artifacts, "--agent", "test-agent",
+                "--model", "test-model", "--plan-file", self.plan,
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("symlink in fixture tree", result.stderr)
+            self.assertFalse(self.workspace.exists())
+            self.assertFalse(self.artifacts.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
