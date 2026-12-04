@@ -94,6 +94,8 @@ The CI workflow now verifies a safe cleanup primitive for a bounded host tmpfs t
 
 This watchdog probe passed on the hosted Ubuntu 24.04 runner. It establishes that an independent timer can clean up an orphaned workspace mount on this runner. It does **not** mean the generic runner currently creates or manages such mounts. Integration across the separate `prepare` and `finalize` commands still requires a trusted mount-ownership record, bounded lease/expiry policy, cleanup on successful finalization, and conservative recovery after crashes or stale state. Until that lifecycle is implemented and tested end-to-end, workspace disk usage remains unbounded by the runner.
 
+A further compatibility requirement is that `finalize` currently leaves the workspace at the caller-supplied path. A tmpfs integration must not silently make that path disappear or empty after finalization. The proposed lifecycle therefore needs to snapshot the bounded workspace to a durable sibling path, verify the snapshot, unmount only the recorded tmpfs, and atomically restore the durable workspace at the original path. If snapshot or verification fails, the run must not be reported as a successful completed run; the watchdog remains the bounded fallback for abandoned mounts. This preservation path needs explicit tests for regular files, symlinks, and special filesystem objects before the quota can be enabled by shipped profiles.
+
 ## Rollout rules
 
 - Keep sandbox execution opt-in. Use `sandbox.cgroup_mode: required` when aggregate CPU/memory/task limits are required; do not claim a total workspace disk quota.
