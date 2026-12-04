@@ -1165,11 +1165,36 @@ def _finalize_locked(
 
 
 def verify(args: argparse.Namespace) -> int:
+    artifacts_fd = None
     try:
         artifacts = external_dir(args.artifacts, "artifacts")
-        validate_artifacts(artifacts, False)
-        manifest_path = artifacts / "evidence-manifest.json"
-        manifest_raw = read_protected_file(artifacts, "evidence-manifest.json")
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        directory = getattr(os, "O_DIRECTORY", 0)
+        supports_dir_fd = (
+            os.open in getattr(os, "supports_dir_fd", set())
+            and nofollow
+            and directory
+        )
+        if supports_dir_fd:
+            flags = os.O_RDONLY | directory | nofollow | getattr(os, "O_CLOEXEC", 0)
+            try:
+                artifacts_fd = os.open(artifacts, flags)
+            except OSError as error:
+                if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise ValueError("artifacts must be a real directory, not a symbolic link") from error
+                raise
+            if not stat.S_ISDIR(os.fstat(artifacts_fd).st_mode):
+                raise ValueError("artifacts must be a real directory")
+
+        validate_artifacts(artifacts, False, root_fd=artifacts_fd)
+
+        def read_artifact(name: str) -> bytes:
+            return read_protected_file(artifacts, name, root_fd=artifacts_fd)
+
+        def read_artifact_text(name: str) -> str:
+            return read_artifact(name).decode("utf-8")
+
+        manifest_raw = read_artifact("evidence-manifest.json")
         manifest_digest = hashlib.sha256(manifest_raw).hexdigest()
         if args.expected_manifest_sha256 is not None:
             if (not re.fullmatch(r"[0-9a-f]{64}", args.expected_manifest_sha256)
@@ -1182,16 +1207,23 @@ def verify(args: argparse.Namespace) -> int:
         expected = set(ARTIFACT_FILES)
         if set(data["files"]) != expected:
             raise ValueError("evidence manifest file list mismatch")
-        if {p.name for p in artifacts.iterdir()} != expected | {"evidence-manifest.json"}:
+        entries = (
+            set(os.listdir(artifacts_fd))
+            if artifacts_fd is not None
+            else {path.name for path in artifacts.iterdir()}
+        )
+        if entries != expected | {"evidence-manifest.json"}:
             raise ValueError("unexpected or missing artifact directory entries")
         for name, digest in data["files"].items():
-            if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or hashlib.sha256(read_protected_file(artifacts, name)).hexdigest() != digest:
+            if (not isinstance(digest, str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                    or hashlib.sha256(read_artifact(name)).hexdigest() != digest):
                 raise ValueError("evidence hash mismatch: " + name)
 
         # Hash consistency alone does not prove that the report describes its
         # own final result. Validate the cross-file status contract as well.
-        run = json.loads(read_protected_text(artifacts, "run.json"))
-        final = json.loads(read_protected_text(artifacts, "final.json"))
+        run = json.loads(read_artifact_text("run.json"))
+        final = json.loads(read_artifact_text("final.json"))
         if not isinstance(run, dict) or not isinstance(final, dict):
             raise ValueError("run/final evidence must be JSON objects")
         if run.get("schema_version") != 1 or run.get("evidence_complete") is not True:
@@ -1219,7 +1251,7 @@ def verify(args: argparse.Namespace) -> int:
             raise ValueError("run/final error lists are invalid")
         timed_out = final.get("timed_out", False)
         if type(timed_out) is not bool:
-            raise ValueError("final timeout marker must be boolean")
+            raise ValueError("final timeout marker is invalid")
         if integrity_errors:
             expected_status = "BLOCKED"
         elif final["skipped"] or timed_out or final_exit != 0 or acceptance_errors:
@@ -1228,6 +1260,14 @@ def verify(args: argparse.Namespace) -> int:
             expected_status = "HARNESS_PASS"
         if run["status"] != expected_status:
             raise ValueError("run status is inconsistent with final result and integrity errors")
+
+        if artifacts_fd is not None:
+            current = os.stat(artifacts, follow_symlinks=False)
+            pinned = os.fstat(artifacts_fd)
+            if (not stat.S_ISDIR(current.st_mode)
+                    or (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino)):
+                raise ValueError("artifacts directory identity changed during evidence verification")
+
         print(f"Evidence integrity verified ({len(expected)} files).")
         print("Evidence manifest SHA-256: " + manifest_digest)
         if args.expected_manifest_sha256 is None:
@@ -1236,6 +1276,9 @@ def verify(args: argparse.Namespace) -> int:
     except (OSError, ValueError, json.JSONDecodeError) as error:
         print("Evidence verification failed: " + str(error), file=sys.stderr)
         return 1
+    finally:
+        if artifacts_fd is not None:
+            os.close(artifacts_fd)
 
 
 
