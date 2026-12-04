@@ -836,132 +836,46 @@ def validate_artifacts(path: Path, prepared: bool, root_fd: int | None = None) -
                 raise ValueError("unsafe prepared artifact: " + name)
 
 
-class _WindowsFinalizationLock:
-    """Own a pinned directory handle and its per-directory kernel mutex."""
-
-    def __init__(self, kernel32, directory_handle, mutex_handle):
-        self.kernel32 = kernel32
-        self.directory_handle = directory_handle
-        self.mutex_handle = mutex_handle
-
-    def close(self):
-        if self.mutex_handle:
-            self.kernel32.ReleaseMutex(self.mutex_handle)
-            self.kernel32.CloseHandle(self.mutex_handle)
-            self.mutex_handle = None
-        if self.directory_handle:
-            self.kernel32.CloseHandle(self.directory_handle)
-            self.directory_handle = None
+def release_finalization_lock(lock_fd: int) -> None:
+    os.close(lock_fd)
 
 
-def _acquire_windows_finalization_lock(artifacts: Path):
-    """Pin directory against rename/replacement and lock by volume + file ID."""
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateFileW.argtypes = (
-        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
-        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
-    )
-    kernel32.CreateFileW.restype = wintypes.HANDLE
-    kernel32.GetFileInformationByHandle.argtypes = (wintypes.HANDLE, wintypes.LPVOID)
-    kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
-    kernel32.CreateMutexW.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
-    kernel32.CreateMutexW.restype = wintypes.HANDLE
-    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    kernel32.WaitForSingleObject.restype = wintypes.DWORD
-    kernel32.ReleaseMutex.argtypes = (wintypes.HANDLE,)
-    kernel32.ReleaseMutex.restype = wintypes.BOOL
-    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    kernel32.CloseHandle.restype = wintypes.BOOL
-
-    class FILETIME(ctypes.Structure):
-        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
-
-    class BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("dwFileAttributes", wintypes.DWORD), ("ftCreationTime", FILETIME),
-            ("ftLastAccessTime", FILETIME), ("ftLastWriteTime", FILETIME),
-            ("dwVolumeSerialNumber", wintypes.DWORD), ("nFileSizeHigh", wintypes.DWORD),
-            ("nFileSizeLow", wintypes.DWORD), ("nNumberOfLinks", wintypes.DWORD),
-            ("nFileIndexHigh", wintypes.DWORD), ("nFileIndexLow", wintypes.DWORD),
-        ]
-
-    invalid = ctypes.c_void_p(-1).value
-    # Omit FILE_SHARE_DELETE so the pinned directory cannot be renamed or removed.
-    directory_handle = kernel32.CreateFileW(
-        str(artifacts), 0x80, 0x1 | 0x2, None, 3,
-        0x02000000 | 0x00200000, None,
-    )
-    if directory_handle == invalid:
-        raise ctypes.WinError(ctypes.get_last_error())
-    mutex_handle = None
-    try:
-        info = BY_HANDLE_FILE_INFORMATION()
-        if not kernel32.GetFileInformationByHandle(directory_handle, ctypes.byref(info)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        if not (info.dwFileAttributes & 0x10) or (info.dwFileAttributes & 0x400):
-            raise ValueError("artifacts must be a real directory, not a symbolic link or reparse point")
-        file_id = (info.nFileIndexHigh << 32) | info.nFileIndexLow
-        mutex_name = (
-            "Local\\AgentBenchmarkFinalize-"
-            + f"{info.dwVolumeSerialNumber:08x}-{file_id:016x}"
+def acquire_finalization_lock(artifacts: Path) -> int:
+    """Acquire a non-blocking lock only where directory-relative I/O is supported."""
+    if not (
+        fcntl is not None
+        and hasattr(os, "O_DIRECTORY")
+        and hasattr(os, "O_NOFOLLOW")
+        and os.open in getattr(os, "supports_dir_fd", set())
+    ):
+        raise RuntimeError(
+            "safe descriptor-relative finalization is unavailable on this platform; "
+            "refusing path-based evidence writes"
         )
-        mutex_handle = kernel32.CreateMutexW(None, False, mutex_name)
-        if not mutex_handle:
-            raise ctypes.WinError(ctypes.get_last_error())
-        wait = kernel32.WaitForSingleObject(mutex_handle, 0)
-        if wait not in (0x00000000, 0x00000080):
-            if wait == 0x00000102:
-                raise RuntimeError("another finalization is already active for this artifacts directory")
-            raise ctypes.WinError(ctypes.get_last_error())
-        return _WindowsFinalizationLock(kernel32, directory_handle, mutex_handle)
-    except BaseException:
-        if mutex_handle:
-            kernel32.CloseHandle(mutex_handle)
-        kernel32.CloseHandle(directory_handle)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        directory_fd = os.open(artifacts, flags)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ValueError("artifacts must be a real directory, not a symbolic link") from error
         raise
-
-
-def release_finalization_lock(lock) -> None:
-    if isinstance(lock, _WindowsFinalizationLock):
-        lock.close()
-    else:
-        os.close(lock)
-
-
-def acquire_finalization_lock(artifacts: Path):
-    """Acquire a non-blocking exclusive lock pinned to one artifacts directory."""
-    if fcntl is not None and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"):
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        opened = os.fstat(directory_fd)
+        if not stat.S_ISDIR(opened.st_mode):
+            raise ValueError("artifacts must be a real directory")
         try:
-            directory_fd = os.open(artifacts, flags)
-        except OSError as error:
-            if error.errno in (errno.ELOOP, errno.ENOTDIR):
-                raise ValueError("artifacts must be a real directory, not a symbolic link") from error
-            raise
-        try:
-            opened = os.fstat(directory_fd)
-            if not stat.S_ISDIR(opened.st_mode):
-                raise ValueError("artifacts must be a real directory")
-            try:
-                fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as error:
-                raise RuntimeError("another finalization is already active for this artifacts directory") from error
-            current = os.stat(artifacts, follow_symlinks=False)
-            pinned = os.fstat(directory_fd)
-            if (not stat.S_ISDIR(current.st_mode)
-                    or (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino)):
-                raise RuntimeError("artifacts directory identity changed while acquiring finalization lock")
-            return directory_fd
-        except BaseException:
-            os.close(directory_fd)
-            raise
-
-    if os.name == "nt":
-        return _acquire_windows_finalization_lock(artifacts)
-    raise RuntimeError("safe finalization locking is unavailable on this platform")
+            fcntl.flock(directory_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError("another finalization is already active for this artifacts directory") from error
+        current = os.stat(artifacts, follow_symlinks=False)
+        pinned = os.fstat(directory_fd)
+        if (not stat.S_ISDIR(current.st_mode)
+                or (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino)):
+            raise RuntimeError("artifacts directory identity changed while acquiring finalization lock")
+        return directory_fd
+    except BaseException:
+        os.close(directory_fd)
+        raise
 
 def prepared_evidence_hash(artifacts: Path, identity: dict, root_fd: int | None = None) -> str:
     """Fingerprint prepare evidence and the run identity before handoff."""
