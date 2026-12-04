@@ -218,6 +218,22 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
 
 
 
+    def test_atomic_artifact_write_replaces_symlink_without_modifying_target(self):
+        from scripts.agent_benchmark import _atomic_write_text
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outside = root / "outside.txt"
+            outside.write_text("KEEP THIS CONTENT", encoding="utf-8")
+            destination = root / "artifact.txt"
+            destination.symlink_to(outside)
+
+            _atomic_write_text(destination, "new evidence")
+
+            self.assertFalse(destination.is_symlink())
+            self.assertEqual(destination.read_text(encoding="utf-8"), "new evidence")
+            self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP THIS CONTENT")
+
     def test_finalize_rejects_symlinked_artifact_evidence_without_reading_target(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
