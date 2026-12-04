@@ -1,5 +1,8 @@
+import hashlib
+import json
 import os
 import shutil
+import subprocess
 import socket
 import sys
 import tempfile
@@ -9,6 +12,9 @@ from pathlib import Path
 from unittest import mock
 
 from scripts.agent_benchmark_generic import run_command
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
 
 
 LINUX_BWRAP_AVAILABLE = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
@@ -100,6 +106,102 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "refusing unsandboxed execution"):
                 run_command(self.config("print('must not run')"), self.workspace)
+
+
+    def test_prepare_finalize_and_verify_keep_evidence_outside_sandbox(self):
+        plan = self.root / "plan.md"
+        plan.write_text("Trusted plan snapshot\n", encoding="utf-8")
+        config_path = self.root / "profile.json"
+        expected = (
+            "def normalize_username(value):\n"
+            "    import re\n"
+            "    if not isinstance(value, str):\n"
+            "        raise TypeError('value must be a string')\n"
+            "    value = value.strip().casefold()\n"
+            "    value = re.sub(r'\\s+', '-', value)\n"
+            "    value = re.sub(r'-+', '-', value).strip('-')\n"
+            "    if not value:\n"
+            "        raise ValueError('empty username')\n"
+            "    if not re.fullmatch(r'[a-z0-9-]+', value):\n"
+            "        raise ValueError('unsupported username characters')\n"
+            "    return value\n"
+        )
+        expected_failures = [
+            "test_strips_and_lowercases",
+            "test_replaces_internal_whitespace_with_single_hyphen",
+            "test_collapses_repeated_hyphens_and_trims_edges",
+            "test_allows_ascii_digits",
+            "test_casefold_is_applied_before_character_validation",
+            "test_rejects_unsupported_characters",
+            "test_rejects_empty_after_normalization",
+            "test_rejects_non_string_input",
+        ]
+        config = {
+            "schema_version": 1,
+            "name": "sandbox-end-to-end",
+            "fixture": "tests/fixtures/robustness-project",
+            "command": [
+                "{python}", "-S", "{runner}", "run-tests",
+                "--workspace", "{workspace}",
+            ],
+            "timeout_seconds": 10,
+            "expected_baseline_exit_code": 1,
+            "baseline_required_patterns": [
+                "test_strips_and_lowercases",
+                "test_rejects_non_string_input",
+            ],
+            "baseline_expected_failures": expected_failures,
+            "baseline_expected_passes": [],
+            "protected_files": [
+                "TASK.md",
+                "AGENTS.md",
+                "acceptance_tests/test_username.py",
+            ],
+            "sandbox": {"mode": "required"},
+        }
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+        workspace = self.root / "e2e-workspace"
+        artifacts = self.root / "e2e-artifacts"
+
+        prepared = subprocess.run(
+            [
+                sys.executable, str(RUNNER), "prepare",
+                "--config", str(config_path),
+                "--workspace", str(workspace),
+                "--artifacts", str(artifacts),
+                "--agent", "sandbox-test",
+                "--model", "test-model",
+                "--plan-file", str(plan),
+            ],
+            cwd=ROOT, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+        self.assertTrue((artifacts / "baseline.stdout.txt").is_file())
+        self.assertTrue((artifacts / "plan-before-run.md").is_file())
+
+        (workspace / "src/username.py").write_text(expected, encoding="utf-8")
+        finalized = subprocess.run(
+            [
+                sys.executable, str(RUNNER), "finalize",
+                "--config", str(config_path),
+                "--workspace", str(workspace),
+                "--artifacts", str(artifacts),
+            ],
+            cwd=ROOT, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+        run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "HARNESS_PASS")
+        self.assertTrue((artifacts / "evidence-manifest.json").is_file())
+
+        verified = subprocess.run(
+            [
+                sys.executable, str(RUNNER), "verify-evidence",
+                "--artifacts", str(artifacts),
+            ],
+            cwd=ROOT, text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
 
 
 if __name__ == "__main__":
