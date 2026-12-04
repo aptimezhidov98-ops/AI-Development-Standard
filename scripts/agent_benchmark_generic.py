@@ -173,7 +173,7 @@ def hash_protected_file(root: Path, relative: str) -> str:
             return digest.hexdigest()
         except OSError as error:
             if error.errno in (errno.ELOOP, errno.ENOTDIR):
-                raise ValueError(f"symlink or non-directory component in protected path: {relative}") from error
+                raise ValueError(f"symlink in protected path or non-directory component: {relative}") from error
             raise
         finally:
             for fd in reversed(opened):
