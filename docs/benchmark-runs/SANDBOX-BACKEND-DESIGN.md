@@ -118,17 +118,11 @@ Job Object нужен для управления группой процесс�
 
 Нужно отдельно проверить совместимость с вложенными Job Objects на поддерживаемых версиях Windows и в CI runner. Нельзя считать один Job Object достаточным доказательством изоляции файлов и сети.
 
-### 5.3 macOS
+### 5.3 Другие платформы
 
-Не объявлять process group или `sandbox-exec` универсальным production backend.
+Поддерживаемые целевые платформы проекта для sandbox backend: **Linux и Windows**. macOS не входит в целевую матрицу, не требует прототипа, реализации или CI job.
 
-App Sandbox — механизм OS-уровня, основанный на code signing и entitlements; документация Apple отдельно описывает запуск встроенных command-line tools в контексте sandboxed app. До реализации нужно подтвердить рабочую схему для конкретного типа поставки runner (подписанное приложение/helper либо другой поддерживаемый механизм), включая ограничения доступа к файлам, сети, процессам и сбору артефактов.
-
-Если подходящая поддерживаемая схема для произвольного CLI не подтверждена прототипом и adversarial tests, macOS backend остаётся `unsupported` для недоверенного кода. Не использовать неподтверждённый обход или устаревающий механизм только ради формальной поддержки платформы.
-
-### 5.4 Другие платформы
-
-Статус `unsupported`. Обычный subprocess/process group не может автоматически считаться безопасным fallback.
+Любая платформа, кроме явно поддержанных Linux и Windows, имеет статус `unsupported` для запуска недоверенного candidate-кода. Обычный subprocess/process group не может автоматически считаться безопасным fallback.
 
 ## 6. Жизненный цикл запуска
 
@@ -207,6 +201,3 @@ Sandbox backend нельзя объявлять готовым, пока:
 - Microsoft Learn — JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information
 - Linux Kernel — Seccomp BPF (документация прямо отмечает, что seccomp сам по себе не является sandbox): https://kernel.org/doc/html/latest/userspace-api/seccomp_filter.html
 - Linux Kernel — cgroup v2: https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html
-- Apple Developer — App Sandbox: https://developer.apple.com/documentation/security/app-sandbox
-- Apple Developer — Protecting user data with App Sandbox: https://developer.apple.com/documentation/security/protecting-user-data-with-app-sandbox
-- Apple Developer — Embedding a command-line tool in a sandboxed app: https://developer.apple.com/documentation/security/embedding-a-command-line-tool-in-a-sandboxed-app
