@@ -67,6 +67,8 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
         raise ValueError("config is missing a required field")
     if not isinstance(config["name"], str) or not config["name"].strip():
         raise ValueError("name must be a non-empty string")
+    if not isinstance(config["fixture"], str) or not config["fixture"].strip():
+        raise ValueError("fixture must be a non-empty repository-relative path")
     command = config["command"]
     if (not isinstance(command, list) or not command or
             any(not isinstance(item, str) or not item for item in command)):
@@ -80,7 +82,10 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     if not isinstance(patterns, list) or not patterns or any(not isinstance(x, str) or not x for x in patterns):
         raise ValueError("baseline_required_patterns must be a non-empty string array")
     for pattern in patterns:
-        re.compile(pattern)
+        try:
+            re.compile(pattern)
+        except re.error as error:
+            raise ValueError(f"invalid baseline_required_patterns regex: {pattern!r}") from error
     expected_failures = config.get("baseline_expected_failures", [])
     expected_passes = config.get("baseline_expected_passes", [])
     for field, values in (("baseline_expected_failures", expected_failures),
@@ -420,10 +425,11 @@ def verify(args: argparse.Namespace) -> int:
                     or manifest_digest != args.expected_manifest_sha256):
                 raise ValueError("evidence manifest does not match the independently stored SHA-256")
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("schema_version") != 1 or data.get("algorithm") != "sha256":
+        if (not isinstance(data, dict) or data.get("schema_version") != 1
+                or data.get("algorithm") != "sha256" or not isinstance(data.get("files"), dict)):
             raise ValueError("invalid evidence manifest schema")
         expected = set(ARTIFACT_FILES)
-        if set(data.get("files", {})) != expected:
+        if set(data["files"]) != expected:
             raise ValueError("evidence manifest file list mismatch")
         if {p.name for p in artifacts.iterdir()} != expected | {"evidence-manifest.json"}:
             raise ValueError("unexpected or missing artifact directory entries")
