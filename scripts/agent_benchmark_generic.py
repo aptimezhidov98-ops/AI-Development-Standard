@@ -193,6 +193,11 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
         if not candidate.is_file():
             raise ValueError(f"missing protected file: {relative}")
         candidate.resolve().relative_to(fixture)
+    sandbox = config.get("sandbox", {"mode": "disabled"})
+    if (not isinstance(sandbox, dict)
+            or sandbox.get("mode", "disabled") not in {"disabled", "required"}
+            or set(sandbox) - {"mode"}):
+        raise ValueError("sandbox must be an object containing only mode='disabled' or mode='required'")
     return config, fixture, hashlib.sha256(raw).hexdigest()
 
 
@@ -307,12 +312,37 @@ def final_status_errors(config: dict, output: str) -> list[str]:
     return errors
 
 def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
-    command = []
-    for token in config["command"]:
-        token = token.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
-        for marker, value in PLACEHOLDERS.items():
-            token = token.replace(marker, value)
-        command.append(token)
+    sandbox = config.get("sandbox", {"mode": "disabled"})
+    if not isinstance(sandbox, dict) or sandbox.get("mode", "disabled") not in {"disabled", "required"}:
+        raise ValueError("sandbox.mode must be 'disabled' or 'required'")
+    sandbox_required = sandbox.get("mode", "disabled") == "required"
+    if set(sandbox) - {"mode"}:
+        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(set(sandbox) - {"mode"})))
+
+    if sandbox_required:
+        if not sys.platform.startswith("linux"):
+            raise RuntimeError("required Bubblewrap sandbox is supported only on Linux")
+        bwrap = shutil.which("bwrap")
+        if not bwrap:
+            raise RuntimeError("required Bubblewrap sandbox is unavailable; refusing unsandboxed execution")
+        workspace = workspace.resolve(strict=True)
+        if not workspace.is_dir():
+            raise ValueError("sandbox workspace must be an existing directory")
+        runner_path = Path(__file__).resolve(strict=True)
+        command = []
+        for token in config["command"]:
+            token = token.replace("{workspace}", "/workspace").replace("{fixture}", "/workspace")
+            token = token.replace("{python}", "/usr/bin/python3")
+            token = token.replace("{runner}", "/opt/benchmark/runner.py")
+            command.append(token)
+    else:
+        command = []
+        for token in config["command"]:
+            token = token.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
+            for marker, value in PLACEHOLDERS.items():
+                token = token.replace(marker, value)
+            command.append(token)
+
     # Python's site module executes sitecustomize before the command starts.
     # Disable it for candidate-controlled Python processes while retaining the
     # explicit PYTHONPATH configured by trusted benchmark profiles.
@@ -324,21 +354,74 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     ))
     if is_python and "-S" not in command[1:]:
         command.insert(1, "-S")
+
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
-    for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
+    for key in (("LANG", "LC_ALL") if sandbox_required else
+                ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL")):
         if key in os.environ:
             env[key] = os.environ[key]
     extra_env = config.get("environment", {})
     if not isinstance(extra_env, dict):
         raise ValueError("environment must be a string-to-string object")
+    reserved = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"}
+    if sandbox_required:
+        reserved.add("HOME")
     for key, value in extra_env.items():
         if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
-                or key in {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"}):
+                or key in reserved):
             raise ValueError("invalid or reserved environment variable: " + str(key))
         if not isinstance(value, str):
             raise ValueError("environment values must be strings")
-        value = value.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
+        if sandbox_required:
+            value = value.replace("{workspace}", "/workspace").replace("{fixture}", "/workspace")
+            value = value.replace("{python}", "/usr/bin/python3")
+            value = value.replace("{runner}", "/opt/benchmark/runner.py")
+        else:
+            value = value.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
         env[key] = value
+
+    if sandbox_required:
+        # Only the candidate workspace and the trusted runner entry-point are
+        # exposed. The checkout and evidence directories are deliberately not
+        # mounted. The runner file is read-only; evidence writing stays in the
+        # trusted parent process outside this namespace.
+        sandbox_env = {
+            "HOME": "/tmp",
+            "PATH": "/usr/bin:/bin",
+            "TMPDIR": "/tmp",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        for key in ("LANG", "LC_ALL"):
+            if key in env:
+                sandbox_env[key] = env[key]
+        for key, value in env.items():
+            if key not in {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"}:
+                sandbox_env[key] = value
+        wrapped = [
+            bwrap,
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--ro-bind", "/usr", "/usr",
+            "--ro-bind", "/lib", "/lib",
+            "--ro-bind", "/lib64", "/lib64",
+            "--proc", "/proc",
+            "--dev", "/dev",
+            "--tmpfs", "/tmp",
+            "--dir", "/opt",
+            "--dir", "/opt/benchmark",
+            "--ro-bind", str(runner_path), "/opt/benchmark/runner.py",
+            "--bind", str(workspace), "/workspace",
+            "--chdir", "/workspace",
+            "--clearenv",
+        ]
+        for key, value in sorted(sandbox_env.items()):
+            wrapped.extend(["--setenv", key, value])
+        command = wrapped + ["--"] + command
+        # The host-side bwrap process needs only a minimal environment. The
+        # candidate receives the separately constructed namespace environment.
+        env = {"PATH": os.path.dirname(bwrap), "LANG": env.get("LANG", "C.UTF-8")}
+
     timeout = config.get("timeout_seconds", 300)
     process = subprocess.Popen(
         command,
