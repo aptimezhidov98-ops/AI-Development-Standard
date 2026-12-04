@@ -512,7 +512,6 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
         suite = unittest.defaultTestLoader.discover(
             str(workspace / "acceptance_tests"),
             pattern="test*.py",
-            top_level_dir=str(workspace),
         )
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         if result.testsRun == 0:
