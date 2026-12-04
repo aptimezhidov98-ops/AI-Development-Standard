@@ -1,5 +1,7 @@
 from pathlib import Path
+import re
 import sys
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = [
@@ -72,6 +74,43 @@ EXTRA_REQUIRED = [
     "scripts/run_robustness_benchmark.py",
 ]
 
+
+LINK_CHECK_ROOTS = ("README.md", "AGENTS.md", "AI-START-HERE.md", "docs", "templates")
+
+
+def markdown_sources():
+    for relative in LINK_CHECK_ROOTS:
+        path = ROOT / relative
+        if path.is_file() and path.suffix.lower() == ".md":
+            yield path
+        elif path.is_dir():
+            yield from sorted(path.rglob("*.md"))
+
+
+def validate_local_links():
+    errors = []
+    pattern = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
+    code_fence = re.compile(r"(?ms)^(\`){3}.*?^(\`){3}\s*")
+    for source in markdown_sources():
+        content = code_fence.sub("", source.read_text(encoding="utf-8"))
+        for match in pattern.finditer(content):
+            destination = match.group(1).strip().split(maxsplit=1)[0]
+            if destination.startswith("<") and destination.endswith(">"):
+                destination = destination[1:-1]
+            parsed = urlsplit(destination)
+            if parsed.scheme or parsed.netloc or not parsed.path:
+                continue
+            local_path = (source.parent / unquote(parsed.path)).resolve()
+            try:
+                local_path.relative_to(ROOT)
+            except ValueError:
+                errors.append(f"Local link escapes repository in {source.relative_to(ROOT)}: {destination}")
+                continue
+            if not local_path.exists():
+                errors.append(f"Broken local link in {source.relative_to(ROOT)}: {destination}")
+    return errors
+
+
 errors = []
 for relative in REQUIRED:
     path = ROOT / relative
@@ -95,10 +134,12 @@ for folder in ("docs", "templates", "templates/integration", "scripts", "tests",
     if not (ROOT / folder).is_dir():
         errors.append(f"Missing required directory: {folder}")
 
+errors.extend(validate_local_links())
+
 if errors:
     print("Documentation validation failed:")
     for error in errors:
         print(f"- {error}")
     sys.exit(1)
 
-print(f"Documentation validation passed ({len(REQUIRED)} required files and required sections).")
+print(f"Documentation validation passed ({len(REQUIRED)} required files, required sections, and local Markdown links).")
