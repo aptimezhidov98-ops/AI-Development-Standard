@@ -209,6 +209,7 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
         "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024),
         "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024),
         "open_files": (16, 1024),
+        "processes": (16, 1024),
         "max_output_bytes": (1024, 64 * 1024 * 1024),
     }
     unknown_limits = set(sandbox) - {"mode"} - set(allowed_limits)
@@ -342,6 +343,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
         "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024, 64 * 1024 * 1024),
         "open_files": (16, 1024, 128),
+        "processes": (16, 1024, 128),
         "max_output_bytes": (1024, 64 * 1024 * 1024, 8 * 1024 * 1024),
     }
     if set(sandbox) - {"mode"} - set(allowed_limits):
@@ -483,6 +485,9 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         lower_limit(resource.RLIMIT_AS, limits["memory_bytes"])
         lower_limit(resource.RLIMIT_FSIZE, limits["file_size_bytes"])
         lower_limit(resource.RLIMIT_NOFILE, limits["open_files"])
+        if not hasattr(resource, "RLIMIT_NPROC"):
+            raise RuntimeError("required process-count limit RLIMIT_NPROC is unavailable")
+        lower_limit(resource.RLIMIT_NPROC, limits["processes"])
         if hasattr(resource, "RLIMIT_CORE"):
             lower_limit(resource.RLIMIT_CORE, 0)
 
