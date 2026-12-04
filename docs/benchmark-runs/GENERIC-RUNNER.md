@@ -106,6 +106,26 @@ Evidence verification reads the manifest, run/final metadata, and hashed artifac
 Workspace diff collection treats directory-walk metadata as advisory only. Regular-file contents are reopened through the same descriptor-relative, no-follow reader used for protected evidence files. If a candidate swaps a file for a symlink between classification and opening, diff collection fails closed rather than reading the symlink target. This reduces a filesystem race; it does not make candidate execution a security sandbox.
 
 
+### Linux Bubblewrap execution mode
+
+Profiles may opt into an operating-system sandbox with:
+
+```json
+{
+  "sandbox": {
+    "mode": "required"
+  }
+}
+```
+
+With `required`, both the baseline command and the final acceptance command run through Bubblewrap on Linux. The runner fails closed if Linux or `bwrap` is unavailable; it never retries the command unsandboxed. Existing profiles without this setting retain the legacy unsandboxed behavior and must only be used with trusted code.
+
+The namespace exposes the candidate workspace at `/workspace` as writable, a private `/tmp`, isolated `/proc` and `/dev`, and read-only `/usr`, `/lib`, and `/lib64` runtime mounts. Network and other namespaces are unshared. The checkout and evidence directory are not mounted. The trusted runner entry-point is exposed read-only at `/opt/benchmark/runner.py` so the Python acceptance wrapper can execute without exposing the repository. `{workspace}` and `{fixture}` resolve to `/workspace`; `{python}` resolves to `/usr/bin/python3`; `{runner}` resolves to the read-only runner entry-point.
+
+The host process remains responsible for writing and verifying evidence after the sandboxed subprocess exits. This keeps the evidence writer outside the candidate namespace. The sandbox is not a complete virtual machine: it shares the host kernel, and the current implementation does not yet enforce dedicated CPU, memory, process-count, or file-descriptor quotas. The configured wall-clock timeout and process-group cleanup remain active. Use only profiles whose runtime dependencies are available in the read-only system mounts or in the candidate workspace; network installation is unavailable inside the sandbox.
+
+The CI integration test verifies that host checkout/evidence paths are hidden, workspace writes remain possible, host loopback is unreachable, detached descendants do not survive, and missing Bubblewrap causes a hard failure.
+
 ### Acceptance result-handler integrity
 
 The runner captures trusted `unittest.TestResult` and `TextTestResult` methods before importing candidate-controlled modules. Acceptance execution uses a guarded result class that records outcomes through those captured methods rather than dynamically resolving result handlers from mutable `unittest` classes. Before each result callback, after each test, and after the suite completes, the runner checks the protected unittest runner/result methods. A detected change stops the suite and returns a non-zero `ACCEPTANCE_EXECUTION_ABORTED` result; it can never produce `HARNESS_PASS`.
