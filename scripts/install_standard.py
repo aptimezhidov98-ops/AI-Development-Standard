@@ -20,6 +20,8 @@ DOC_FILES = (
     "docs/QUALITY_GATES.md",
     "docs/SECURITY.md",
     "docs/PROJECT_PROFILES.md",
+    "docs/AI_OPERATIONS.md",
+    "docs/RELEASE_AND_RECOVERY.md",
     "docs/SYSTEM_ARCHITECTURE.md",
     "docs/TOOLCHAIN.md",
     "docs/AUTOMATION.md",
