@@ -41,15 +41,15 @@ The current Python runtime uses `/usr/bin/python3` and read-only `/usr`, `/lib`,
 
 ## Resource limits
 
-Bubblewrap is not a resource limiter. Before enabling the feature, the runner must independently enforce and test:
-- wall-clock timeout;
-- CPU time;
-- address-space or memory ceiling;
-- process-count ceiling;
-- open-file ceiling;
-- output-size ceiling.
+Bubblewrap is not a resource limiter. The runner now enforces and tests:
+- wall-clock timeout and process-group cleanup;
+- per-process CPU time via `RLIMIT_CPU` (default 60 seconds);
+- per-process virtual address space via `RLIMIT_AS` (default 2 GiB);
+- per-file size via `RLIMIT_FSIZE` (default 64 MiB);
+- per-process open-file descriptors via `RLIMIT_NOFILE` (default 128);
+- combined captured stdout/stderr via bounded incremental capture (default 8 MiB), terminating the sandbox process group on overflow.
 
-Prefer cgroup v2 limits for memory, CPU and process count when the CI environment exposes a delegated writable cgroup. Otherwise use supported per-process resource limits where they provide a meaningful bound, and document the weaker guarantees. If required limits cannot be enforced, do not claim that the benchmark is fully resource-contained.
+These are deliberately described as per-process or per-file limits. They do not provide an aggregate CPU/memory budget for all descendants, a total workspace disk quota, or a reliable process-count ceiling. The hosted runner exposes cgroup v2 controllers but does not delegate a writable cgroup directory to this job, so cgroup enforcement is unavailable in this environment. Do not claim complete resource containment until aggregate limits and process-count control are implemented and tested.
 
 ## Acceptance tests and remaining gaps
 
@@ -66,7 +66,7 @@ The dedicated CI probe must demonstrate all of the following on the actual hoste
 9. A timeout terminates the sandbox and its descendants.
 10. A candidate cannot access or rewrite the evidence directory or the checked-out repository.
 
-The companion workflow now verifies items 1-10 on the hosted runner and runs the actual runner integration tests. The focused integration suite covers hidden host/evidence paths, blocked host loopback, writable workspace, descendant cleanup, fail-closed behavior, and a complete prepare/finalize/evidence-verification cycle. The latest validated run completed all 4 focused tests and all 103 repository unit tests successfully. These results validate the current implementation on GitHub Actions Ubuntu 24.04; they are not a security certification. CPU, memory, process-count, open-file and output-size limits, additional runtime compatibility, and broader hostile escape attempts remain follow-up work.
+The companion workflow now verifies items 1-10 on the hosted runner and runs the actual runner integration tests. The focused integration suite covers hidden host/evidence paths, blocked host loopback, writable workspace, descendant cleanup, fail-closed behavior, and a complete prepare/finalize/evidence-verification cycle. The previously validated integration completed 5 focused tests and 104 repository unit tests. The latest resource-limit changes add a further focused test and require a fresh CI run before their status can be claimed. Aggregate CPU/memory quotas, process-count control, total workspace disk quota, additional runtime compatibility, and broader hostile escape attempts remain follow-up work.
 
 ## Rollout rules
 
