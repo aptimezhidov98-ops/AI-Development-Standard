@@ -138,6 +138,29 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
             "sandbox": {"mode": "required"},
         }
 
+    def test_required_mode_does_not_inherit_runner_stdin(self):
+        read_fd, write_fd = os.pipe()
+        saved_stdin = os.dup(0)
+        try:
+            os.write(write_fd, b"host stdin must not reach candidate")
+            os.close(write_fd)
+            write_fd = -1
+            os.dup2(read_fd, 0)
+            script = (
+                "import sys; data = sys.stdin.buffer.read(); "
+                "assert data == b'', 'candidate received inherited runner stdin'; "
+                "print('PASS: candidate stdin is disconnected')"
+            )
+            result = run_command(self.config(script), self.workspace)
+        finally:
+            os.dup2(saved_stdin, 0)
+            os.close(saved_stdin)
+            os.close(read_fd)
+            if write_fd >= 0:
+                os.close(write_fd)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASS: candidate stdin is disconnected", result.stdout)
+
     def test_required_mode_hides_host_paths_blocks_network_and_keeps_workspace_writable(self):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
