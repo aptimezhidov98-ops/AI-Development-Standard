@@ -95,5 +95,20 @@ class FinalizationLockTests(unittest.TestCase):
             acquire_finalization_lock(alias)
 
 
+    def test_symlinked_lock_file_is_rejected(self):
+        from scripts.agent_benchmark_generic import acquire_finalization_lock
+
+        lock_path = self.artifacts.parent / (".artifacts.finalize.lock")
+        target = self.root / "external-lock-target"
+        target.write_bytes(b"")
+        try:
+            lock_path.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest("file symlinks are unavailable on this runner")
+
+        with self.assertRaisesRegex(ValueError, "must not be a symbolic link"):
+            acquire_finalization_lock(self.artifacts)
+
+
 if __name__ == "__main__":
     unittest.main()
