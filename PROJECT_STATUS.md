@@ -268,5 +268,5 @@
 - Профиль теперь обязан объявлять оба списка baseline outcomes: `baseline_expected_failures` и `baseline_expected_passes`. Количество тестов в baseline-отчёте должно точно совпадать с полным набором объявленных имён. Профиль robustness дополнен всеми восемью тестами fixture.
 - Финальный generic run больше не получает `HARNESS_PASS` только по exit code 0: проверяются успешный исход каждого объявленного теста и точное количество тестов. Пустой запуск, неполный набор, skipped или timeout не принимаются как PASS.
 - Добавлены regression tests на startup hook и ложный PASS при нулевом количестве тестов. Руководство GENERIC-RUNNER синхронизировано с новым контрактом.
-- CI run #274 (ID 47335690532) для commit `deca4d0c19c87b3b55b30619ad5209fd892997c4` завершился SUCCESS: компиляция, валидация документации, unit tests/installer/assets, robustness baseline/reference, consumer acceptance и consumer unit tests прошли.
+- CI run #275 (ID 47335828308) для HEAD `6f64b290c4ebb2035fba1d01359bf2f50e89c76a` завершился SUCCESS: компиляция, валидация документации, unit tests/installer/assets, robustness baseline/reference, consumer acceptance и consumer unit tests прошли.
 - Изменения вынесены в draft PR #10 поверх ветки PR #9, чтобы не дублировать исходные 300 коммитов и не затрагивать `main`. Ни PR #9, ни PR #10 не объединены.
