@@ -448,11 +448,11 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             acceptance = workspace / "acceptance_tests"
             source.mkdir(parents=True)
             acceptance.mkdir()
-            (source / "username.py").write_text("while True:\\n    pass\\n", encoding="utf-8")
+            (source / "username.py").write_text("while True:\n    pass\n", encoding="utf-8")
             (acceptance / "test_hang.py").write_text(
-                "import unittest\\nfrom username import normalize_username\\n"
-                "class CandidateTest(unittest.TestCase):\\n"
-                "    def test_imports_hung_candidate(self): normalize_username('x')\\n",
+                "import unittest\nfrom username import normalize_username\n"
+                "class CandidateTest(unittest.TestCase):\n"
+                "    def test_imports_hung_candidate(self): normalize_username('x')\n",
                 encoding="utf-8",
             )
 
