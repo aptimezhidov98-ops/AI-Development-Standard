@@ -106,10 +106,12 @@ Evidence verification reads the manifest, run/final metadata, and hashed artifac
 Workspace diff collection treats directory-walk metadata as advisory only. Regular-file contents are reopened through the same descriptor-relative, no-follow reader used for protected evidence files. If a candidate swaps a file for a symlink between classification and opening, diff collection fails closed rather than reading the symlink target. This reduces a filesystem race; it does not make candidate execution a security sandbox.
 
 
-### Acceptance result-handler integrity
+### Acceptance result-handler and discovery integrity
 
-The runner captures trusted `unittest.TestResult` and `TextTestResult` methods before importing candidate-controlled modules. Acceptance execution uses a guarded result class that records outcomes through those captured methods rather than dynamically resolving result handlers from mutable `unittest` classes. Before each result callback, after each test, and after the suite completes, the runner checks the protected unittest runner/result methods. A detected change stops the suite and returns a non-zero `ACCEPTANCE_EXECUTION_ABORTED` result; it can never produce `HARNESS_PASS`.
+The runner captures trusted `unittest.TestResult`, `TextTestResult`, and `TestLoader` methods before importing candidate-controlled modules. The guarded result class initializes itself through the captured `TextTestResult.__init__` reference and records outcomes through captured result methods rather than dynamically resolving mutable handlers. Before each result callback, after each test, and after the suite completes, the runner checks protected unittest runner/result methods.
 
-A regression test changes `TextTestResult.addFailure` from inside the candidate function during a real test, then causes a failing assertion. The guarded result detects the change before accepting the failure callback and aborts the run.
+The runner also snapshots critical `TestLoader` class methods and the corresponding methods on `unittest.defaultTestLoader` before discovery. It checks them immediately after discovery and during acceptance execution. A detected change stops acceptance and returns a non-zero `ACCEPTANCE_EXECUTION_ABORTED` result; it can never produce `HARNESS_PASS`.
 
-This is defense-in-depth for the known result-handler mutation path, not a sandbox. Arbitrary code in the same process can still interfere with other process state, and a sufficiently hostile candidate may attempt transient changes or other unguarded runtime manipulation. Run only trusted fixtures and use an OS-level sandbox for genuinely untrusted code.
+Regression tests attempt to replace `TextTestResult.addFailure` and `TextTestResult.__init__` during candidate execution, and to replace `TestLoader.loadTestsFromModule` plus `defaultTestLoader.getTestCaseNames` during discovery. The runner must reject each modified runtime before accepting a successful result.
+
+This is defense-in-depth for the known result-handler and loader-mutation paths, not a sandbox. Arbitrary code in the same process can still interfere with other process state, and a sufficiently hostile candidate may attempt transient changes or other unguarded runtime manipulation. Run only trusted fixtures and use an OS-level sandbox for genuinely untrusted code.
