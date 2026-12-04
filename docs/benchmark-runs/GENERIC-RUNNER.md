@@ -80,3 +80,9 @@ Runner не запускает ChatGPT, Copilot, Claude Code или Gemini CLI �
 
 
 **Граница защиты артефактов:** prepare-stage fingerprint и итоговый `evidence-manifest.json` обнаруживают случайную порчу и изменение отдельных файлов доказательств. Они не являются цифровой подписью и не защищают от атакующего, который имеет запись в каталог артефактов и может согласованно переписать также `run.json` и контрольные суммы. Для независимого подтверждения сохраните SHA-256 `evidence-manifest.json` во внешнем доверенном месте или подпишите его ключом, недоступным проверяемому агенту. Сам runner не может обеспечить такую границу доверия при запуске всех процессов от одного пользователя.
+
+#### Protected-file and filesystem-object checks
+
+Protected-file fingerprints are read through descriptor-relative opens with no-follow flags on platforms that support them. Every path component is opened without following symlinks, and the final descriptor must refer to a regular file. Platforms without these primitives use a documented best-effort fallback and do not provide the same race-resistant guarantee.
+
+The workspace diff records symbolic links and special filesystem objects (for example FIFOs) by type instead of silently omitting them or attempting to read them. This is an integrity inventory, not an operating-system sandbox.
