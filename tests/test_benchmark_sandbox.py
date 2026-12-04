@@ -334,6 +334,7 @@ print("PASS: nested user namespace creation is blocked")
 
     def test_candidate_runs_as_unprivileged_uid_and_can_write_workspace(self):
         script = """
+import errno
 import os
 from pathlib import Path
 
@@ -344,15 +345,17 @@ if os.getgid() != 65534 or os.getegid() != 65534:
 
 try:
     os.setuid(0)
-except PermissionError:
-    pass
+except OSError as error:
+    if error.errno not in (errno.EPERM, errno.EINVAL):
+        raise
 else:
     raise SystemExit("FAIL: candidate can switch to UID 0")
 
 try:
     os.setgid(0)
-except PermissionError:
-    pass
+except OSError as error:
+    if error.errno not in (errno.EPERM, errno.EINVAL):
+        raise
 else:
     raise SystemExit("FAIL: candidate can switch to GID 0")
 
