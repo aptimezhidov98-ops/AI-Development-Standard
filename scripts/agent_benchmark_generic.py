@@ -980,7 +980,7 @@ def prepare(args: argparse.Namespace) -> int:
                 or baseline.returncode != config["expected_baseline_exit_code"]
                 or len(matched) != len(config["baseline_required_patterns"]) or status_errors):
             run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
-            run.update({"status": "BLOCKED", "evidence_complete": True,
+            run.update({"status": "BLOCKED", "evidence_complete": False,
                         "integrity_errors": ["Baseline did not match its configured failure contract"
                                              + (" (timeout)" if getattr(baseline, "timed_out", False) else "")]
                                              + status_errors})
