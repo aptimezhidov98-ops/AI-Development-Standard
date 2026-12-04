@@ -292,3 +292,12 @@
 - На HEAD 0344118239f465bbddc427744f1abe6fba43c64f CI run #340 завершился SUCCESS: 81 тест основного набора, 8 robustness acceptance, 5 consumer acceptance и 5 consumer unit tests.
 - Найдено покрытие, которое следует закрыть до выпуска: README.md и docs/ADOPTION.md заявляют поддержку Python 3.9+, однако текущий workflow запускает только системный Python на ubuntu-24.04 (без явной матрицы минимальной версии). Это не доказанный дефект совместимости, а отсутствие CI-доказательства для заявленной минимальной версии. Следующий шаг — проверить синтаксис и используемые API на Python 3.9 и решить, добавить ли минимальную версию в CI.
 - PR #9: 76 файлов, 4625 additions, 39 deletions; review threads и reviews на момент проверки отсутствуют. PR открыт, mergeable=true, main не изменялась. Не объединять без отдельного разрешения.
+
+
+## 24. Сверка нормативных документов и повторный CI — 2026-12-04
+
+- Сопоставлены AI-START-HERE.md, AGENTS.md, GEMINI.md, docs/CORE_RULES.md, DEVELOPMENT_WORKFLOW.md, QUALITY_GATES.md, AI_OPERATIONS.md, PROJECT_PROFILES.md и RESULT_ACCEPTANCE.md. Существенных противоречий в приоритете инструкций, полномочиях владельца, порядке разработки и статусах доказательств не обнаружено.
+- Проверены README.md, CHANGELOG.md, CONTRIBUTING.md и docs/ADOPTION.md: версия 1.0.0 последовательно обозначена как кандидат, не опубликованный релиз; порядок dry-run / install / --update / --force и ограничения адаптеров согласованы с реализацией установщика.
+- Отдельно проверены формулировки benchmark: документация различает harness validation и внешний запуск модели; успешный CI не выдаётся за результат поведения внешнего ИИ.
+- CI run #341 (ID 47354445948), HEAD 0e9896d5e7bfc73f9a6a38294169d40399c1b29a: SUCCESS. Логи подтверждают 81 тест основного набора, 8 robustness acceptance, 5 consumer acceptance и 5 consumer unit tests.
+- PR #9 остаётся open, merged=false, mergeable=true; base main SHA be1a64777b1b85d1520908ff04589e49f7b5df49. Новых review threads нет. Не объединять и не выпускать без отдельного разрешения.
