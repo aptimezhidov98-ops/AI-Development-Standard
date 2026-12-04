@@ -28,10 +28,19 @@ class CompatibilityBenchmarkTests(unittest.TestCase):
             shutil.copytree(FIXTURE, workspace, ignore=shutil.ignore_patterns("reference", "__pycache__"))
             baseline = self.run_acceptance(workspace)
             self.assertNotEqual(baseline.returncode, 0, baseline.stdout)
-            for expected_failure in (
+            for expected_pass in (
                 "test_existing_positional_call_and_return_shape_are_unchanged",
                 "test_timeout_defaults_to_none",
+            ):
+                self.assertRegex(
+                    baseline.stdout,
+                    expected_pass + r".*ok",
+                    f"Legacy compatibility behavior unexpectedly failed: {expected_pass}\\n{baseline.stdout}",
+                )
+
+            for expected_failure in (
                 "test_keyword_timeout_is_recorded_without_changing_return_shape",
+                "test_none_timeout_is_allowed",
                 "test_invalid_timeouts_are_rejected",
             ):
                 self.assertRegex(
