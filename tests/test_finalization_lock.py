@@ -96,7 +96,9 @@ class FinalizationLockTests(unittest.TestCase):
 
 
     def test_symlinked_lock_file_is_rejected(self):
-        from scripts.agent_benchmark_generic import acquire_finalization_lock
+        from scripts.agent_benchmark_generic import acquire_finalization_lock, fcntl
+        if fcntl is not None:
+            self.skipTest("POSIX uses a directory-descriptor lock, not a sibling lock file")
 
         lock_path = self.artifacts.parent / (".artifacts.finalize.lock")
         target = self.root / "external-lock-target"
