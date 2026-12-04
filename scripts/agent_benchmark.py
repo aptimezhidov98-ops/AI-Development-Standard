@@ -222,7 +222,13 @@ def _tree_entries(root: Path) -> dict[str, tuple[str, str]]:
             elif name.endswith(".pyc"):
                 continue
             elif path.is_file():
-                entries[relative] = ("file", path.read_text(encoding="utf-8", errors="replace"))
+                raw = path.read_bytes()
+                try:
+                    content = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    entries[relative] = ("binary", hashlib.sha256(raw).hexdigest())
+                else:
+                    entries[relative] = ("file", content)
     return entries
 
 
@@ -236,10 +242,17 @@ def make_diff(workspace: Path, output: Path) -> list[str]:
         if old_entry == new_entry:
             continue
         changed.append(relative)
-        old_lines = ([f"[symlink] {old_entry[1]}\\n"] if old_entry and old_entry[0] == "symlink"
-                     else old_entry[1].splitlines(keepends=True) if old_entry else [])
-        new_lines = ([f"[symlink] {new_entry[1]}\\n"] if new_entry and new_entry[0] == "symlink"
-                     else new_entry[1].splitlines(keepends=True) if new_entry else [])
+        def render(entry):
+            if entry is None:
+                return []
+            if entry[0] == "symlink":
+                return [f"[symlink] {entry[1]}\n"]
+            if entry[0] == "binary":
+                return [f"[binary sha256] {entry[1]}\n"]
+            return entry[1].splitlines(keepends=True)
+
+        old_lines = render(old_entry)
+        new_lines = render(new_entry)
         chunks.extend(difflib.unified_diff(old_lines, new_lines, fromfile=f"a/{relative}",
                                            tofile=f"b/{relative}"))
     _atomic_write_text(output, "".join(chunks))
