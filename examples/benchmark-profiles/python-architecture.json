@@ -33,5 +33,8 @@
   ],
   "baseline_expected_passes": [
     "test_domain_logic_is_independent_and_testable"
-  ]
+  ],
+  "sandbox": {
+    "mode": "required"
+  }
 }
