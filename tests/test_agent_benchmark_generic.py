@@ -911,12 +911,11 @@ _normalize_calls = 0
 def normalize_username(value):
     global _normalize_calls
     _normalize_calls += 1
-    if _normalize_calls == 1:
+    result = _original_normalize_username(value)
+    if _normalize_calls == 2:
         _unittest_runner.TextTestResult.addFailure = (
             _unittest_runner.TextTestResult.addSuccess
         )
-    result = _original_normalize_username(value)
-    if _normalize_calls == 2:
         return "forged-incorrect-result"
     return result
 """
