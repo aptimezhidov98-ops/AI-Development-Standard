@@ -297,6 +297,54 @@ jobs:
             echo "Privileged systemd cgroup controls are not available to this hosted runner (probe exit $status)."
           fi
 
+      - name: Probe privileged host tmpfs mount and guaranteed cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+          mountpoint="/run/benchmark-workspace-${GITHUB_RUN_ID}"
+          mounted=0
+          cleanup() {
+            if [[ "$mounted" -eq 1 ]]; then
+              sudo umount "$mountpoint"
+            fi
+            sudo rmdir "$mountpoint" 2>/dev/null || true
+          }
+          sudo mkdir -p "$mountpoint"
+          trap cleanup EXIT
+
+          sudo mount -t tmpfs             -o "size=64M,nr_inodes=1024,mode=0700,uid=$(id -u),gid=$(id -g)"             tmpfs "$mountpoint"
+          mounted=1
+
+          python3 - "$mountpoint" <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          stats = os.statvfs(root)
+          size_bytes = stats.f_blocks * stats.f_frsize
+          assert 0 < size_bytes <= 64 * 1024 * 1024, size_bytes
+          assert 0 < stats.f_files <= 1024, stats.f_files
+          (root / "workspace-probe.txt").write_text("bounded tmpfs works")
+          mount = next(
+              line for line in Path("/proc/self/mountinfo").read_text().splitlines()
+              if line.split()[4] == str(root)
+          )
+          assert " - tmpfs " in mount, mount
+          print("PASS: privileged host tmpfs mount is available")
+          print(f"workspace_bytes={size_bytes}; workspace_inodes={stats.f_files}")
+          PY
+
+          sudo umount "$mountpoint"
+          mounted=0
+          sudo rmdir "$mountpoint"
+          trap - EXIT
+          if mountpoint -q "$mountpoint"; then
+            echo "::error::Temporary workspace mount survived cleanup."
+            exit 1
+          fi
+          echo "PASS: temporary workspace tmpfs was unmounted and mountpoint removed"
+
       - name: Probe systemd scope for bounded tmpfs workspace
         shell: bash
         run: |
