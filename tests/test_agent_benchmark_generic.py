@@ -257,6 +257,23 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("started", (self.artifacts / "baseline.stdout.txt").read_text(encoding="utf-8"))
 
 
+
+    def test_run_identity_metadata_is_bound_to_prepared_evidence(self):
+        self.prepare()
+        run_path = self.artifacts / "run.json"
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        run["agent"] = "forged-agent"
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+        self.assertIn("prepared evidence changed", finalized.stderr)
+        self.assertFalse((self.artifacts / "final.json").exists())
+
     def test_tampered_fixture_and_rewritten_pre_run_manifest_are_rejected(self):
         self.prepare()
         target = self.workspace / "acceptance_tests/test_username.py"
