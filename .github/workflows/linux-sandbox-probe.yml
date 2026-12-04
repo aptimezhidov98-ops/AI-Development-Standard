@@ -4,13 +4,18 @@ on:
   push:
     branches:
       - feat/linux-bwrap-sandbox-probe
+      - feat/linux-bwrap-runner-integration
     paths:
       - ".github/workflows/linux-sandbox-probe.yml"
       - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
+      - "scripts/agent_benchmark_generic.py"
+      - "tests/test_benchmark_sandbox.py"
   pull_request:
     paths:
       - ".github/workflows/linux-sandbox-probe.yml"
       - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
+      - "scripts/agent_benchmark_generic.py"
+      - "tests/test_benchmark_sandbox.py"
   workflow_dispatch:
 
 permissions:
@@ -202,3 +207,7 @@ jobs:
             exit 1
           fi
           echo "PASS: timeout terminated the sandbox and its descendant"
+
+
+      - name: Test the benchmark runner's required Bubblewrap mode
+        run: python3 -m unittest discover -s tests -p test_benchmark_sandbox.py -v
