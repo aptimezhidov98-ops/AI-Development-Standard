@@ -84,6 +84,9 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
     expected = config["expected_baseline_exit_code"]
     if type(expected) is not int or expected == 0:
         raise ValueError("expected_baseline_exit_code must be a non-zero integer")
+    environment = config.get("environment", {})
+    if not isinstance(environment, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in environment.items()):
+        raise ValueError("environment must be a string-to-string object")
     timeout = config.get("timeout_seconds", 300)
     if type(timeout) is not int or not 1 <= timeout <= 3600:
         raise ValueError("timeout_seconds must be an integer from 1 to 3600")
@@ -129,6 +132,17 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
         if key in os.environ:
             env[key] = os.environ[key]
+    extra_env = config.get("environment", {})
+    if not isinstance(extra_env, dict):
+        raise ValueError("environment must be a string-to-string object")
+    for key, value in extra_env.items():
+        if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key)
+                or key in {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"}):
+            raise ValueError("invalid or reserved environment variable: " + str(key))
+        if not isinstance(value, str):
+            raise ValueError("environment values must be strings")
+        value = value.replace("{workspace}", str(workspace)).replace("{fixture}", str(workspace))
+        env[key] = value
     return subprocess.run(command, cwd=workspace, env=env, shell=False, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           check=False, timeout=config.get("timeout_seconds", 300))
