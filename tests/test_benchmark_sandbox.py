@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.agent_benchmark_generic import load_config, prepare, run_command
+from scripts.agent_benchmark_generic import acquire_finalization_lock, load_config, prepare, run_command
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -647,6 +647,71 @@ print("PASS: RLIMIT_NPROC stopped process creation at the configured ceiling")
             marker.exists(),
             "detached descendant survived systemd scope cleanup after output overflow",
         )
+
+
+class FinalizationLockTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.artifacts = Path(self.temp.name) / "artifacts"
+        self.artifacts.mkdir()
+
+    def _lock_process_code(self):
+        return (
+            "import sys, time; "
+            "from pathlib import Path; "
+            "from scripts.agent_benchmark_generic import acquire_finalization_lock; "
+            "try:\n"
+            " fd = acquire_finalization_lock(Path(sys.argv[1]))\n"
+            "except RuntimeError as error:\n"
+            " print('BUSY: ' + str(error), flush=True); raise SystemExit(3)\n"
+            "print('LOCKED', flush=True); "
+            "time.sleep(30); "
+            "import os; os.close(fd)"
+        )
+
+    def test_exclusive_lock_blocks_a_second_process_and_releases_after_crash(self):
+        code = self._lock_process_code()
+        holder = subprocess.Popen(
+            [sys.executable, "-c", code, str(self.artifacts)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(lambda: holder.poll() is None and holder.kill())
+        self.assertEqual(holder.stdout.readline().strip(), "LOCKED")
+
+        contender = subprocess.run(
+            [sys.executable, "-c", code, str(self.artifacts)],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(contender.returncode, 3, contender.stdout + contender.stderr)
+        self.assertIn("BUSY:", contender.stdout)
+
+        holder.kill()
+        holder.wait(timeout=5)
+
+        recovered = subprocess.Popen(
+            [sys.executable, "-c", code, str(self.artifacts)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(lambda: recovered.poll() is None and recovered.kill())
+        self.assertEqual(recovered.stdout.readline().strip(), "LOCKED")
+        recovered.kill()
+        recovered.wait(timeout=5)
+
+    def test_lock_rejects_a_symlink_artifacts_directory(self):
+        link = Path(self.temp.name) / "artifacts-link"
+        link.symlink_to(self.artifacts, target_is_directory=True)
+        with self.assertRaisesRegex((OSError, ValueError), "symbolic|symlink|not a directory"):
+            acquire_finalization_lock(link)
 
 
 if __name__ == "__main__":
