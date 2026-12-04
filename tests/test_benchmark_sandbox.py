@@ -117,6 +117,7 @@ class BubblewrapRunnerIntegrationTests(unittest.TestCase):
             "assert resource.getrlimit(resource.RLIMIT_AS)[0] <= 2 * 1024**3; "
             "assert resource.getrlimit(resource.RLIMIT_FSIZE)[0] <= 64 * 1024**2; "
             "assert resource.getrlimit(resource.RLIMIT_NOFILE)[0] <= 128; "
+            "assert resource.getrlimit(resource.RLIMIT_NPROC)[0] <= 128; "
             "print('x' * 20000)"
         )
         config = self.config(script)
@@ -349,6 +350,50 @@ print("PASS: candidate uses unprivileged UID/GID and retains private writes")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("PASS: candidate uses unprivileged UID/GID and retains private writes", result.stdout)
         self.assertTrue((self.workspace / "unprivileged-write-check.txt").is_file())
+
+
+    def test_required_mode_enforces_process_count_limit(self):
+        script = """
+import errno
+import os
+import signal
+import time
+
+children = []
+fork_error = None
+try:
+    for _ in range(140):
+        try:
+            pid = os.fork()
+        except OSError as error:
+            fork_error = error.errno
+            break
+        if pid == 0:
+            time.sleep(10)
+            os._exit(0)
+        children.append(pid)
+finally:
+    for pid in children:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    for pid in children:
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+
+if fork_error != errno.EAGAIN:
+    raise SystemExit("FAIL: process creation was not stopped by RLIMIT_NPROC")
+if not 1 <= len(children) < 128:
+    raise SystemExit("FAIL: unexpected child process count: " + str(len(children)))
+
+print("PASS: RLIMIT_NPROC stopped process creation at the configured ceiling")
+"""
+        result = run_command(self.config(script), self.workspace)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("PASS: RLIMIT_NPROC stopped process creation at the configured ceiling", result.stdout)
 
 
 if __name__ == "__main__":
