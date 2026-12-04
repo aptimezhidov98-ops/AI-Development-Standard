@@ -865,7 +865,8 @@ def finalize(args: argparse.Namespace) -> int:
         artifacts = external_dir(args.artifacts, "artifacts")
         lock_fd = acquire_finalization_lock(artifacts)
         try:
-            return _finalize_locked(args)
+            pinned_fd = lock_fd if fcntl is not None and hasattr(os, "O_DIRECTORY") else None
+            return _finalize_locked(args, artifacts, pinned_fd)
         finally:
             os.close(lock_fd)
     except (OSError, ValueError, RuntimeError) as error:
@@ -873,27 +874,39 @@ def finalize(args: argparse.Namespace) -> int:
         return 2
 
 
-def _finalize_locked(args: argparse.Namespace) -> int:
+def _finalize_locked(
+    args: argparse.Namespace,
+    artifacts: Path | None = None,
+    artifacts_fd: int | None = None,
+) -> int:
     try:
         config, fixture, config_hash = load_config(args.config)
-        workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
-        validate_artifacts(artifacts, True)
-        if {p.name for p in artifacts.iterdir()} != set(ARTIFACT_FILES[:6]):
+        workspace = external_dir(args.workspace, "workspace")
+        artifacts = artifacts if artifacts is not None else external_dir(args.artifacts, "artifacts")
+        validate_artifacts(artifacts, True, root_fd=artifacts_fd)
+        entries = set(os.listdir(artifacts_fd)) if artifacts_fd is not None else {
+            path.name for path in artifacts.iterdir()
+        }
+        if entries != set(ARTIFACT_FILES[:6]):
             raise ValueError("unexpected or missing entries in prepared artifacts")
-        run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+        run = json.loads(read_protected_text(artifacts, "run.json", root_fd=artifacts_fd))
         if not isinstance(run, dict) or run.get("status") != "PREPARED":
             raise ValueError("run metadata is invalid or not PREPARED")
         expected_prepare_seal = run.get("prepare_evidence_sha256")
         if (not isinstance(expected_prepare_seal, str)
                 or not re.fullmatch(r"[0-9a-f]{64}", expected_prepare_seal)
-                or prepared_evidence_hash(artifacts, run_identity(run)) != expected_prepare_seal):
+                or prepared_evidence_hash(artifacts, run_identity(run), root_fd=artifacts_fd) != expected_prepare_seal):
             raise ValueError("prepared evidence changed after handoff; refusing finalization")
+        config_digest = (
+            hash_protected_file(artifacts, "config.json", root_fd=artifacts_fd)
+            if artifacts_fd is not None else sha256(artifacts / "config.json")
+        )
         if (run.get("workspace") != str(workspace) or run.get("artifacts") != str(artifacts)
                 or run.get("source_fixture") != str(fixture) or run.get("config_sha256") != config_hash
-                or sha256(artifacts / "config.json") != config_hash):
+                or config_digest != config_hash):
             raise ValueError("workspace, fixture, or benchmark config differs from prepared run")
-        baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
-        baseline_output = (artifacts / "baseline.stdout.txt").read_text(encoding="utf-8")
+        baseline = json.loads(read_protected_text(artifacts, "baseline.json", root_fd=artifacts_fd))
+        baseline_output = read_protected_text(artifacts, "baseline.stdout.txt", root_fd=artifacts_fd)
         if (not isinstance(baseline, dict) or baseline.get("expected_exit_code") != config["expected_baseline_exit_code"]
                 or baseline.get("exit_code") != config["expected_baseline_exit_code"]
                 or baseline.get("timed_out") is not False
@@ -902,7 +915,7 @@ def _finalize_locked(args: argparse.Namespace) -> int:
                 or not re.search(rf"(?m)^Ran {len(config['baseline_expected_failures']) + len(config['baseline_expected_passes'])} tests? in ", baseline_output)):
             raise ValueError("baseline evidence does not satisfy configured failure contract")
 
-        before = json.loads((artifacts / "manifest-before.json").read_text(encoding="utf-8"))
+        before = json.loads(read_protected_text(artifacts, "manifest-before.json", root_fd=artifacts_fd))
         if not isinstance(before, dict) or before.get("schema_version") != 1 or not isinstance(before.get("files"), dict):
             raise ValueError("pre-run manifest schema is invalid")
         before_final = manifest(workspace, config["protected_files"])
@@ -913,7 +926,7 @@ def _finalize_locked(args: argparse.Namespace) -> int:
         # If the process crashes, a retry sees FINALIZING and cannot execute tests twice.
         run["status"] = "FINALIZING"
         run["finalization_started_at_ns"] = time.time_ns()
-        write_json(artifacts / "run.json", run)
+        write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
 
         if errors:
             after = before_final
@@ -941,26 +954,31 @@ def _finalize_locked(args: argparse.Namespace) -> int:
                 errors.append("post-acceptance integrity check failed: " + str(integrity_error))
                 final["integrity_error"] = str(integrity_error)
         try:
-            current_prepare_seal = prepared_evidence_hash(artifacts, run_identity(run))
+            current_prepare_seal = prepared_evidence_hash(artifacts, run_identity(run), root_fd=artifacts_fd)
             if current_prepare_seal != expected_prepare_seal:
                 errors.append("prepared evidence changed during acceptance execution")
         except (OSError, ValueError) as evidence_error:
             errors.append("prepared evidence integrity check failed after acceptance: " + str(evidence_error))
 
-        write_json(artifacts / "manifest-after.json", after)
-        atomic_write(artifacts / "final.stdout.txt", final_output)
-        write_json(artifacts / "final.json", final)
-        changed = make_diff(fixture, workspace, artifacts / "result.diff")
+        write_json(artifacts / "manifest-after.json", after, directory_fd=artifacts_fd)
+        atomic_write(artifacts / "final.stdout.txt", final_output, directory_fd=artifacts_fd)
+        write_json(artifacts / "final.json", final, directory_fd=artifacts_fd)
+        changed = make_diff(fixture, workspace, artifacts / "result.diff", output_dir_fd=artifacts_fd)
         run.update({"changed_files": changed, "integrity_errors": errors,
                     "final_exit_code": final["exit_code"], "tests_skipped": final["skipped"]})
         run["status"] = "BLOCKED" if errors else ("HARNESS_PASS" if final["exit_code"] == 0 and not final.get("acceptance_errors") else "FAIL")
         run["evidence_complete"] = True
-        write_json(artifacts / "run.json", run)
-        hashes = {name: sha256(artifacts / name) for name in ARTIFACT_FILES}
+        write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+        hashes = {
+            name: hash_protected_file(artifacts, name, root_fd=artifacts_fd)
+            for name in ARTIFACT_FILES
+        }
         write_json(artifacts / "evidence-manifest.json", {"schema_version": 1, "algorithm": "sha256",
-                    "manifest_excludes_itself": True, "files": hashes})
+                    "manifest_excludes_itself": True, "files": hashes}, directory_fd=artifacts_fd)
         print("Status: " + run["status"])
-        print("Evidence manifest SHA-256: " + sha256(artifacts / "evidence-manifest.json"))
+        print("Evidence manifest SHA-256: " + hashlib.sha256(
+            read_protected_file(artifacts, "evidence-manifest.json", root_fd=artifacts_fd)
+        ).hexdigest())
         print("Changed files: " + (", ".join(changed) if changed else "(none)"))
         if errors:
             print("Protected files changed: " + ", ".join(errors), file=sys.stderr)
