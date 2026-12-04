@@ -89,7 +89,7 @@ EXTRA_REQUIRED = [
 ]
 
 
-LINK_CHECK_ROOTS = ("README.md", "AGENTS.md", "AI-START-HERE.md", "docs", "templates")
+LINK_CHECK_ROOTS = ("README.md", "AGENTS.md", "GEMINI.md", "CONTRIBUTING.md", "CHANGELOG.md", "AI-START-HERE.md", "docs", "templates")
 
 
 def markdown_sources():
@@ -108,7 +108,10 @@ def validate_local_links():
     for source in markdown_sources():
         content = code_fence.sub("", source.read_text(encoding="utf-8"))
         for match in pattern.finditer(content):
-            destination = match.group(1).strip().split(maxsplit=1)[0]
+            parts = match.group(1).strip().split(maxsplit=1)
+            if not parts:
+                continue
+            destination = parts[0]
             if destination.startswith("<") and destination.endswith(">"):
                 destination = destination[1:-1]
             parsed = urlsplit(destination)
