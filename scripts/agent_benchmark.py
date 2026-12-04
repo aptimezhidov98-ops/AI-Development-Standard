@@ -152,14 +152,69 @@ def make_diff(workspace: Path, output: Path) -> list[str]:
     output.write_text("".join(chunks), encoding="utf-8")
     return changed
 
+def _baseline_evidence_is_valid(artifacts: Path) -> bool:
+    """Require the exact expected red baseline before accepting a model run."""
+    try:
+        baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
+        output = (artifacts / "baseline.stdout.txt").read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return False
+    failed = {
+        name for name in EXPECTED_FAILURES
+        if re.search(r"^(?:FAIL|ERROR): " + re.escape(name) + r" \(", output, re.MULTILINE)
+    }
+    return (
+        baseline.get("command") == TEST_COMMAND
+        and baseline.get("expected") == "FAIL"
+        and isinstance(baseline.get("exit_code"), int)
+        and baseline["exit_code"] != 0
+        and "Ran 8 tests" in output
+        and "FAILED (" in output
+        and failed == set(EXPECTED_FAILURES)
+    )
+
+
 def finalize(args: argparse.Namespace) -> int:
-    workspace = args.workspace.expanduser().absolute()
-    artifacts = args.artifacts.expanduser().absolute()
+    try:
+        workspace = _external_directory(args.workspace, "Workspace")
+        artifacts = _external_directory(args.artifacts, "Artifacts")
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    if workspace == artifacts or workspace in artifacts.parents or artifacts in workspace.parents:
+        print("Workspace and artifacts must be separate, non-nested directories.", file=sys.stderr)
+        return 2
+
     run_file, before_file = artifacts / "run.json", artifacts / "manifest-before.json"
     if not workspace.is_dir() or not run_file.is_file() or not before_file.is_file():
         print("Missing prepared workspace or required evidence files.", file=sys.stderr)
         return 2
     run = json.loads(run_file.read_text(encoding="utf-8"))
+    if run.get("status") != "PREPARED":
+        print("This benchmark run is not in PREPARED state.", file=sys.stderr)
+        return 2
+    try:
+        recorded_workspace = Path(run["workspace"]).expanduser().resolve()
+        recorded_artifacts = Path(run["artifacts"]).expanduser().resolve()
+        recorded_fixture = Path(run["source_fixture"]).expanduser().resolve()
+    except (KeyError, TypeError, OSError, ValueError):
+        print("Prepared run metadata is incomplete or invalid.", file=sys.stderr)
+        return 2
+    if (recorded_workspace != workspace or recorded_artifacts != artifacts
+            or recorded_fixture != FIXTURE.resolve()):
+        print("Workspace, artifacts, or source fixture do not match the prepared run.", file=sys.stderr)
+        return 2
+
+    if not _baseline_evidence_is_valid(artifacts):
+        run["status"] = "BLOCKED"
+        run["evidence_complete"] = False
+        run["integrity_errors"] = [
+            "Baseline evidence is missing or does not show all eight expected acceptance-test failures."
+        ]
+        write_json(run_file, run)
+        print("Status: BLOCKED — expected baseline evidence was not verified.", file=sys.stderr)
+        return 1
+
     before = json.loads(before_file.read_text(encoding="utf-8"))
     try:
         after = manifest(workspace)

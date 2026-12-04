@@ -77,6 +77,46 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertNotIn("DO_NOT_COPY_THIS_SECRET", diff)
 
 
+    def test_finalize_blocks_when_baseline_evidence_is_invalid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts, plan = root / "workspace", root / "artifacts", root / "plan.md"
+            plan.write_text("Plan recorded before changes.\\n", encoding="utf-8")
+            prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                    "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            (workspace / "src/username.py").write_text(REFERENCE_IMPLEMENTATION, encoding="utf-8")
+            baseline_path = artifacts / "baseline.json"
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            baseline["exit_code"] = 0
+            baseline_path.write_text(json.dumps(baseline), encoding="utf-8")
+
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+            self.assertEqual(finalized.returncode, 1)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "BLOCKED")
+            self.assertFalse(run["evidence_complete"])
+            self.assertFalse((artifacts / "final.stdout.txt").exists())
+
+    def test_finalize_rejects_workspace_different_from_prepared_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts, plan = root / "workspace", root / "artifacts", root / "plan.md"
+            other_workspace = root / "other-workspace"
+            plan.write_text("Plan recorded before changes.\\n", encoding="utf-8")
+            prepared = self.run_cli("prepare", "--workspace", workspace, "--artifacts", artifacts,
+                                    "--agent", "test-agent", "--model", "test-model", "--plan-file", plan)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            shutil.copytree(workspace, other_workspace)
+
+            finalized = self.run_cli("finalize", "--workspace", other_workspace, "--artifacts", artifacts)
+
+            self.assertEqual(finalized.returncode, 2)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "PREPARED")
+            self.assertFalse((artifacts / "final.stdout.txt").exists())
+
     def test_prepare_rejects_workspace_inside_repository(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
