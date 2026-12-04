@@ -77,6 +77,26 @@ class SandboxBackendContractTests(unittest.TestCase):
         with self.assertRaises(InvalidLifecycleError):
             self.backend.cleanup(handle)
 
+    def test_policy_rejects_invalid_resource_limits_and_duplicate_capabilities(self):
+        with self.assertRaises(ValueError):
+            SandboxPolicy(memory_bytes=0)
+        with self.assertRaises(ValueError):
+            SandboxPolicy(required_capabilities=("network_isolation", "network_isolation"))
+        with self.assertRaises(ValueError):
+            SandboxPolicy(network_enabled=True, required_capabilities=("process_isolation",))
+
+    def test_execution_request_requires_tuple_argv_and_freezes_environment(self):
+        with self.assertRaises(ValueError):
+            ExecutionRequest(argv="python", workspace=Path("/tmp/work"))
+        environment = {"LANG": "C"}
+        request = ExecutionRequest(
+            argv=("python",), workspace=Path("/tmp/work"), environment=environment
+        )
+        environment["LANG"] = "changed"
+        self.assertEqual(request.environment["LANG"], "C")
+        with self.assertRaises(TypeError):
+            request.environment["LANG"] = "mutated"
+
     def test_execution_request_rejects_shell_like_empty_and_nul_argv(self):
         with self.assertRaises(ValueError):
             ExecutionRequest(argv=(), workspace=Path("/tmp/work"))
