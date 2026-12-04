@@ -525,12 +525,12 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         process.wait()
         rendered = output.decode("utf-8", errors="replace")
         if timed_out:
-            rendered += f"\\n[benchmark command timed out after {timeout} seconds]\\n"
+            rendered += f"\n[benchmark command timed out after {timeout} seconds]\n"
             result = subprocess.CompletedProcess(command, 124, stdout=rendered)
             result.timed_out = True
             return result
         if output_exceeded:
-            rendered += f"\\n[benchmark output exceeded {output_limit} bytes; process tree terminated]\\n"
+            rendered += f"\n[benchmark output exceeded {output_limit} bytes; process tree terminated]\n"
             result = subprocess.CompletedProcess(command, 125, stdout=rendered)
             result.output_exceeded = True
             return result
