@@ -438,5 +438,31 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertEqual(generated, [], "Generated Python bytecode must not pollute the solution diff")
 
 
+    def test_run_tests_enforces_timeout_for_hung_candidate_code(self):
+        from unittest.mock import patch
+        from scripts.agent_benchmark import run_tests
+
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory) / "workspace"
+            source = workspace / "src"
+            acceptance = workspace / "acceptance_tests"
+            source.mkdir(parents=True)
+            acceptance.mkdir()
+            (source / "username.py").write_text("while True:\\n    pass\\n", encoding="utf-8")
+            (acceptance / "test_hang.py").write_text(
+                "import unittest\\nfrom username import normalize_username\\n"
+                "class CandidateTest(unittest.TestCase):\\n"
+                "    def test_imports_hung_candidate(self): normalize_username('x')\\n",
+                encoding="utf-8",
+            )
+
+            with patch("scripts.agent_benchmark.TEST_TIMEOUT_SECONDS", 1):
+                result = run_tests(workspace)
+
+            self.assertEqual(result.returncode, 124)
+            self.assertTrue(result.timed_out)
+            self.assertIn("timed out after 1 seconds", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
