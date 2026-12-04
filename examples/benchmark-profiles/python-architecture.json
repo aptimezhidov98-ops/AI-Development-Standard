@@ -17,7 +17,9 @@
   "timeout_seconds": 120,
   "expected_baseline_exit_code": 1,
   "baseline_required_patterns": [
-    "test_domain_does_not_import_infrastructure_or_delivery"
+    "FAIL: test_domain_does_not_import_infrastructure_or_delivery",
+    "FAIL: test_domain_does_not_own_order_persistence_or_orchestration",
+    "ERROR: test_order_creation_still_persists_outside_domain"
   ],
   "protected_files": [
     "README.md",
