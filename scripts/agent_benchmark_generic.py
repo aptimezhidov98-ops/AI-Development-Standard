@@ -523,6 +523,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                         except ProcessLookupError:
                             pass
         selector.close()
+        process.stdout.close()
         process.wait()
         rendered = output.decode("utf-8", errors="replace")
         if timed_out:
