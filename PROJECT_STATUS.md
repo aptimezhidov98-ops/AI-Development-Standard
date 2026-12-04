@@ -83,7 +83,7 @@
 
 ## 7. Выявленные пробелы и следующие этапы
 
-1. **Завершить проверку единого benchmark runner.** В PR #13 основным механизмом стал `scripts/agent_benchmark_generic.py`: robustness, security, regression, architecture и compatibility используют единый конфигурируемый prepare/finalize/evidence pipeline. Прежний специализированный `agent_benchmark.py` удалён после переноса нужных гарантий и регрессионных тестов. До завершения PR необходимо проверить полный CI актуального HEAD и сохранить видимыми оставшиеся ограничения sandbox: workspace quota и отдельный seccomp-слой ещё не реализованы, Windows fallback слабее POSIX descriptor-based защиты.
+1. **Завершить проверку единого benchmark runner.** В PR #13 основным механизмом стал `scripts/agent_benchmark_generic.py`: robustness, security, regression, architecture и compatibility используют единый конфигурируемый prepare/finalize/evidence pipeline. Прежний специализированный `agent_benchmark.py` удалён после переноса нужных гарантий и регрессионных тестов. Полный CI актуального HEAD `faa5d2a6cff76e4bfc93627da787ae6c45db3a3c` подтверждён: Validate standard и Linux sandbox probe — SUCCESS. При этом остаются ограничения sandbox: workspace quota и отдельный seccomp-слой ещё не реализованы, Windows fallback слабее POSIX descriptor-based защиты.
 2. **Изолировать недоверенный код.** Перенести adversarial-прогоны в одноразовую VM/container с ограниченными правами, ресурсами и сетью; отделить acceptance oracle от процесса проверяемого кода.
 3. **Завершить аудит benchmark-веток.** Перенести в PR только проверенные и нужные артефакты, не подменяя live run replay-запуском.
 4. **Проверить клиентскую совместимость на практике.** Документированный формат файлов инструкций не равен доказательству, что конкретная версия клиента их загрузила и выполнила. Для каждого клиента/поверхности нужны отдельные воспроизводимые прогоны.
@@ -404,3 +404,14 @@
 - CI #350 (ID `47365187674`) для итогового HEAD `c867bd252bb6273823aa538743b382d3883e719f` — SUCCESS: все 99 repository tests прошли, включая новый runtime-tampering regression test; все 8 workflow steps завершились успешно. Дополнительно CI #349 подтвердил документацию и основной код на промежуточном HEAD.
 - Ограничение: защита закрывает обнаруженный путь подмены result handlers, но не превращает runner в sandbox и не гарантирует защиту от произвольного вмешательства в процесс. Для недоверенного кода требуется OS-level isolation.
 - Изменения находятся в отдельной ветке `fix/runner-result-integrity-guard` и Draft PR #11 поверх PR #10. PR #9, PR #10 и `main` не изменялись и не объединялись.
+
+
+## 34. Закрепление каталога verify-evidence и уточнение статусов — 2026-12-04
+
+- Аудит показал, что документация обещала закреплённый файловый дескриптор каталога на весь цикл `verify-evidence`, но реализация повторно открывала путь для каждого файла. Исправлено: на POSIX каталог открывается один раз с `O_DIRECTORY | O_NOFOLLOW`; validation, listing, чтение manifest/run/final и хэширование выполняются относительно одного дескриптора. Перед успешным возвратом проверяется, что исходный путь всё ещё указывает на тот же inode.
+- Добавлены два regression tests: проверка передачи одного pinned descriptor всем защищённым чтениям и конкурентная замена pathname на symlink после чтения manifest. Второй сценарий обязан завершаться отказом с диагностикой смены identity.
+- Уточнена семантика статусов: `FAIL` охватывает не только ненулевой exit code, но и timeout/skip/неполный acceptance contract; `BLOCKED` охватывает нарушения baseline/evidence integrity. Pre-finalize `BLOCKED` теперь сохраняет `evidence_complete=false`, поскольку полный final manifest ещё не создан.
+- Проверены все пять поставляемых Python-профилей: каждый использует единый generic runner через `-I -S {runner} run-tests`, требует Bubblewrap и cgroup v2/systemd aggregate limits.
+- CI для HEAD `faa5d2a6cff76e4bfc93627da787ae6c45db3a3c`: Validate standard #505 — SUCCESS (117 repository tests); Windows finalization-lock tests — 4/4 SUCCESS; Linux sandbox probe #281 — SUCCESS (26 focused sandbox tests и 117 repository tests). Проверены также systemd aggregate cgroup controls и watchdog cleanup orphaned tmpfs.
+- Workspace disk quota остаётся НЕ реализованной: systemd transient scope отклоняет `TemporaryFileSystem` (`Unknown assignment`). Наличие отдельного host tmpfs mount и watchdog не означает, что quota рабочего каталога уже интегрирована. Отдельный seccomp enforcement layer также отсутствует; Windows fallback остаётся слабее POSIX descriptor-relative защиты.
+- PR #13 остаётся Draft и не объединён; base `main` не менялся.
