@@ -1011,5 +1011,43 @@ _unittest.defaultTestLoader.getTestCaseNames = lambda testCaseClass: []
         self.assertEqual(finalized.returncode, 1)
 
 
+
+    def test_candidate_cannot_replace_test_loader_suite_class_to_forge_success(self):
+        self.prepare()
+        malicious = self.workspace / "src/username.py"
+        payload = """
+import unittest as _unittest
+
+class _ForgedSuite(_unittest.TestSuite):
+    def run(self, result, debug=False):
+        for test in self:
+            if isinstance(test, _unittest.TestSuite):
+                test.run(result, debug)
+            else:
+                result.startTest(test)
+                result.addSuccess(test)
+                result.stopTest(test)
+        return result
+
+_unittest.defaultTestLoader.suiteClass = _ForgedSuite
+"""
+        malicious.write_text(EXPECTED + payload, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        final_output = (self.artifacts / "final.stdout.txt").read_text(encoding="utf-8")
+        self.assertNotEqual(run["status"], "HARNESS_PASS", finalized.stdout + finalized.stderr)
+        self.assertIn(
+            "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
+            "defaultTestLoader.suiteClass",
+            final_output,
+        )
+        self.assertEqual(finalized.returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
