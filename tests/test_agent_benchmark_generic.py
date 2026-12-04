@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from scripts.agent_benchmark_generic import make_diff, run_command
@@ -290,6 +291,29 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("prepared evidence changed", finalized.stderr)
         self.assertFalse((self.artifacts / "final.json").exists())
 
+
+
+
+    def test_manifest_detects_protected_file_mutation_during_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "protected.txt"
+            target.write_bytes(b"a" * (1024 * 1024))
+            from scripts.agent_benchmark_generic import manifest
+            original_read = os.read
+            changed = False
+
+            def mutate_after_first_read(fd, size):
+                nonlocal changed
+                data = original_read(fd, size)
+                if not changed:
+                    changed = True
+                    target.write_bytes(b"b" * (1024 * 1024))
+                return data
+
+            with mock.patch("scripts.agent_benchmark_generic.os.read", side_effect=mutate_after_first_read):
+                with self.assertRaisesRegex(ValueError, "changed while hashing"):
+                    manifest(root, ["protected.txt"])
 
 
     def test_manifest_rejects_symlink_in_protected_parent_component(self):
