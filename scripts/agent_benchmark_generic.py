@@ -453,16 +453,80 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         env = {"PATH": os.path.dirname(bwrap), "LANG": env.get("LANG", "C.UTF-8")}
 
     timeout = config.get("timeout_seconds", 300)
+
+    def apply_resource_limits():
+        # Per-process ceilings inherited by descendants; not aggregate cgroup quotas.
+        cpu = limits["cpu_seconds"]
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu + 1))
+        memory = limits["memory_bytes"]
+        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
+        file_size = limits["file_size_bytes"]
+        resource.setrlimit(resource.RLIMIT_FSIZE, (file_size, file_size))
+        open_files = limits["open_files"]
+        resource.setrlimit(resource.RLIMIT_NOFILE, (open_files, open_files))
+        if hasattr(resource, "RLIMIT_CORE"):
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
     process = subprocess.Popen(
         command,
         cwd=workspace,
         env=env,
         shell=False,
-        text=True,
+        text=not sandbox_required,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         start_new_session=(os.name == "posix"),
+        preexec_fn=apply_resource_limits if sandbox_required else None,
     )
+    if sandbox_required:
+        # Drain output incrementally and retain at most the configured byte cap.
+        output = bytearray()
+        output_limit = limits["max_output_bytes"]
+        output_exceeded = False
+        timed_out = False
+        deadline = time.monotonic() + timeout
+        selector = selectors.DefaultSelector()
+        assert process.stdout is not None
+        os.set_blocking(process.stdout.fileno(), False)
+        selector.register(process.stdout, selectors.EVENT_READ)
+        while selector.get_map() or process.poll() is None:
+            if not timed_out and not output_exceeded and time.monotonic() >= deadline:
+                timed_out = True
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            for key, _ in selector.select(0.05):
+                try:
+                    chunk = os.read(key.fd, 65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                if not output_exceeded:
+                    remaining = output_limit - len(output)
+                    output.extend(chunk[:remaining])
+                    if len(chunk) > remaining:
+                        output_exceeded = True
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+        selector.close()
+        process.wait()
+        rendered = output.decode("utf-8", errors="replace")
+        if timed_out:
+            rendered += f"\\n[benchmark command timed out after {timeout} seconds]\\n"
+            result = subprocess.CompletedProcess(command, 124, stdout=rendered)
+            result.timed_out = True
+            return result
+        if output_exceeded:
+            rendered += f"\\n[benchmark output exceeded {output_limit} bytes; process tree terminated]\\n"
+            result = subprocess.CompletedProcess(command, 125, stdout=rendered)
+            result.output_exceeded = True
+            return result
+        return subprocess.CompletedProcess(command, process.returncode, stdout=rendered)
     try:
         output, _ = process.communicate(timeout=timeout)
         if os.name == "posix":
