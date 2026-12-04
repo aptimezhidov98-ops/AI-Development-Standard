@@ -93,6 +93,9 @@ class ExampleProfileSandboxTests(unittest.TestCase):
                     "required",
                     f"{profile.name} must enforce aggregate resource ceilings",
                 )
+                self.assertEqual(config["sandbox"].get("memory_bytes"), 2147483648)
+                self.assertEqual(config["sandbox"].get("processes"), 128)
+                self.assertEqual(config["sandbox"].get("cpu_quota_percent"), 100)
 
 
 LINUX_BWRAP_AVAILABLE = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
