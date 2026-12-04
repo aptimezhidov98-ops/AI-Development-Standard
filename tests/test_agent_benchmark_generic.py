@@ -277,8 +277,8 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             workspace = root / "workspace"
             fixture.mkdir()
             workspace.mkdir()
-            (fixture / "image.bin").write_bytes(b"\\x00\\xffold")
-            (workspace / "image.bin").write_bytes(b"\\x00\\xfe-new")
+            (fixture / "image.bin").write_bytes(b"\x00\xffold")
+            (workspace / "image.bin").write_bytes(b"\x00\xfe-new")
             output = root / "result.diff"
 
             changed = make_diff(fixture, workspace, output)
@@ -286,8 +286,8 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             self.assertEqual(changed, ["image.bin"])
             diff = output.read_text(encoding="utf-8")
             self.assertIn("[binary sha256]", diff)
-            self.assertIn(hashlib.sha256(b"\\x00\\xffold").hexdigest(), diff)
-            self.assertIn(hashlib.sha256(b"\\x00\\xfe-new").hexdigest(), diff)
+            self.assertIn(hashlib.sha256(b"\x00\xffold").hexdigest(), diff)
+            self.assertIn(hashlib.sha256(b"\x00\xfe-new").hexdigest(), diff)
 
 
     def test_baseline_contract_requires_each_named_test_status(self):
