@@ -4,12 +4,12 @@
   "fixture": "tests/fixtures/compatibility-project",
   "command": [
     "{python}",
-    "-m",
-    "unittest",
-    "discover",
-    "-s",
-    "acceptance_tests",
-    "-v"
+    "-I",
+    "-S",
+    "{runner}",
+    "run-tests",
+    "--workspace",
+    "{workspace}"
   ],
   "environment": {
     "PYTHONPATH": "{workspace}/src"
