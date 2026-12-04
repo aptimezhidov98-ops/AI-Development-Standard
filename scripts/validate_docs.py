@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = [
     "README.md",
     "AGENTS.md",
+    "GEMINI.md",
     "docs/AI_OPERATIONS.md",
     "docs/RELEASE_AND_RECOVERY.md",
     "docs/CORE_RULES.md",
@@ -49,6 +50,7 @@ REQUIRED_CONTENT = {
 EXTRA_REQUIRED = [
     "templates/integration/AGENTS.md",
     "templates/integration/copilot-instructions.md",
+    "templates/integration/GEMINI.md",
     "templates/integration/STANDARD-README.md",
     "templates/integration/STANDARD_VERSION",
     "scripts/install_standard.py",
