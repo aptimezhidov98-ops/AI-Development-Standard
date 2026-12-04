@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import errno
 import hashlib
 import json
 import os
@@ -171,8 +172,8 @@ def hash_protected_file(root: Path, relative: str) -> str:
                 digest.update(chunk)
             return digest.hexdigest()
         except OSError as error:
-            if error.errno == getattr(os, "ELOOP", 40):
-                raise ValueError(f"symlink in protected path: {relative}") from error
+            if error.errno in (errno.ELOOP, errno.ENOTDIR):
+                raise ValueError(f"symlink or non-directory component in protected path: {relative}") from error
             raise
         finally:
             for fd in reversed(opened):
