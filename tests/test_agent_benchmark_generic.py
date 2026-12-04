@@ -318,6 +318,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "BLOCKED")
+        self.assertFalse(run["evidence_complete"])
         self.assertTrue(run["integrity_errors"])
 
     def test_multiple_project_profiles_run_red_green_end_to_end(self):
@@ -396,6 +397,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         baseline = json.loads((self.artifacts / "baseline.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "BLOCKED")
+        self.assertFalse(run["evidence_complete"])
         self.assertTrue(baseline["timed_out"])
         self.assertIn("started", (self.artifacts / "baseline.stdout.txt").read_text(encoding="utf-8"))
 
