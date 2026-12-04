@@ -487,8 +487,10 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
                 "required systemd cgroup controls need sudo, systemd-run, runuser and systemctl"
             )
         try:
+            import grp
             import pwd
             host_username = pwd.getpwuid(os.getuid()).pw_name
+            host_group = grp.getgrgid(os.getgid()).gr_name
         except (ImportError, KeyError) as error:
             raise RuntimeError("cannot resolve the unprivileged host runner identity") from error
         unit = f"agent-benchmark-{os.getpid()}-{secrets.token_hex(6)}.scope"
@@ -516,7 +518,7 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             "--property", f"MemoryMax={limits['memory_bytes']}",
             "--property", f"TasksMax={tasks_max}",
             "--property", f"CPUQuota={limits['cpu_quota_percent']}%",
-            runuser, "-u", host_username, "-g", str(os.getgid()), "--",
+            runuser, "-u", host_username, "-g", host_group, "--",
             sys.executable, "-S", "-c", cgroup_guard,
             str(limits["memory_bytes"]), str(tasks_max), str(limits["cpu_quota_percent"]),
             *command,
