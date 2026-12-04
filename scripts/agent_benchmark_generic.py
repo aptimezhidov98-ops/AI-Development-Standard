@@ -196,9 +196,14 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     # Python's site module executes sitecustomize before the command starts.
     # Disable it for candidate-controlled Python processes while retaining the
     # explicit PYTHONPATH configured by trusted benchmark profiles.
-    if command and Path(command[0]).resolve() == Path(sys.executable).resolve():
-        if "-S" not in command[1:]:
-            command.insert(1, "-S")
+    executable = shutil.which(command[0]) if command else None
+    executable_name = Path(executable or command[0]).name.lower() if command else ""
+    is_python = bool(re.fullmatch(
+        r"(?:python(?:\\d+(?:\\.\\d+)*)?|pypy(?:\\d+(?:\\.\\d+)*))(?:\\.exe)?",
+        executable_name,
+    ))
+    if is_python and "-S" not in command[1:]:
+        command.insert(1, "-S")
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
     for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL"):
         if key in os.environ:
