@@ -55,6 +55,17 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 "test_strips_and_lowercases",
                 "test_rejects_non_string_input",
             ],
+            "baseline_expected_failures": [
+                "test_strips_and_lowercases",
+                "test_replaces_internal_whitespace_with_single_hyphen",
+                "test_collapses_repeated_hyphens_and_trims_edges",
+                "test_allows_ascii_digits",
+                "test_casefold_is_applied_before_character_validation",
+                "test_rejects_unsupported_characters",
+                "test_rejects_empty_after_normalization",
+                "test_rejects_non_string_input",
+            ],
+            "baseline_expected_passes": [],
             "protected_files": [
                 "TASK.md",
                 "AGENTS.md",
