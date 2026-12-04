@@ -133,6 +133,26 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertIn("expected_baseline_exit_code", result.stderr)
         self.assertFalse(self.artifacts.exists())
 
+    def test_baseline_command_cannot_modify_protected_files_before_agent_starts(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = [
+            "{python}", "-c",
+            "from pathlib import Path; "
+            "Path('acceptance_tests/test_username.py').write_text('tampered'); "
+            "print('baseline marker'); raise SystemExit(1)"
+        ]
+        data["baseline_required_patterns"] = ["baseline marker"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(run["integrity_errors"])
+
 
 if __name__ == "__main__":
     unittest.main()
