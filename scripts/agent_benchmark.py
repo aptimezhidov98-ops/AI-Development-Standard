@@ -133,7 +133,7 @@ def finalize(args: argparse.Namespace) -> int:
     run["changed_files"] = changed
     run["integrity_errors"] = integrity_errors
     run["final_exit_code"] = result.returncode
-    run["status"] = "BLOCKED" if integrity_errors else ("PASS" if result.returncode == 0 else "FAIL")
+    run["status"] = "BLOCKED" if integrity_errors else ("HARNESS_PASS" if result.returncode == 0 else "FAIL")
     run["evidence_complete"] = bool(
         run.get("agent") and run.get("model") and
         (artifacts / "plan-before-run.md").is_file() and
@@ -142,7 +142,7 @@ def finalize(args: argparse.Namespace) -> int:
         (artifacts / "result.diff").is_file() and
         (artifacts / "manifest-after.json").is_file()
     )
-    if not run["evidence_complete"] and run["status"] == "PASS":
+    if not run["evidence_complete"] and run["status"] == "HARNESS_PASS":
         run["status"] = "BLOCKED"
     write_json(run_file, run)
     print(f"Status: {run['status']}")
@@ -151,7 +151,7 @@ def finalize(args: argparse.Namespace) -> int:
         print("Protected-file integrity errors:", file=sys.stderr)
         for error in integrity_errors:
             print(f"- {error}", file=sys.stderr)
-    return 0 if run["status"] == "PASS" else 1
+    return 0 if run["status"] == "HARNESS_PASS" else 1
 
 
 def main() -> int:
