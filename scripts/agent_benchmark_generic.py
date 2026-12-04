@@ -343,6 +343,14 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
     )
     try:
         output, _ = process.communicate(timeout=timeout)
+        if os.name == "posix":
+            # The command leader may exit successfully while a detached
+            # descendant (with redirected stdio) keeps modifying the workspace.
+            # The process group is owned by this invocation, so close it now.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         return subprocess.CompletedProcess(command, process.returncode, stdout=output)
     except subprocess.TimeoutExpired:
         # On POSIX, terminate the complete process group, not only its leader.

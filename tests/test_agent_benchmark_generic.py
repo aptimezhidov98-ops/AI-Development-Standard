@@ -141,6 +141,27 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         time.sleep(0.7)
         self.assertFalse(marker.exists(), "descendant survived timeout and modified workspace")
 
+    @unittest.skipUnless(os.name == "posix", "process-group termination is implemented for POSIX")
+    def test_successful_command_cannot_leave_redirected_background_writer(self):
+        marker = self.root / "background-write.txt"
+        child = (
+            "import time; from pathlib import Path; time.sleep(0.6); "
+            + "Path(" + repr(str(marker)) + ").write_text('late', encoding='utf-8')"
+        )
+        parent = (
+            "import subprocess,sys; "
+            + "subprocess.Popen([sys.executable, '-S', '-c', " + repr(child)
+            + "], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)"
+        )
+        result = run_command(
+            {"command": ["{python}", "-c", parent], "timeout_seconds": 2},
+            self.workspace,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        import time
+        time.sleep(0.7)
+        self.assertFalse(marker.exists(), "background descendant survived successful command exit")
+
     def test_generic_profile_prepare_finalize_and_verify(self):
         self.prepare()
         self.assertTrue((self.artifacts / "baseline.stdout.txt").is_file())
