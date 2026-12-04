@@ -171,7 +171,10 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         cases = (
             ("python-security.json", "security-project", "reference/secure_store.py", "src/secure_store.py"),
             ("python-regression.json", "regression-project", "reference/report.py", "src/report.py"),
-            ("python-architecture.json", "architecture-project", "reference/domain/order.py", "src/domain/order.py"),
+            ("python-architecture.json", "architecture-project", (
+                ("reference/domain/order.py", "src/domain/order.py"),
+                ("reference/application/order_service.py", "src/application/order_service.py"),
+            )),
             ("python-compatibility.json", "compatibility-project", "reference/client.py", "src/client.py"),
         )
         for profile, fixture_name, reference_path, target_path in cases:
@@ -187,10 +190,14 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
                 self.assertEqual(baseline["exit_code"], 1)
-                shutil.copy2(
-                    ROOT / "tests/fixtures" / fixture_name / reference_path,
-                    workspace / target_path,
-                )
+                reference_pairs = reference_path if isinstance(reference_path, tuple) else ((reference_path, target_path),)
+                for source_path, destination_path in reference_pairs:
+                    destination = workspace / destination_path
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(
+                        ROOT / "tests/fixtures" / fixture_name / source_path,
+                        destination,
+                    )
                 finalized = self.cli(
                     "finalize", "--config", config, "--workspace", workspace,
                     "--artifacts", artifacts,
