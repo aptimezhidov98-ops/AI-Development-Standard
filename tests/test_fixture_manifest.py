@@ -16,7 +16,7 @@ class FixtureManifestTests(unittest.TestCase):
     def test_manifest_matches_unchanged_fixture(self):
         manifest = build_manifest(FIXTURE)
         self.assertEqual(manifest["schema_version"], 1)
-        self.assertEqual(len(manifest["files"]), 7)
+        self.assertEqual(len(manifest["files"]), 8)
         self.assertEqual(compare_manifests(manifest, build_manifest(FIXTURE)), [])
 
     def test_manifest_detects_modified_acceptance_tests(self):
