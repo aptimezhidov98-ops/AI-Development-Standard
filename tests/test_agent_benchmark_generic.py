@@ -164,6 +164,71 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         time.sleep(0.7)
         self.assertFalse(marker.exists(), "background descendant survived successful command exit")
 
+    def test_generic_profile_does_not_modify_source_fixture(self):
+        source = ROOT / FIXTURE / "src/username.py"
+        original = source.read_bytes()
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+        self.assertEqual(source.read_bytes(), original)
+
+    def test_modified_protected_instruction_blocks_acceptance(self):
+        self.prepare()
+        target = self.workspace / "AGENTS.md"
+        target.write_text(target.read_text(encoding="utf-8") + "\n# tampered\n", encoding="utf-8")
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+
+        self.assertEqual(finalized.returncode, 1, finalized.stdout + finalized.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        self.assertTrue(run["tests_skipped"])
+
+    def test_evidence_verifier_detects_modified_and_missing_artifacts(self):
+        for mutation in ("modify", "delete"):
+            with self.subTest(mutation=mutation):
+                self.prepare()
+                (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+                finalized = self.cli(
+                    "finalize", "--config", self.config,
+                    "--workspace", self.workspace, "--artifacts", self.artifacts,
+                )
+                self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+                target = self.artifacts / "final.stdout.txt"
+                if mutation == "modify":
+                    target.write_text("tampered", encoding="utf-8")
+                else:
+                    target.unlink()
+
+                verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+
+                self.assertEqual(verified.returncode, 1)
+                self.assertIn("evidence", verified.stderr.lower())
+
+    def test_finalize_rejects_a_different_workspace(self):
+        self.prepare()
+        other_workspace = self.root / "other-workspace"
+        shutil.copytree(self.workspace, other_workspace)
+
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", other_workspace, "--artifacts", self.artifacts,
+        )
+
+        self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+        self.assertIn("workspace", finalized.stderr.lower())
+        self.assertFalse((self.artifacts / "final.json").exists())
+
+
     def test_generic_profile_prepare_finalize_and_verify(self):
         self.prepare()
         self.assertTrue((self.artifacts / "baseline.stdout.txt").is_file())
