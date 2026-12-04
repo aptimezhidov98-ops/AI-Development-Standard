@@ -873,7 +873,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         original_replace = agent_benchmark_generic.os.replace
 
         def fail_terminal_replace(source, destination, *args, **kwargs):
-            if source == ".run.json.pending" and destination == "run.json":
+            if Path(source).name == ".run.json.pending" and Path(destination).name == "run.json":
                 raise OSError("injected terminal run publication failure")
             return original_replace(source, destination, *args, **kwargs)
 
