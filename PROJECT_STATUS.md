@@ -407,3 +407,12 @@
 - CI #534 (ID `47431799829`) для актуального HEAD `52392b71d26789bc4c609eabad4f0ffb97a158e0` — SUCCESS: все 8 workflow steps прошли; 102 repository tests, robustness baseline/reference (8 acceptance tests), 5 consumer acceptance tests и 5 consumer unit tests прошли. Новый тест подтвердил блокировку подмены `defaultTestLoader.suiteClass`.
 - Ограничение: защита закрывает обнаруженный путь подмены result handlers, но не превращает runner в sandbox и не гарантирует защиту от произвольного вмешательства в процесс. Для недоверенного кода требуется OS-level isolation.
 - Изменения находятся в отдельной ветке `fix/runner-result-integrity-guard` и Draft PR #11 поверх PR #10. PR #9, PR #10 и `main` не изменялись и не объединялись.
+
+## 34. Cross-platform process containment audit — 2026-12-05
+
+- Повторный аудит `run_command` подтвердил, что текущий процессный контроль платформенно неодинаков: POSIX запускает команду в отдельной session/process group и завершает группу; Windows и прочие non-POSIX платформы завершают только прямой процесс.
+- POSIX process group не защищает от потомка, который намеренно вызывает `setsid()` или иным образом выходит из группы. На Windows потомки могут пережить успешное завершение родительского процесса и продолжить изменять workspace. При timeout потомок, удерживающий унаследованные stdout/stderr handles, потенциально может задержать EOF во время последующего `communicate()`; это требует Windows regression test.
+- Текущий workflow `.github/workflows/validate-docs.yml` запускается только на `ubuntu-24.04`. Успешный Linux CI не подтверждает поведение Windows/macOS.
+- Зафиксирован план платформенных backend: Windows Job Object с назначением процесса до исполнения candidate-кода; Linux namespaces/container/cgroups; macOS поддерживаемая OS sandbox/container стратегия. Для неизвестных платформ — fail closed для недоверенного кода.
+- В этот коммит внесена только документация аудита и ограничения. Исполняемая реализация не менялась; sandbox не объявляется готовой.
+- Следующий технический этап: отдельное проектирование backend-контракта и тестов process-tree escape, inherited handles, timeout cleanup и filesystem/network/resource isolation. До появления backend runner допускается только для доверенных fixture в изолированной учётной записи.
