@@ -266,6 +266,7 @@ jobs:
           sudo -n systemd-run \
             --scope \
             --quiet \
+            --expand-environment=no \
             --unit="$unit" \
             --property=MemoryMax=256M \
             --property=TasksMax=32 \
