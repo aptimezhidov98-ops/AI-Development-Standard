@@ -694,5 +694,32 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         )
         self.assertEqual(finalized.returncode, 1)
 
+
+    def test_evidence_verifier_rejects_status_forgery_even_when_hashes_are_recomputed(self):
+        self.prepare()
+        (self.workspace / "src/username.py").write_text(EXPECTED, encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+
+        run_path = self.artifacts / "run.json"
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        run["status"] = "HARNESS_PASS"
+        run["final_exit_code"] = 1
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+
+        manifest_path = self.artifacts / "evidence-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"]["run.json"] = hashlib.sha256(run_path.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+
+        self.assertEqual(verified.returncode, 1)
+        self.assertIn("run/final exit-code mismatch", verified.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -579,6 +579,47 @@ def verify(args: argparse.Namespace) -> int:
         for name, digest in data["files"].items():
             if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest) or sha256(artifacts / name) != digest:
                 raise ValueError("evidence hash mismatch: " + name)
+
+        # Hash consistency alone does not prove that the report describes its
+        # own final result. Validate the cross-file status contract as well.
+        run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+        final = json.loads((artifacts / "final.json").read_text(encoding="utf-8"))
+        if not isinstance(run, dict) or not isinstance(final, dict):
+            raise ValueError("run/final evidence must be JSON objects")
+        if run.get("schema_version") != 1 or run.get("evidence_complete") is not True:
+            raise ValueError("run evidence schema or completion marker is invalid")
+        if run.get("status") not in {"HARNESS_PASS", "FAIL", "BLOCKED"}:
+            raise ValueError("run status is invalid")
+        if type(final.get("skipped")) is not bool:
+            raise ValueError("final skipped marker must be boolean")
+        final_exit = final.get("exit_code")
+        if final["skipped"]:
+            if final_exit is not None:
+                raise ValueError("skipped final run must have a null exit code")
+        elif type(final_exit) is not int:
+            raise ValueError("executed final run must have an integer exit code")
+        if run.get("final_exit_code") != final_exit:
+            raise ValueError("run/final exit-code mismatch")
+        if run.get("tests_skipped") is not final["skipped"]:
+            raise ValueError("run/final skipped-state mismatch")
+        integrity_errors = run.get("integrity_errors")
+        acceptance_errors = final.get("acceptance_errors", [])
+        if (not isinstance(integrity_errors, list)
+                or any(not isinstance(item, str) for item in integrity_errors)
+                or not isinstance(acceptance_errors, list)
+                or any(not isinstance(item, str) for item in acceptance_errors)):
+            raise ValueError("run/final error lists are invalid")
+        timed_out = final.get("timed_out", False)
+        if type(timed_out) is not bool:
+            raise ValueError("final timeout marker must be boolean")
+        if integrity_errors:
+            expected_status = "BLOCKED"
+        elif final["skipped"] or timed_out or final_exit != 0 or acceptance_errors:
+            expected_status = "FAIL"
+        else:
+            expected_status = "HARNESS_PASS"
+        if run["status"] != expected_status:
+            raise ValueError("run status is inconsistent with final result and integrity errors")
         print(f"Evidence integrity verified ({len(expected)} files).")
         print("Evidence manifest SHA-256: " + manifest_digest)
         if args.expected_manifest_sha256 is None:
