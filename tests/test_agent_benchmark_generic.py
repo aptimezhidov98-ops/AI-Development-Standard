@@ -1253,6 +1253,8 @@ def normalize_username(value):
 
     def test_verify_evidence_rejects_artifacts_path_replacement_during_read(self):
         import argparse
+        import io
+        from contextlib import redirect_stderr
         from scripts import agent_benchmark_generic
 
         if not (
