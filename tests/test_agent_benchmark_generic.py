@@ -1,3 +1,4 @@
+import hashlib
 import json
 import shutil
 import subprocess
@@ -187,6 +188,23 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 self.assertEqual(run["status"], "HARNESS_PASS")
                 verified = self.cli("verify-evidence", "--artifacts", artifacts)
                 self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+
+    def test_tampered_fixture_and_rewritten_pre_run_manifest_are_rejected(self):
+        self.prepare()
+        target = self.workspace / "acceptance_tests/test_username.py"
+        target.write_text("import unittest\\nclass Tampered(unittest.TestCase):\\n    @unittest.skip('tampered')\\n    def test_fake_pass(self): pass\\n", encoding="utf-8")
+        manifest_path = self.artifacts / "manifest-before.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["files"]["acceptance_tests/test_username.py"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        finalized = self.cli(
+            "finalize", "--config", self.config,
+            "--workspace", self.workspace, "--artifacts", self.artifacts,
+        )
+        self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+        self.assertIn("prepared evidence changed", finalized.stderr)
+        self.assertFalse((self.artifacts / "final.json").exists())
 
 
 if __name__ == "__main__":
