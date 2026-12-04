@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -153,8 +154,12 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(run["status"], "BLOCKED")
         self.assertTrue(run["integrity_errors"])
 
-    def test_security_and_regression_profiles_prepare_with_their_own_baselines(self):
-        for profile in ("python-security.json", "python-regression.json"):
+    def test_security_and_regression_profiles_run_red_green_end_to_end(self):
+        cases = (
+            ("python-security.json", "security-project", "secure_store.py"),
+            ("python-regression.json", "regression-project", "report.py"),
+        )
+        for profile, fixture_name, module in cases:
             with self.subTest(profile=profile):
                 workspace = self.root / (profile + "-workspace")
                 artifacts = self.root / (profile + "-artifacts")
@@ -167,6 +172,19 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 baseline = json.loads((artifacts / "baseline.json").read_text(encoding="utf-8"))
                 self.assertEqual(baseline["exit_code"], 1)
+                shutil.copy2(
+                    ROOT / "tests/fixtures" / fixture_name / "reference" / module,
+                    workspace / "src" / module,
+                )
+                finalized = self.cli(
+                    "finalize", "--config", config, "--workspace", workspace,
+                    "--artifacts", artifacts,
+                )
+                self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+                run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+                self.assertEqual(run["status"], "HARNESS_PASS")
+                verified = self.cli("verify-evidence", "--artifacts", artifacts)
+                self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
 
 
 if __name__ == "__main__":
