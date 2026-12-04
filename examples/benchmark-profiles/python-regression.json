@@ -39,5 +39,8 @@
     "test_preserves_public_summary_shape_and_correct_totals",
     "test_empty_input_keeps_zero_summary",
     "test_error_does_not_echo_untrusted_row"
-  ]
+  ],
+  "sandbox": {
+    "mode": "required"
+  }
 }
