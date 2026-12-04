@@ -195,7 +195,9 @@ def prepare(args: argparse.Namespace) -> int:
     print(f"Workspace prepared: {workspace}")
     print(f"Artifacts: {artifacts}")
     print(f"Baseline exit code: {baseline.returncode}")
-    if baseline.returncode == 0 or "Ran 8 tests" not in baseline.stdout or "FAILED (" not in baseline.stdout or failed != set(EXPECTED_FAILURES):
+    if (getattr(baseline, "timed_out", False) or baseline.returncode != 1
+            or "Ran 8 tests" not in baseline.stdout or "FAILED (" not in baseline.stdout
+            or failed != set(EXPECTED_FAILURES)):
         print("ERROR: baseline did not fail all eight expected acceptance tests; do not start an agent run.", file=sys.stderr)
         return 1
     return 0
