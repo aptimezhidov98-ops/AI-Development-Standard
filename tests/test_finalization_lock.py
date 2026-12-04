@@ -46,10 +46,11 @@ class FinalizationLockTests(unittest.TestCase):
         )
         self.assertEqual(contender.returncode, 0, contender.stdout + contender.stderr)
         self.assertIn("another finalization is already active", contender.stdout)
-        os.close(lock_fd)
+        from scripts.agent_benchmark_generic import release_finalization_lock
+        release_finalization_lock(lock_fd)
 
         released_fd = self.acquire()
-        os.close(released_fd)
+        release_finalization_lock(released_fd)
 
     def test_lock_releases_when_owner_process_is_killed(self):
         child_code = (
@@ -71,8 +72,9 @@ class FinalizationLockTests(unittest.TestCase):
             self.assertEqual(child.stdout.readline().strip(), "LOCK_ACQUIRED")
             child.kill()
             child.wait(timeout=10)
+            from scripts.agent_benchmark_generic import release_finalization_lock
             released_fd = self.acquire()
-            os.close(released_fd)
+            release_finalization_lock(released_fd)
         finally:
             if child.poll() is None:
                 child.kill()
@@ -81,6 +83,22 @@ class FinalizationLockTests(unittest.TestCase):
                 child.stdout.close()
             if child.stderr:
                 child.stderr.close()
+
+
+    @unittest.skipUnless(os.name == "nt", "Windows directory-handle sharing semantics")
+    def test_pinned_directory_cannot_be_renamed_during_finalization(self):
+        from scripts.agent_benchmark_generic import release_finalization_lock
+
+        lock = self.acquire()
+        moved = self.root / "artifacts-moved"
+        try:
+            with self.assertRaises(OSError):
+                os.rename(self.artifacts, moved)
+        finally:
+            release_finalization_lock(lock)
+
+        os.rename(self.artifacts, moved)
+        os.rename(moved, self.artifacts)
 
     def test_symlinked_artifacts_directory_is_rejected(self):
         from scripts.agent_benchmark_generic import acquire_finalization_lock
@@ -97,8 +115,8 @@ class FinalizationLockTests(unittest.TestCase):
 
     def test_symlinked_lock_file_is_rejected(self):
         from scripts.agent_benchmark_generic import acquire_finalization_lock, fcntl
-        if fcntl is not None:
-            self.skipTest("POSIX uses a directory-descriptor lock, not a sibling lock file")
+        if fcntl is not None or os.name == "nt":
+            self.skipTest("this platform does not use a sibling lock file")
 
         lock_path = self.artifacts.parent / (".artifacts.finalize.lock")
         target = self.root / "external-lock-target"
