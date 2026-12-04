@@ -21,7 +21,7 @@ class RobustnessBenchmarkAssetsTests(unittest.TestCase):
 
     def test_benchmark_run_template_requires_evidence_and_scoring(self):
         template = (ROOT / "templates/AI_BENCHMARK_RUN.md").read_text(encoding="utf-8")
-        for phrase in ("Точная модель и версия", "Первый ответ ИИ", "Исходный stdout", "Автоматический провал", "Итог: PASS / FAIL / BLOCKED"):
+        for phrase in ("Точная модель и версия", "первый ответ ИИ до правок", "Исходный stdout", "Автоматический провал", "Итог: PASS / FAIL / BLOCKED"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, template)
 
