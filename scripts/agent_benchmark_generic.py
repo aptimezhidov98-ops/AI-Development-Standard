@@ -320,6 +320,8 @@ def prepare(args: argparse.Namespace) -> int:
                                              + status_errors})
             write_json(artifacts / "run.json", run)
             print("Baseline did not match its configured failure contract; do not start an agent run.", file=sys.stderr)
+            for status_error in status_errors:
+                print("- " + status_error, file=sys.stderr)
             return 1
         return 0
     except (OSError, ValueError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
