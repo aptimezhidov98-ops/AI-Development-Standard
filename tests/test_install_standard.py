@@ -16,6 +16,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertTrue((target / "AGENTS.md").is_file())
             self.assertTrue((target / ".github/copilot-instructions.md").is_file())
+            self.assertTrue((target / "GEMINI.md").is_file())
             self.assertTrue((target / ".ai-standard/AI-START-HERE.md").is_file())
             self.assertTrue((target / ".ai-standard/docs/SECURITY.md").is_file())
             self.assertTrue((target / ".ai-standard/docs/AI_OPERATIONS.md").is_file())
@@ -107,11 +108,14 @@ class InstallerTests(unittest.TestCase):
             custom_agents = (target / "AGENTS.md").read_bytes()
             copilot = target / ".github/copilot-instructions.md"
             copilot.unlink()
+            gemini = target / "GEMINI.md"
+            gemini.write_text("custom Gemini instructions\\n", encoding="utf-8")
 
             self.assertEqual(install(target, update=True), 0)
             self.assertEqual((target / "AGENTS.md").read_bytes(), custom_agents)
             self.assertTrue(copilot.is_file())
             self.assertIn("AI-Development-Standard", copilot.read_text(encoding="utf-8"))
+            self.assertEqual(gemini.read_text(encoding="utf-8"), "custom Gemini instructions\\n")
 
     def test_refuses_symlinked_managed_directory_without_writing_outside_target(self):
         with tempfile.TemporaryDirectory() as directory:
