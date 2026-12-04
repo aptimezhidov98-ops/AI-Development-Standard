@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +69,10 @@ def main() -> int:
         actual = build_manifest(args.fixture)
         if args.output:
             output = args.output.expanduser()
+            if output.is_symlink():
+                raise ValueError("Manifest output must not be a symbolic link.")
+            if output.exists() and not output.is_file():
+                raise ValueError("Manifest output must be a regular file.")
             try:
                 output.resolve().relative_to(args.fixture.expanduser().resolve())
             except ValueError:
@@ -74,8 +80,18 @@ def main() -> int:
             else:
                 raise ValueError("Manifest output must be outside the benchmark fixture.")
             output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_text(json.dumps(actual, ensure_ascii=False, indent=2) + "\n",
-                              encoding="utf-8")
+            descriptor, temporary_name = tempfile.mkstemp(
+                prefix="." + output.name + ".", suffix=".tmp", dir=output.parent
+            )
+            temporary = Path(temporary_name)
+            try:
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
+                    stream.write(json.dumps(actual, ensure_ascii=False, indent=2) + "\n")
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, output)
+            finally:
+                temporary.unlink(missing_ok=True)
             print(f"Manifest written: {output}")
             return 0
 
