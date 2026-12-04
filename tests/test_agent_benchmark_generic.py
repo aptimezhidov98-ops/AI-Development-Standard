@@ -263,7 +263,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
     def test_acceptance_process_cannot_rewrite_prepared_artifacts(self):
         data = json.loads(self.config.read_text(encoding="utf-8"))
         names = data["baseline_expected_failures"]
-        script_body = "\\n".join([
+        script_body = "\n".join([
             "if marker.exists():",
             "    artifacts = Path.cwd().parent / 'artifacts'",
             "    (artifacts / 'plan-before-run.md').write_text('tampered during acceptance')",
@@ -276,7 +276,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "    print('Ran 8 tests in 0.001s')",
             "    print('FAILED (failures=8)')",
             "    raise SystemExit(1)",
-        ]) + "\\n"
+        ]) + "\n"
         script = (
             "from pathlib import Path; import sys; "
             "names = " + json.dumps(names) + "; marker = Path('.baseline-seen'); "
