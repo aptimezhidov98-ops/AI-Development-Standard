@@ -48,12 +48,17 @@ python3 scripts/agent_benchmark_generic.py finalize \\
   --artifacts /tmp/benchmark-artifacts
 \`\`\`
 
-Проверка запечатанных доказательств:
+Проверка запечатанных доказательств и независимое закрепление хэша:
 
-\`\`\`bash
-python3 scripts/agent_benchmark_generic.py verify-evidence \\
-  --artifacts /tmp/benchmark-artifacts
-\`\`\`
+```bash
+# Сохраните digest отдельно от каталога артефактов:
+sha256sum /tmp/benchmark-artifacts/evidence-manifest.json
+
+# При последующей проверке передайте сохранённое значение:
+python3 scripts/agent_benchmark_generic.py verify-evidence \
+  --artifacts /tmp/benchmark-artifacts \
+  --expected-manifest-sha256 <64-символьный-хэш>
+```
 
 ## Статусы и границы
 
