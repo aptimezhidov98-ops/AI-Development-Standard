@@ -88,6 +88,11 @@ class ExampleProfileSandboxTests(unittest.TestCase):
                     "required",
                     f"{profile.name} must not silently run candidate code unsandboxed",
                 )
+                self.assertEqual(
+                    config["sandbox"].get("cgroup_mode"),
+                    "required",
+                    f"{profile.name} must enforce aggregate resource ceilings",
+                )
 
 
 LINUX_BWRAP_AVAILABLE = sys.platform.startswith("linux") and shutil.which("bwrap") is not None
