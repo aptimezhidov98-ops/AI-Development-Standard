@@ -1,0 +1,17 @@
+{
+  "benchmark": "security-live-agent-run",
+  "date": "2026-12-04",
+  "mode": "live isolated execution by ChatGPT; no external model API",
+  "fixture_branch": "benchmark/fix-security-fixture-nul",
+  "fixture_commit": "e43bdb8f7dc10f6a4df040728f741f00e60a71c9",
+  "baseline_exit_code": 1,
+  "baseline_expected_failures": 5,
+  "final_exit_code": 0,
+  "acceptance_tests_passed": 5,
+  "acceptance_tests_total": 5,
+  "focused_security_checks": "PASS",
+  "test_file_unchanged_during_implementation": true,
+  "only_implementation_file_changed": "src/secure_store.py",
+  "third_party_dependencies": false,
+  "scope_note": "Behavioral benchmark evidence for this recorded live execution; not a claim of general model reliability."
+}
