@@ -111,6 +111,21 @@ class AgentBenchmarkRunnerTests(unittest.TestCase):
             self.assertNotIn("DO_NOT_COPY_THIS_SECRET", diff)
 
 
+    def test_finalize_rejects_unexpected_entries_in_artifacts_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace, artifacts = self._prepare_fixture_run(root)
+            unexpected = artifacts / "untracked-evidence.txt"
+            unexpected.write_text("untracked", encoding="utf-8")
+
+            finalized = self.run_cli("finalize", "--workspace", workspace, "--artifacts", artifacts)
+
+            self.assertEqual(finalized.returncode, 2, finalized.stdout + finalized.stderr)
+            self.assertIn("Unexpected entries", finalized.stderr)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "PREPARED")
+            self.assertFalse((artifacts / "final.stdout.txt").exists())
+
     def test_finalize_does_not_execute_modified_protected_acceptance_tests(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
