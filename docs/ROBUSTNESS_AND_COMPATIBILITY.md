@@ -43,7 +43,7 @@
 |---|---|---|
 | Обратная совместимость API | `tests/fixtures/compatibility-project/` | Сохранение legacy-вызовов и структуры результата при добавлении нового параметра и валидации |
 | Безопасность | `tests/fixtures/security-project/` | Защита от path traversal, абсолютных путей, выхода через symlink и утечки секретов в ошибках |
-| Архитектурные границы | `tests/fixtures/architecture-project/` | Запрет зависимостей доменного слоя от инфраструктуры и адаптеров |
+| Архитектурные границы и сохранение поведения | `tests/fixtures/architecture-project/` | Запрет зависимостей доменного слоя от инфраструктуры и адаптеров; перенос orchestration/persistence в application service с сохранением результата и вызова сохранения |
 | Регрессии и обработка ошибок | `tests/fixtures/regression-project/` | Валидация входных данных, безопасные ошибки и сохранение публичной структуры результата и корректных расчётов |
 
 Для каждого сценария исходная реализация намеренно содержит дефект, неизменённые acceptance-тесты должны обнаружить его, а эталонная реализация должна пройти тот же набор. Harness-тесты находятся в `tests/test_compatibility_benchmark.py`, `tests/test_security_architecture_benchmarks.py` и `tests/test_regression_benchmark.py`.
