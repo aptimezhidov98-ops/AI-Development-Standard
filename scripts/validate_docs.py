@@ -4,6 +4,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = [
     "README.md",
+    "AGENTS.md",
+    "docs/AI_OPERATIONS.md",
+    "docs/RELEASE_AND_RECOVERY.md",
     "docs/CORE_RULES.md",
     "docs/DEVELOPMENT_WORKFLOW.md",
     "docs/QUALITY_GATES.md",
@@ -21,6 +24,25 @@ REQUIRED = [
     "templates/BUG_REPORT.md",
     "templates/ADR.md",
 ]
+
+REQUIRED_CONTENT = {
+    "AGENTS.md": [
+        "Обязательное чтение",
+        "Рабочий протокол",
+        "Отчёт",
+    ],
+    "docs/AI_OPERATIONS.md": [
+        "Git и GitHub",
+        "Несколько ИИ-агентов",
+        "Бюджет и платные ресурсы",
+        "Внешние действия и разрешения",
+    ],
+    "docs/RELEASE_AND_RECOVERY.md": [
+        "Подготовка выпуска",
+        "Резервные копии",
+        "Откат и инциденты",
+    ],
+}
 
 EXTRA_REQUIRED = [
     "templates/integration/AGENTS.md",
@@ -61,6 +83,9 @@ for relative in REQUIRED:
         errors.append(f"Empty required file: {relative}")
     if not content.startswith("# "):
         errors.append(f"Expected a top-level Markdown heading in: {relative}")
+    for marker in REQUIRED_CONTENT.get(relative, []):
+        if marker not in content:
+            errors.append(f"Missing required section '{marker}' in: {relative}")
 
 for relative in EXTRA_REQUIRED:
     if not (ROOT / relative).is_file():
@@ -76,4 +101,4 @@ if errors:
         print(f"- {error}")
     sys.exit(1)
 
-print(f"Documentation validation passed ({len(REQUIRED)} required files).")
+print(f"Documentation validation passed ({len(REQUIRED)} required files and required sections).")
