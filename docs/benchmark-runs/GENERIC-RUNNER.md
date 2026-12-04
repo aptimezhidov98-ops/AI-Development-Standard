@@ -93,3 +93,6 @@ Before finalizing evidence, the runner re-hashes all prepare-stage artifacts aft
 
 
 On POSIX platforms with directory-descriptor support, atomic writes pin the destination directory and perform temporary-file creation, replacement, and directory synchronization relative to that descriptor. Platforms without these primitives use a compatibility fallback with weaker protection against parent-directory replacement races. Atomic replacement does not stop a detached/background descendant from modifying artifacts after finalization.
+
+
+On POSIX, each benchmark command runs in a dedicated process group. The runner terminates remaining group members both after the command leader exits and when the command times out, preventing ordinary background descendants from continuing to write through the inherited process group. This does not contain descendants that deliberately create a new session/process group. On non-POSIX platforms the compatibility path currently terminates only the direct process; use an OS sandbox/job-object based executor for stronger process-tree containment.
