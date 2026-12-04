@@ -290,5 +290,34 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             self.assertIn(hashlib.sha256(b"\\x00\\xfe-new").hexdigest(), diff)
 
 
+    def test_baseline_contract_requires_each_named_test_status(self):
+        data = json.loads(self.config.read_text(encoding="utf-8"))
+        data["command"] = [
+            "{python}", "-c",
+            "print('test_expected_failure (Suite.test_expected_failure) ... ok'); "
+            "print('test_expected_success (Suite.test_expected_success) ... FAIL'); "
+            "raise SystemExit(1)"
+        ]
+        data["baseline_required_patterns"] = [
+            "test_expected_failure", "test_expected_success"
+        ]
+        data["baseline_expected_failures"] = ["test_expected_failure"]
+        data["baseline_expected_passes"] = ["test_expected_success"]
+        self.config.write_text(json.dumps(data), encoding="utf-8")
+
+        result = self.cli(
+            "prepare", "--config", self.config, "--workspace", self.workspace,
+            "--artifacts", self.artifacts, "--agent", "test-agent",
+            "--model", "test-model", "--plan-file", self.plan,
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "BLOCKED")
+        errors = " ".join(run["integrity_errors"])
+        self.assertIn("expected baseline test failure not observed", errors)
+        self.assertIn("expected baseline test success not observed", errors)
+
+
 if __name__ == "__main__":
     unittest.main()
