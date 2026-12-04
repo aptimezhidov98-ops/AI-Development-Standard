@@ -337,14 +337,29 @@ def finalize(args: argparse.Namespace) -> int:
     if after:
         write_json(artifacts / "manifest-after.json", after)
 
-    result = run_tests(workspace)
-    _atomic_write_text(artifacts / "final.stdout.txt", result.stdout)
-    write_json(artifacts / "final.json", {"command": TEST_COMMAND, "exit_code": result.returncode})
+    # Never execute candidate-controlled acceptance tests after detecting that
+    # protected instructions or test files have changed.
+    if integrity_errors:
+        final_stdout = "Acceptance tests skipped because protected fixture integrity verification failed.\\n"
+        final_exit_code = None
+        tests_skipped = True
+    else:
+        result = run_tests(workspace)
+        final_stdout = result.stdout
+        final_exit_code = result.returncode
+        tests_skipped = False
+    _atomic_write_text(artifacts / "final.stdout.txt", final_stdout)
+    write_json(artifacts / "final.json", {
+        "command": TEST_COMMAND,
+        "exit_code": final_exit_code,
+        "skipped": tests_skipped,
+    })
     changed = make_diff(workspace, artifacts / "result.diff")
     run["changed_files"] = changed
     run["integrity_errors"] = integrity_errors
-    run["final_exit_code"] = result.returncode
-    run["status"] = "BLOCKED" if integrity_errors else ("HARNESS_PASS" if result.returncode == 0 else "FAIL")
+    run["final_exit_code"] = final_exit_code
+    run["tests_skipped"] = tests_skipped
+    run["status"] = "BLOCKED" if integrity_errors else ("HARNESS_PASS" if final_exit_code == 0 else "FAIL")
     run["evidence_complete"] = bool(
         run.get("agent") and run.get("model") and
         (artifacts / "plan-before-run.md").is_file() and
