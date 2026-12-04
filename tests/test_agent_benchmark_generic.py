@@ -92,8 +92,20 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "HARNESS_PASS")
         self.assertIn("src/username.py", run["changed_files"])
-        verified = self.cli("verify-evidence", "--artifacts", self.artifacts)
+        manifest_hash = hashlib.sha256(
+            (self.artifacts / "evidence-manifest.json").read_bytes()
+        ).hexdigest()
+        verified = self.cli(
+            "verify-evidence", "--artifacts", self.artifacts,
+            "--expected-manifest-sha256", manifest_hash,
+        )
         self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+        rejected = self.cli(
+            "verify-evidence", "--artifacts", self.artifacts,
+            "--expected-manifest-sha256", "0" * 64,
+        )
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn("independently stored SHA-256", rejected.stderr)
 
     def test_protected_acceptance_test_modification_blocks_execution(self):
         self.prepare()
