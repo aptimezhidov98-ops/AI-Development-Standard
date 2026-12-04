@@ -1249,6 +1249,12 @@ def verify(args: argparse.Namespace) -> int:
                 or not isinstance(acceptance_errors, list)
                 or any(not isinstance(item, str) for item in acceptance_errors)):
             raise ValueError("run/final error lists are invalid")
+        final_integrity_error = final.get("integrity_error")
+        if final_integrity_error is not None and (
+                not isinstance(final_integrity_error, str)
+                or not final_integrity_error
+                or not integrity_errors):
+            raise ValueError("final integrity error is not reflected in run integrity errors")
         timed_out = final.get("timed_out", False)
         if type(timed_out) is not bool:
             raise ValueError("final timeout marker is invalid")
