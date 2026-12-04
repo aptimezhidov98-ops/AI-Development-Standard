@@ -919,10 +919,7 @@ def normalize_username(value):
         return "forged-incorrect-result"
     return result
 """
-        malicious.write_text(
-            malicious.read_text(encoding="utf-8") + payload,
-            encoding="utf-8",
-        )
+        malicious.write_text(EXPECTED + payload, encoding="utf-8")
 
         finalized = self.cli(
             "finalize", "--config", self.config,
@@ -937,6 +934,11 @@ def normalize_username(value):
         self.assertIn(
             "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during execution: "
             "TextTestResult.addFailure",
+            final_output,
+        )
+        self.assertNotIn(
+            "test_replaces_internal_whitespace_with_single_hyphen "
+            "(NormalizeUsernameAcceptanceTests.test_replaces_internal_whitespace_with_single_hyphen) ... ok",
             final_output,
         )
         self.assertEqual(finalized.returncode, 1)
