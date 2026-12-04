@@ -8,7 +8,7 @@ import errno
 import hashlib
 try:
     import fcntl
-except ImportError:  # Windows uses a byte-range lock on a sibling lock file.
+except ImportError:  # Windows finalization fails closed without descriptor-relative I/O.
     fcntl = None
 import json
 import os
