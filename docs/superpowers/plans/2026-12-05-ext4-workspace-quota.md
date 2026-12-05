@@ -268,3 +268,59 @@ This design checkpoint is superseded in part by the implementation checkpoints b
 - Explicit inode limits are validated as integers from 128 through 1,000,000. Existing callers that omit the parameter retain the previous size-derived default for compatibility.
 - Added tests proving the configured count reaches mkfs and invalid limits fail before image creation.
 - This is only a formatting primitive. The generic runner does not yet create or mount ext4 workspaces, and quota settings are not enabled in profiles. Prepare/handoff integration, shared lifecycle locking across actors, lease/watchdog, snapshot/restore, and crash recovery remain open.
+
+
+### Durable watchdog lifecycle design checkpoint — 2026-12-05
+
+This checkpoint resolves the state-machine ambiguity identified after Task 2C. It is a design decision only; no watchdog actor, lease manager, recovery actor, or workspace quota is implemented by this section.
+
+**Schema compatibility**
+
+- The current implementation is schema v2 and records `identity.lease` as only `{"unit": "..."}`. That shape cannot prove ownership of both the timer and the service, so it must not be reinterpreted.
+- Before adding watchdog states or changing lease identity, introduce schema v3. Schema-v2 records remain readable only by an explicitly retained v2 reader or are rejected as unsupported; never migrate them in place and never infer a service unit from a v2 timer name.
+- The v3 reader must reject mixed/partial lease identity and unknown fields. The journal's immutable run token remains the binding between the run and its lease.
+
+**Lease ownership contract**
+
+A v3 lease observation must identify both exact systemd units:
+- `timer_unit`: unique timer unit allocated for this run;
+- `service_unit`: exact service unit triggered by that timer;
+- `run_token`: the journal token passed as an explicit service argument;
+- `timer_trigger`: exact `Triggers=`/timer `Unit=` relationship observed from systemd.
+
+The unit names must be generated from the run identity and checked for collision before creation. After creation, the actor must independently inspect systemd properties for both units and verify the timer-to-service relationship, expected executable/arguments (including the exact run ID and run token), root execution identity, unit load state, and absence of conflicting pending jobs. A name match alone is not ownership evidence. Every later stop/status operation must revalidate this same pair and run-token binding. Missing, replaced, ambiguous, or mismatched units mean `blocked`; never stop a unit based only on a journal string.
+
+**Watchdog branch and crash semantics**
+
+The watchdog and all other actors use the same per-run `LifecycleSession` lock. The watchdog must acquire it non-blocking and perform no external action if another actor owns it.
+
+The watchdog branch is entered only from `lease_armed` and uses durable transitions in this order:
+
+1. `watchdog_expiry_intent`: after validating the exact lease pair and confirming the timer has fired/expired; before inspecting or changing the mount.
+2. `watchdog_unmount_intent`: after validating the exact recorded image, loop binding, mount ID, target, source and major/minor; immediately before the unmount side effect.
+3. `watchdog_unmounted`: only after independent mountinfo inspection proves that the recorded mount ID is absent. The loop binding and backing image remain attached/preserved; watchdog must not detach the loop device or delete/rename the image.
+4. The watchdog releases the lifecycle lock and exits. It must not claim its own service is inactive while it is still executing.
+5. A separate recovery/finalizer actor may advance to `watchdog_lease_stopped` only after independently proving both exact units are inactive, no pending start/stop job can reactivate them, and the timer cannot fire again.
+
+Crash handling is deliberately conservative:
+- Crash in `watchdog_expiry_intent`: inspect the exact recorded mount. If it is still mounted exactly once, proceed by recording `watchdog_unmount_intent`; if it is absent, record the unmounted observation only after proving the recorded mount ID is absent and the image/loop identities still match; any replacement or ambiguity blocks.
+- Crash in `watchdog_unmount_intent`: the unmount may or may not have happened. Reconcile by mount ID plus target/source/device identity. Exact recorded mount still present permits one retry; exact recorded mount absent permits the observation transition; a different mount at the target, duplicate match, changed loop binding, or changed image blocks without destructive cleanup.
+- Crash in `watchdog_unmounted`: never repeat unmount based on the old pathname. Preserve the image and loop; a recovery actor verifies lease quiescence before proceeding.
+- Crash while quiescing the lease: the stop intent is durable first. Recovery revalidates the exact timer/service pair, cancels the timer, stops only those units, waits for systemd jobs to settle, and verifies both units inactive. Any unit replacement or pending reactivation blocks.
+- Lock contention: no mount, loop, or systemd side effect is allowed. The actor exits for a later retry.
+
+**Recovery boundary after watchdog cleanup**
+
+A watchdog-unmounted workspace is not equivalent to the normal `unmounted` state: the normal finalizer has a verified frozen snapshot, while the watchdog path does not. Therefore the watchdog branch must not jump directly into `loop_detach_intent`, `restore_displace_intent`, or `complete`.
+
+Schema v3 must represent mount observations as immutable history/generations rather than overwrite the original `identity.mount`. Recovery must be able to record a new mount generation after reopening the exact recorded loop binding, then establish a write barrier, create and verify a durable snapshot, unmount that new exact mount, and continue the normal restore protocol. Until that recovery path exists, watchdog cleanup preserves the image and journal in a non-success recovery-required state. It must never publish `HARNESS_PASS` or enable quota.
+
+**Implementation sequence**
+
+1. Add schema-v3 data model and explicit state-transition graph, including separate watchdog and recovery branches; retain strict v2 rejection/no in-place migration.
+2. Add unit tests for every branch edge, every skipped/backward edge, immutable mount generations, incomplete lease pairs, and the crash reconciliation decision table.
+3. Implement lease creation/inspection/quiescence helpers with mocked systemd property and job results; no real actor wiring yet.
+4. Implement watchdog actor under the shared lock, with crash injection around each intent and side effect.
+5. Implement recovery mount generation, freeze/snapshot/restore and the privileged Ubuntu crash matrix.
+6. Only after all stages pass may quota integration be considered. Shipped profiles remain quota-disabled.
+
