@@ -745,7 +745,7 @@ def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
     fd, source_path = tempfile.mkstemp(prefix=".watchdog-retain-timer-", dir="/run")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as source:
-            source.write("[Timer]\nRemainAfterElapse=yes\\n")
+            source.write("[Timer]\nRemainAfterElapse=yes\n")
             source.flush()
             os.fsync(source.fileno())
         command = [
