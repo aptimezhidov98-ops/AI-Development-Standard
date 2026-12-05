@@ -6,6 +6,7 @@ stop only that pair after ownership has been revalidated.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 
@@ -35,6 +36,7 @@ def _invoke_systemctl(arguments: list[str], runner=subprocess.run) -> str:
         text=True,
         capture_output=True,
         timeout=_COMMAND_TIMEOUT_SECONDS,
+        env={**os.environ, "LC_ALL": "C"},
     )
     if getattr(result, "returncode", 0) != 0:
         raise subprocess.CalledProcessError(
@@ -84,7 +86,7 @@ def _parse_exec_start(value: str) -> tuple[str, str]:
 def _parse_jobs(output: str) -> list[dict[str, str]]:
     jobs = []
     for line in output.splitlines():
-        if not line:
+        if not line or line in {"No jobs running.", "0 jobs listed."}:
             continue
         fields = line.split()
         if len(fields) != 4 or not fields[0].isdecimal():
