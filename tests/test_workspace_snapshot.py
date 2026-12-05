@@ -67,7 +67,7 @@ class WorkspaceSnapshotTests(unittest.TestCase):
                 self.assertTrue((destination / name).is_symlink())
                 self.assertEqual(os.readlink(destination / name), os.readlink(self.source / name))
         self.assertFalse((destination / "outside-secret.txt").exists())
-        verify_snapshot(result["entries"], destination)
+        api.verify_snapshot(result["entries"], destination)
 
     def test_inventory_and_snapshot_reject_hard_linked_files(self):
         first = self.source / "first.txt"
@@ -85,15 +85,16 @@ class WorkspaceSnapshotTests(unittest.TestCase):
         os.mkfifo(fifo)
 
         with self.assertRaisesRegex(ValueError, "unsupported filesystem object"):
-            inventory_tree(self.source)
+            self.api().inventory_tree(self.source)
 
         with self.assertRaisesRegex(ValueError, "unsupported filesystem object"):
-            create_verified_snapshot(self.source, self.root / "snapshot")
+            self.api().create_verified_snapshot(self.source, self.root / "snapshot")
 
     def test_verification_rejects_modified_snapshot_content(self):
         (self.source / "result.txt").write_text("original", encoding="utf-8")
         destination = self.root / "snapshot"
-        result = create_verified_snapshot(self.source, destination)
+        api = self.api()
+        result = api.create_verified_snapshot(self.source, destination)
         (destination / "result.txt").write_text("tampered", encoding="utf-8")
 
         with self.assertRaisesRegex(ValueError, "snapshot verification failed"):
