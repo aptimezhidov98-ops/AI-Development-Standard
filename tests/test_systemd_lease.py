@@ -314,7 +314,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="systemd-lease-probe-") as directory:
             script = Path(directory) / "watchdog_probe.py"
-            script.write_text("import time\\ntime.sleep(30)\\n", encoding="utf-8")
+            script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
             expected_argv = [
                 "/usr/bin/python3",
                 str(script),
@@ -329,23 +329,23 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                 "run_token": run_token,
                 "timer_trigger": service_unit,
             }
-            try:
-                for unit in (timer_unit, service_unit):
-                    existing = subprocess.run(
-                        [
-                            "/usr/bin/systemctl", "--system", "show",
-                            "--property=LoadState", "--value", unit,
-                        ],
-                        check=False,
-                        text=True,
-                        capture_output=True,
-                        timeout=10,
-                    )
-                    if existing.returncode == 0 and existing.stdout.strip() not in {
-                        "", "not-found",
-                    }:
-                        self.skipTest("generated transient unit name already exists")
+            for unit in (timer_unit, service_unit):
+                existing = subprocess.run(
+                    [
+                        "/usr/bin/systemctl", "--system", "show",
+                        "--property=LoadState", "--value", unit,
+                    ],
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                if existing.returncode == 0 and existing.stdout.strip() not in {
+                    "", "not-found",
+                }:
+                    self.skipTest("generated transient unit name already exists")
 
+            try:
                 subprocess.run(
                     [
                         "/usr/bin/systemd-run",
