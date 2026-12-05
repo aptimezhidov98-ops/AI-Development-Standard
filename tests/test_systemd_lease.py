@@ -46,6 +46,9 @@ class FakeSystemctl:
         self.service_unloaded = False
         self.unload_timer_after_stop = False
         self.timer_unloaded = False
+        self.last_trigger_monotonic = "123456789"
+        self.main_pid = str(os.getpid())
+        self.invocation_id = "d" * 32
 
     def __call__(self, command, **kwargs):
         self.commands.append(command)
@@ -66,6 +69,7 @@ class FakeSystemctl:
                     "SubState=waiting" if self.timer_state == "active" else "SubState=dead",
                     f"Triggers={SERVICE_UNIT}",
                     f"FragmentPath=/run/systemd/transient/{TIMER_UNIT}",
+                    f"LastTriggerUSecMonotonic={self.last_trigger_monotonic}",
                 ))
             elif unit == SERVICE_UNIT:
                 if self.service_unloaded:
@@ -92,6 +96,8 @@ class FakeSystemctl:
                     "Group=",
                     f"ControlGroup={self.control_group}",
                     f"FragmentPath=/run/systemd/transient/{SERVICE_UNIT}",
+                    f"MainPID={self.main_pid}",
+                    f"InvocationID={self.invocation_id}",
                 ))
             else:
                 raise AssertionError("unexpected systemd unit")
@@ -473,6 +479,64 @@ class FakeLeaseArmRunner:
                 stderr="failed" if self.fail_systemd_run else "",
             )
         raise AssertionError("unexpected command")
+
+
+class FiredWatchdogInvocationTests(unittest.TestCase):
+    def inspect(self, runner, **kwargs):
+        return systemd_lease.inspect_fired_watchdog_invocation(
+            LEASE, RUN_ID, EXECUTABLE, ARGV,
+            pid=os.getpid(), invocation_id="d" * 32, runner=runner, **kwargs,
+        )
+
+    def test_requires_timer_fire_and_exact_current_service_invocation(self):
+        runner = FakeSystemctl()
+        evidence = self.inspect(runner)
+        self.assertEqual(evidence["timer"]["last_trigger_monotonic_usec"], 123456789)
+        self.assertEqual(evidence["service"]["main_pid"], os.getpid())
+        self.assertEqual(evidence["service"]["invocation_id"], "d" * 32)
+
+    def test_rejects_missing_zero_or_malformed_timer_trigger(self):
+        for value in ("", "0", "not-a-timestamp"):
+            with self.subTest(value=value):
+                runner = FakeSystemctl()
+                runner.last_trigger_monotonic = value
+                with self.assertRaisesRegex(ValueError, "last-trigger"):
+                    self.inspect(runner)
+
+    def test_rejects_wrong_main_pid_or_invocation_id(self):
+        runner = FakeSystemctl()
+        runner.main_pid = str(os.getpid() + 1)
+        with self.assertRaisesRegex(ValueError, "MainPID"):
+            self.inspect(runner)
+
+        runner = FakeSystemctl()
+        runner.invocation_id = "e" * 32
+        with self.assertRaisesRegex(ValueError, "invocation ID"):
+            self.inspect(runner)
+
+    def test_rejects_inactive_service_and_pending_jobs(self):
+        runner = FakeSystemctl()
+        runner.service_state = "inactive"
+        with self.assertRaisesRegex(ValueError, "not active and exact"):
+            self.inspect(runner)
+
+        runner = FakeSystemctl()
+        runner.pending_jobs = [(23, SERVICE_UNIT, "stop", "waiting")]
+        with self.assertRaisesRegex(ValueError, "pending systemd jobs"):
+            self.inspect(runner)
+
+    def test_timer_stop_never_stops_its_own_service(self):
+        runner = FakeSystemctl()
+        evidence = systemd_lease.stop_watchdog_timer_for_current_invocation(
+            LEASE, RUN_ID, EXECUTABLE, ARGV,
+            pid=os.getpid(), invocation_id="d" * 32, runner=runner,
+        )
+        stop_targets = [
+            command[-1] for command in runner.commands if "stop" in command
+        ]
+        self.assertEqual(stop_targets, [TIMER_UNIT])
+        self.assertTrue(evidence["timer_stop_verified"])
+        self.assertEqual(runner.service_state, "inactive" if False else "inactive")
 
 
 class SystemdLeaseLifecycleTests(unittest.TestCase):
