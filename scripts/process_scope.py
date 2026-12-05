@@ -23,7 +23,7 @@ def _canonical_absolute_path(value: str, label: str) -> tuple[str, ...]:
     ):
         raise ValueError(f"{label} must be a canonical non-root absolute path")
     parts = value.split("/")[1:]
-    if not parts or any(part in {"", ".", ".."} for part in parts):
+    if not parts or any(part in {"", ".", ".."} or any(character.isspace() for character in part) for part in parts):
         raise ValueError(f"{label} contains an unsafe path component")
     return tuple(parts)
 
@@ -94,7 +94,7 @@ def _parse_ids(output: str, label: str) -> list[int]:
     for line in output.splitlines():
         if not line:
             continue
-        if not line.isascii() or not line.isdecimal():
+        if not line.isascii() or not line.isdecimal() or str(int(line)) != line:
             raise ValueError(f"{label} contains a malformed process identifier")
         identifier = int(line)
         if identifier <= 0 or identifier in seen:
@@ -122,14 +122,21 @@ def inspect_cgroup_v2_process_scope(
     jobs = lease_observation.get("pending_jobs")
     if not isinstance(timer, dict) or not isinstance(service, dict):
         raise ValueError("systemd lease observation is incomplete")
+    timer_unit = timer.get("unit")
+    service_unit = service.get("unit")
+    if (
+        not isinstance(timer_unit, str) or not timer_unit.endswith(".timer")
+        or not isinstance(service_unit, str) or not service_unit.endswith(".service")
+        or timer.get("load_state") != "loaded"
+        or service.get("load_state") != "loaded"
+        or timer.get("triggers") != service_unit
+        or service.get("triggered_by") != timer_unit
+    ):
+        raise ValueError("systemd lease observation does not identify the exact loaded timer/service pair")
     if timer.get("active_state") != "inactive" or service.get("active_state") != "inactive":
         raise ValueError("systemd timer and service must both be inactive")
     if jobs != []:
         raise ValueError("systemd lease has pending jobs")
-
-    service_unit = service.get("unit")
-    if not isinstance(service_unit, str) or not service_unit.endswith(".service"):
-        raise ValueError("systemd service identity is invalid")
     control_group = service.get("control_group")
     group_parts = _canonical_absolute_path(control_group, "systemd ControlGroup")
     if group_parts[-1] != service_unit:
