@@ -448,11 +448,11 @@ class FakeLeaseArmRunner:
                     self.timer_load if unit.endswith(".timer") else self.service_load
                 )
                 return subprocess.CompletedProcess(
-                    command, 0, stdout=load_state + "\\n", stderr=""
+                    command, 0, stdout=load_state + "\n", stderr=""
                 )
             if "list-jobs" in command:
                 return subprocess.CompletedProcess(
-                    command, 0, stdout="No jobs running.\\n", stderr=""
+                    command, 0, stdout="No jobs running.\n", stderr=""
                 )
             raise AssertionError("unexpected systemctl command")
         if command[0] == systemd_lease._SYSTEMD_RUN:
@@ -479,7 +479,7 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             self.state_dir, self.run_id, self.run_token, version=7
         )
         self.watchdog_script = self.root / "watchdog.py"
-        self.watchdog_script.write_text("pass\\n", encoding="utf-8")
+        self.watchdog_script.write_text("pass\n", encoding="utf-8")
 
     def tearDown(self):
         self.temp.cleanup()
@@ -766,7 +766,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
             state_dir = root / "state"
             state_dir.mkdir(mode=0o700)
             script = root / "watchdog_probe.py"
-            script.write_text("import time\\ntime.sleep(30)\\n", encoding="utf-8")
+            script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
             _create_mounted_v7_journal(state_dir, run_id, run_token)
             lease = systemd_lease.systemd_lease_identity(run_id, run_token)
             expected_executable = os.path.realpath(sys.executable)
