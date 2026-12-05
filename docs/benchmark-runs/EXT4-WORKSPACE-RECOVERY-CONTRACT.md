@@ -243,3 +243,14 @@ The privileged Ubuntu test test_real_loop_mount_journal_finalizer_recovers_after
 
 The test prepares the journal lease/freeze/snapshot states and a snapshot identity as fixtures so it can exercise the existing finalizer entry point. It does not implement or verify systemd timer/service ownership, timer cancellation, filesystem freeze, snapshot creation, restore, watchdog actors, or the complete crash matrix. The existing primitive-only real loop test remains useful and is not a substitute for this journal/finalizer integration test. Workspace quotas remain disabled.
 
+## 9. Systemd lease inspection and quiescence helper boundary
+
+The new scripts/systemd_lease.py module is a bounded helper layer, not a watchdog actor or a complete lease manager.
+
+- inspect_systemd_lease(...) reads the system manager's exact timer and service properties and pending-job list. It requires the unit IDs and reciprocal Triggers/TriggeredBy relationship to match the journal; checks loaded/non-failed states; verifies the service's configured executable and complete argv contain the exact run ID and run token; and requires root/default-root User and Group.
+- Pending start/stop jobs for either recorded unit are treated as a conflict. Malformed, duplicate, missing, oversized, or ambiguous command output fails closed.
+- quiesce_systemd_lease(...) revalidates the pair before stopping the timer, re-inspects before stopping the service, and performs a final inspection. Success is returned only when both units are inactive and neither has a pending job.
+- The systemctl runner is injectable, and unit tests use a fake runner to cover mismatched identity, malformed output, pending/re-activation jobs, and stop failures.
+
+This checkpoint does **not** create timer/service units, check unit-name collisions, persist observed ownership, wire the helpers into LifecycleSession, implement a watchdog/finalizer actor, or prove behavior against a live systemd manager. The helper also does not eliminate races against unrelated privileged root actors. Those are separate required stages; no workspace quota is enabled.
+
