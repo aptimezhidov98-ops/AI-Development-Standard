@@ -39,6 +39,8 @@ class FakeSystemctl:
         self.commands = []
         self.fail_stop_for = None
         self.control_group = f"/system.slice/{SERVICE_UNIT}"
+        self.unload_service_after_timer_stop = False
+        self.service_unloaded = False
 
     def __call__(self, command, **kwargs):
         self.commands.append(command)
@@ -54,6 +56,14 @@ class FakeSystemctl:
                     f"FragmentPath=/run/systemd/transient/{TIMER_UNIT}",
                 ))
             elif unit == SERVICE_UNIT:
+                if self.service_unloaded:
+                    output = "\\n".join((
+                        f"Id={SERVICE_UNIT}",
+                        "ActiveState=inactive",
+                        "SubState=dead",
+                        "ControlGroup=",
+                    ))
+                    return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
                 exec_start = (
                     "{ path=" + EXECUTABLE
                     + " ; argv[]=" + " ".join(ARGV)
@@ -86,8 +96,12 @@ class FakeSystemctl:
                 return subprocess.CompletedProcess(command, 1, stdout="", stderr="failed")
             if unit == TIMER_UNIT:
                 self.timer_state = "inactive"
+                if self.unload_service_after_timer_stop and self.service_state == "inactive":
+                    self.service_unloaded = True
             elif unit == SERVICE_UNIT:
                 self.service_state = "inactive"
+                if self.unload_service_after_timer_stop:
+                    self.service_unloaded = True
             else:
                 raise AssertionError("unexpected stop target")
             return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -260,6 +274,19 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         self.assertEqual(result["timer"]["active_state"], "inactive")
         self.assertEqual(result["service"]["active_state"], "inactive")
         self.assertEqual(result["pending_jobs"], [])
+
+    def test_quiesce_accepts_transient_service_unloaded_after_timer_stop(self):
+        runner = FakeSystemctl()
+        runner.unload_service_after_timer_stop = True
+        result = systemd_lease.quiesce_systemd_lease(
+            LEASE, RUN_ID, EXECUTABLE, ARGV, runner=runner
+        )
+        stop_commands = [command for command in runner.commands if "stop" in command]
+        self.assertEqual([command[-1] for command in stop_commands], [TIMER_UNIT])
+        self.assertEqual(result["service"]["active_state"], "inactive")
+        self.assertEqual(result["service"]["control_group"], "")
+        self.assertEqual(result["service"]["load_state"], "not-rechecked")
+        self.assertTrue(result["identity_verified_before_stop"])
 
     def test_quiesce_does_not_stop_units_when_initial_inspection_fails(self):
         runner = FakeSystemctl()
