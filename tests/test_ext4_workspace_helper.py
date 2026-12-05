@@ -24,7 +24,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
     def initial_record(self, run_id="run-1", token="a" * 64):
         return {
-            "schema_version": 4,
+            "schema_version": 5,
             "run_id": run_id,
             "run_token": token,
             "created_at": "2026-12-05T00:00:00+00:00",
@@ -47,15 +47,23 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                     "inode_limit": 1024,
                 },
                 "loop": None,
-                "mount": None,
                 "mount_history": [],
+                "current_mount": None,
                 "lease": None,
                 "snapshot": None,
                 "displaced": None,
             },
         }
 
-    def test_journal_is_created_atomically_as_schema_v4_with_shared_lock(self):
+    def observed_mount(self, mount, revision, namespace_device=1, namespace_inode=2):
+        return {
+            **mount,
+            "mount_namespace_device": namespace_device,
+            "mount_namespace_inode": namespace_inode,
+            "observed_revision": revision,
+        }
+
+    def test_journal_is_created_atomically_as_schema_v5_with_shared_lock(self):
         state = self.initial_record()
         path = helper.write_journal(self.state_dir, "run-1", state)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
@@ -78,7 +86,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(helper.read_journal(self.state_dir, "run-no-clobber"), original)
 
     def test_unsupported_schema_versions_unknown_keys_and_malformed_identity_are_rejected(self):
-        for version in (1, 2, 3, True):
+        for version in (1, 2, 3, 4, True):
             unsupported = self.initial_record()
             unsupported["schema_version"] = version
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "unsupported journal schema"):
@@ -230,7 +238,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             ("filesystem_formatted", "loop_attach_intent", None, None),
             ("loop_attach_intent", "loop_attached", {"loop": loop}, "loop"),
             ("loop_attached", "mount_intent", None, None),
-            ("mount_intent", "mounted", {"mount": mount}, "mount"),
+            ("mount_intent", "mounted", None, "mount"),
             ("mounted", "lease_armed", {"lease": {"timer_unit": "benchmark-run.timer", "service_unit": "benchmark-run.service", "run_token": "a" * 64, "timer_trigger": "benchmark-run.service"}}, "lease"),
             ("lease_armed", "lease_stop_intent", None, None),
             ("lease_stop_intent", "lease_stopped", None, None),
@@ -239,7 +247,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             ("frozen", "snapshot_copying", None, None),
             ("snapshot_copying", "snapshot_verified", {"snapshot": snapshot}, "snapshot"),
             ("snapshot_verified", "unmount_intent", None, None),
-            ("unmount_intent", "unmounted", None, None),
+            ("unmount_intent", "unmounted", None, "unmount"),
             ("unmounted", "loop_detach_intent", None, None),
             ("loop_detach_intent", "loop_detached", None, None),
             ("loop_detached", "restore_displace_intent", None, None),
@@ -250,22 +258,39 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             ("cleanup_intent", "complete", None, None),
         ]
         for index, (expected, new, updates, category) in enumerate(steps):
-            result = helper.transition_journal(self.state_dir, run_id, expected, new, updates)
+            if category == "mount":
+                result = helper.record_initial_mount(
+                    self.state_dir, run_id, self.observed_mount(mount, index + 1)
+                )
+            elif category == "unmount":
+                result = helper.record_verified_unmount(
+                    self.state_dir, run_id, expected, new
+                )
+            else:
+                result = helper.transition_journal(self.state_dir, run_id, expected, new, updates)
             self.assertEqual(result["state"], new)
             self.assertEqual(result["revision"], index + 1)
-            if category is not None:
+            if category not in {"mount", "unmount", None}:
                 next_expected, next_new, _, _ = steps[index + 1]
                 with self.assertRaisesRegex(ValueError, "write-once"):
                     helper.transition_journal(
                         self.state_dir, run_id, next_expected, next_new,
                         {category: updates[category]},
                     )
+            elif category == "mount":
+                with self.assertRaisesRegex(ValueError, "unknown identity category"):
+                    helper.transition_journal(
+                        self.state_dir, run_id, "mounted", "lease_armed",
+                        {"mount_history": []},
+                    )
         final = helper.read_journal(self.state_dir, run_id)
         self.assertEqual(final["state"], "complete")
         self.assertEqual(final["revision"], len(steps))
         self.assertEqual(final["identity"]["loop"], loop)
-        self.assertEqual(final["identity"]["mount"], mount)
-        self.assertEqual(final["identity"]["mount_history"], [{"generation": 1, **mount}])
+        self.assertEqual(final["identity"]["current_mount"], None)
+        self.assertEqual(final["identity"]["mount_history"], [{
+            "generation": 1, **self.observed_mount(mount, 7),
+        }])
         self.assertEqual(final["identity"]["snapshot"], snapshot)
         self.assertEqual(final["identity"]["displaced"], displaced)
         self.assertFalse(hasattr(helper, "update_journal"))
@@ -296,11 +321,16 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             ("filesystem_formatted", "loop_attach_intent", None),
             ("loop_attach_intent", "loop_attached", {"loop": loop}),
             ("loop_attached", "mount_intent", None),
-            ("mount_intent", "mounted", {"mount": mount}),
+            ("mount_intent", "mounted", {"_record_mount": mount}),
             ("mounted", "lease_armed", {"lease": lease}),
         ]
         for expected, new, updates in transitions:
-            helper.transition_journal(self.state_dir, run_id, expected, new, updates)
+            if expected == "mount_intent":
+                helper.record_initial_mount(
+                    self.state_dir, run_id, self.observed_mount(mount, 7)
+                )
+            else:
+                helper.transition_journal(self.state_dir, run_id, expected, new, updates)
         with self.assertRaisesRegex(ValueError, "invalid lifecycle transition"):
             helper.transition_journal(self.state_dir, run_id, "lease_armed", "watchdog_unmounted")
         for expected, new in [
@@ -311,12 +341,45 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             ("watchdog_lease_stop_intent", "watchdog_lease_stopped"),
             ("watchdog_lease_stopped", "recovery_required"),
         ]:
-            helper.transition_journal(self.state_dir, run_id, expected, new)
+            if expected == "watchdog_unmount_intent":
+                helper.record_verified_unmount(self.state_dir, run_id, expected, new)
+            else:
+                helper.transition_journal(self.state_dir, run_id, expected, new)
         final = helper.read_journal(self.state_dir, run_id)
         self.assertEqual(final["state"], "recovery_required")
-        self.assertEqual(final["identity"]["mount"]["mount_id"], "42")
-        self.assertEqual(final["identity"]["mount_history"], [{"generation": 1, **mount}])
+        self.assertIsNone(final["identity"]["current_mount"])
+        self.assertEqual(final["identity"]["mount_history"], [{
+            "generation": 1, **self.observed_mount(mount, 7),
+        }])
         self.assertEqual(final["identity"]["lease"], lease)
+
+        helper.transition_journal(
+            self.state_dir, run_id, "recovery_required", "recovery_inspection_intent"
+        )
+        helper.transition_journal(
+            self.state_dir, run_id, "recovery_inspection_intent", "recovery_inspected"
+        )
+        helper.transition_journal(
+            self.state_dir, run_id, "recovery_inspected", "recovery_mount_intent"
+        )
+        recovered = helper.record_recovery_mount(
+            self.state_dir, run_id, self.observed_mount(mount, 18)
+        )
+        self.assertEqual(recovered["state"], "recovery_mounted")
+        self.assertEqual(recovered["identity"]["current_mount"], 2)
+        self.assertEqual(
+            [item["generation"] for item in recovered["identity"]["mount_history"]],
+            [1, 2],
+        )
+        self.assertEqual(
+            [item["observed_revision"] for item in recovered["identity"]["mount_history"]],
+            [7, 18],
+        )
+        self.assertEqual(
+            [item["mount_id"] for item in recovered["identity"]["mount_history"]],
+            ["42", "42"],
+            "a reused kernel mount ID is valid after verified unmount",
+        )
 
     def test_lease_identity_rejects_wrong_run_token_and_unpaired_units(self):
         record = self.initial_record()
@@ -327,13 +390,15 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             "backing_device": 8, "backing_inode": 1234,
             "offset": 0, "size_limit": 67108864,
         }
-        record["identity"]["mount"] = {
+        mount = {
             "mount_id": "42", "target": "/var/lib/benchmark/workspace",
             "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
         }
+        record["revision"] = 7
         record["identity"]["mount_history"] = [{
-            "generation": 1, **record["identity"]["mount"],
+            "generation": 1, **self.observed_mount(mount, 7),
         }]
+        record["identity"]["current_mount"] = 1
         record["identity"]["lease"] = {
             "timer_unit": "benchmark-run.timer", "service_unit": "other.service",
             "run_token": "f" * 64, "timer_trigger": "other.service",
@@ -362,11 +427,13 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             "mount_id": "42", "target": "/var/lib/benchmark/workspace",
             "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
         }
-        helper.transition_journal(self.state_dir, run_id, "mount_intent", "mounted", {"mount": mount})
+        helper.record_initial_mount(
+            self.state_dir, run_id, self.observed_mount(mount, 7)
+        )
         blocked = helper.transition_journal(self.state_dir, run_id, "mounted", "blocked")
         self.assertEqual(blocked["state"], "blocked")
         self.assertEqual(blocked["identity"]["loop"], loop)
-        self.assertEqual(blocked["identity"]["mount"], mount)
+        self.assertEqual(blocked["identity"]["mount_history"][0]["mount_id"], "42")
 
     def test_workspace_identity_cannot_be_mutated_through_transition_api(self):
         run_id = "run-no-generic-patch"
@@ -378,9 +445,10 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             )
         self.assertEqual(helper.read_journal(self.state_dir, run_id)["identity"]["workspace"]["parent_inode"], 100)
 
-    def test_mount_history_requires_contiguous_unique_generations_and_preserves_initial_mount(self):
+    def test_mount_history_is_append_only_revision_bound_and_current_points_to_latest(self):
         record = self.initial_record()
         record["state"] = "mounted"
+        record["revision"] = 1
         record["identity"]["image"].update({"device": 8, "inode": 1234, "size": 67108864})
         record["identity"]["loop"] = {
             "path": "/dev/loop7", "major": 7, "minor": 7,
@@ -391,8 +459,9 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             "mount_id": "42", "target": "/var/lib/benchmark/workspace",
             "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
         }
-        record["identity"]["mount"] = mount
-        record["identity"]["mount_history"] = [{"generation": 1, **mount}]
+        first = self.observed_mount(mount, 1)
+        record["identity"]["mount_history"] = [{"generation": 1, **first}]
+        record["identity"]["current_mount"] = 1
         helper._validate_journal(record)
 
         invalid_type = json.loads(json.dumps(record))
@@ -405,20 +474,36 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "contiguous"):
             helper._validate_journal(skipped)
 
-        duplicate = json.loads(json.dumps(record))
-        duplicate["identity"]["mount_history"].append({"generation": 2, **mount})
-        with self.assertRaisesRegex(ValueError, "unique"):
-            helper._validate_journal(duplicate)
+        bad_namespace = json.loads(json.dumps(record))
+        bad_namespace["identity"]["mount_history"][0]["mount_namespace_inode"] = -1
+        with self.assertRaisesRegex(ValueError, "namespace identity"):
+            helper._validate_journal(bad_namespace)
 
-        replaced = json.loads(json.dumps(record))
-        replaced["identity"]["mount_history"][0]["mount_id"] = "99"
-        with self.assertRaisesRegex(ValueError, "preserved"):
-            helper._validate_journal(replaced)
+        bad_revision = json.loads(json.dumps(record))
+        bad_revision["identity"]["mount_history"][0]["observed_revision"] = 2
+        with self.assertRaisesRegex(ValueError, "observed revisions"):
+            helper._validate_journal(bad_revision)
 
-        second_generation = {"generation": 2, **{**mount, "mount_id": "43"}}
+        second = {
+            "generation": 2,
+            **self.observed_mount({**mount, "mount_id": "43"}, 3),
+        }
         valid_history = json.loads(json.dumps(record))
-        valid_history["identity"]["mount_history"].append(second_generation)
+        valid_history["revision"] = 3
+        valid_history["identity"]["mount_history"].append(second)
+        valid_history["identity"]["current_mount"] = 2
         helper._validate_journal(valid_history)
+
+        # Kernel mount IDs may be reused after a verified unmount; generation
+        # and observed revision, not global mount-ID uniqueness, distinguish it.
+        reused_id = json.loads(json.dumps(valid_history))
+        reused_id["identity"]["mount_history"][1]["mount_id"] = "42"
+        helper._validate_journal(reused_id)
+
+        stale_pointer = json.loads(json.dumps(valid_history))
+        stale_pointer["identity"]["current_mount"] = 1
+        with self.assertRaisesRegex(ValueError, "latest mount generation"):
+            helper._validate_journal(stale_pointer)
 
         for field, invalid_value in (
             ("source", "/dev/loop8"),
@@ -441,14 +526,17 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         ):
             invalid_generation = json.loads(json.dumps(record))
             invalid_generation["identity"]["mount_history"][0][field] = invalid_value
-            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "invalid mount generation identity"):
+            with self.subTest(field=field), self.assertRaisesRegex(
+                ValueError, "invalid mount generation identity"
+            ):
                 helper._validate_journal(invalid_generation)
 
         for invalid_mount_id in ("0", "00", "٤٢"):
             invalid_generation = json.loads(json.dumps(record))
-            invalid_generation["identity"]["mount"]["mount_id"] = invalid_mount_id
             invalid_generation["identity"]["mount_history"][0]["mount_id"] = invalid_mount_id
-            with self.subTest(mount_id=invalid_mount_id), self.assertRaisesRegex(ValueError, "invalid mount generation ID"):
+            with self.subTest(mount_id=invalid_mount_id), self.assertRaisesRegex(
+                ValueError, "invalid mount generation ID"
+            ):
                 helper._validate_journal(invalid_generation)
 
         invalid_container = json.loads(json.dumps(record))
@@ -456,10 +544,18 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mount history must be a list"):
             helper._validate_journal(invalid_container)
 
-        history_without_mount = self.initial_record()
-        history_without_mount["identity"]["mount_history"] = [{"generation": 1, **mount}]
-        with self.assertRaisesRegex(ValueError, "cannot exist before the first observed mount"):
-            helper._validate_journal(history_without_mount)
+        missing_current = json.loads(json.dumps(record))
+        missing_current["identity"]["current_mount"] = None
+        with self.assertRaisesRegex(ValueError, "current mount must reference"):
+            helper._validate_journal(missing_current)
+
+        empty_recovery = json.loads(json.dumps(record))
+        empty_recovery["state"] = "recovery_required"
+        empty_recovery["identity"]["mount_history"] = []
+        empty_recovery["identity"]["current_mount"] = None
+        with self.assertRaisesRegex(ValueError, "mount history is required"):
+            helper._validate_journal(empty_recovery)
+
 
     def test_mount_identity_parser_requires_exact_single_mount(self):
         record = {
@@ -693,7 +789,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         (sysfs_loop / "sizelimit").write_text(str(image_info["size"]), encoding="ascii")
         (sysfs_loop.parent / "dev").write_text("7:7", encoding="ascii")
         record = {
-            "schema_version": 4,
+            "schema_version": 5,
             "run_id": "run-reopen",
             "run_token": "b" * 64,
             "created_at": "2026-12-05T00:00:00+00:00",
@@ -722,8 +818,8 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                     "offset": 0,
                     "size_limit": image_info["size"],
                 },
-                "mount": None,
                 "mount_history": [],
+                "current_mount": None,
                 "lease": None,
                 "snapshot": None,
                 "displaced": None,
@@ -785,7 +881,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         dev_root.mkdir()
         (dev_root / "loop7").write_bytes(b"")
         record = {
-            "schema_version": 4,
+            "schema_version": 5,
             "run_id": "run-reopen-mismatch",
             "run_token": "c" * 64,
             "created_at": "2026-12-05T00:00:00+00:00",
@@ -814,8 +910,8 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                     "offset": 0,
                     "size_limit": image_info["size"],
                 },
-                "mount": None,
                 "mount_history": [],
+                "current_mount": None,
                 "lease": None,
                 "snapshot": None,
                 "displaced": None,

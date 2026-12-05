@@ -1,6 +1,6 @@
 """Partial privileged ext4 workspace primitives; not a complete lifecycle.
 
-This module provides image creation, a schema-v4 lifecycle journal and
+This module provides image creation, a schema-v5 lifecycle journal and
 shared per-run lock, explicit loop-device allocation/verification, and
 explicit-device mount/unmount primitives. It does not yet implement lifecycle
 actor integration, a watchdog, freeze/snapshot/restore, or crash-safe end-to-end
@@ -175,6 +175,14 @@ _STATES = (
     "watchdog_lease_stop_intent",
     "watchdog_lease_stopped",
     "recovery_required",
+    "recovery_inspection_intent",
+    "recovery_inspected",
+    "recovery_mount_intent",
+    "recovery_mounted",
+    "recovery_freeze_intent",
+    "recovery_frozen",
+    "recovery_snapshot_copying",
+    "recovery_snapshot_verified",
     "blocked",
 )
 _STATES_SET = set(_STATES)
@@ -184,6 +192,11 @@ _STATES_SET = set(_STATES)
 _IMAGE_REQUIRED_STATES = _STATES_SET - {"image_create_intent", "blocked"}
 _CATEGORY_REQUIRED_STATES = {
     "loop": {
+        "recovery_required", "recovery_inspection_intent", "recovery_inspected",
+        "recovery_mount_intent", "recovery_mounted", "recovery_freeze_intent",
+        "recovery_frozen", "recovery_snapshot_copying", "recovery_snapshot_verified",
+        "watchdog_expiry_intent", "watchdog_unmount_intent", "watchdog_unmounted",
+        "watchdog_lease_stop_intent", "watchdog_lease_stopped",
         "loop_attached", "mount_intent", "mounted", "lease_armed",
         "lease_stop_intent", "lease_stopped", "freeze_intent", "frozen",
         "snapshot_copying", "snapshot_verified", "unmount_intent", "unmounted",
@@ -191,14 +204,12 @@ _CATEGORY_REQUIRED_STATES = {
         "workspace_displaced", "restore_publish_intent", "workspace_restored",
         "cleanup_intent", "complete",
     },
-    "mount": {
-        "mounted", "lease_armed", "lease_stop_intent", "lease_stopped",
-        "freeze_intent", "frozen", "snapshot_copying", "snapshot_verified",
-        "unmount_intent", "unmounted", "loop_detach_intent", "loop_detached",
-        "restore_displace_intent", "workspace_displaced", "restore_publish_intent",
-        "workspace_restored", "cleanup_intent", "complete",
-    },
     "lease": {
+        "recovery_required", "recovery_inspection_intent", "recovery_inspected",
+        "recovery_mount_intent", "recovery_mounted", "recovery_freeze_intent",
+        "recovery_frozen", "recovery_snapshot_copying", "recovery_snapshot_verified",
+        "watchdog_expiry_intent", "watchdog_unmount_intent", "watchdog_unmounted",
+        "watchdog_lease_stop_intent", "watchdog_lease_stopped",
         "lease_armed", "lease_stop_intent", "lease_stopped", "freeze_intent",
         "frozen", "snapshot_copying", "snapshot_verified", "unmount_intent",
         "unmounted", "loop_detach_intent", "loop_detached",
@@ -207,6 +218,7 @@ _CATEGORY_REQUIRED_STATES = {
         "complete",
     },
     "snapshot": {
+        "recovery_snapshot_verified",
         "snapshot_verified", "unmount_intent", "unmounted", "loop_detach_intent",
         "loop_detached", "restore_displace_intent", "workspace_displaced",
         "restore_publish_intent", "workspace_restored", "cleanup_intent",
@@ -247,7 +259,16 @@ _STATE_TRANSITIONS = {
     "watchdog_unmounted": {"watchdog_lease_stop_intent"},
     "watchdog_lease_stop_intent": {"watchdog_lease_stopped"},
     "watchdog_lease_stopped": {"recovery_required"},
-    "recovery_required": set(), "complete": set(), "blocked": set(),
+    "recovery_required": {"recovery_inspection_intent"},
+    "recovery_inspection_intent": {"recovery_inspected"},
+    "recovery_inspected": {"recovery_mount_intent"},
+    "recovery_mount_intent": {"recovery_mounted"},
+    "recovery_mounted": {"recovery_freeze_intent"},
+    "recovery_freeze_intent": {"recovery_frozen"},
+    "recovery_frozen": {"recovery_snapshot_copying"},
+    "recovery_snapshot_copying": {"recovery_snapshot_verified"},
+    "recovery_snapshot_verified": {"unmount_intent"},
+    "complete": set(), "blocked": set(),
 }
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 
@@ -298,10 +319,10 @@ def _require_exact_keys(value: dict, keys: set, label: str) -> None:
         raise ValueError(f"invalid {label} fields")
 
 
-def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> None:
+def _validate_identity(identity: dict, lifecycle_state: str, run_token: str, journal_revision: int) -> None:
     _require_exact_keys(
         identity,
-        {"workspace", "image", "loop", "mount", "mount_history", "lease", "snapshot", "displaced"},
+        {"workspace", "image", "loop", "mount_history", "current_mount", "lease", "snapshot", "displaced"},
         "journal identity",
     )
     workspace = identity["workspace"]
@@ -337,23 +358,28 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
         if lifecycle_state == "image_create_intent" and observed_image:
             raise ValueError("image identity cannot be observed before image_created")
 
-    mount_history = identity["mount_history"]
-    if not isinstance(mount_history, list):
+    history = identity["mount_history"]
+    if not isinstance(history, list):
         raise ValueError("mount history must be a list")
-    seen_mount_ids = set()
-    for index, generation in enumerate(mount_history, start=1):
+    prior_revision = 0
+    for index, generation in enumerate(history, start=1):
         _require_exact_keys(
             generation,
-            {"generation", "mount_id", "target", "filesystem", "source", "major", "minor"},
+            {"generation", "mount_id", "mount_namespace_device", "mount_namespace_inode",
+             "observed_revision", "target", "filesystem", "source", "major", "minor"},
             "mount generation",
         )
         if type(generation["generation"]) is not int or generation["generation"] != index:
             raise ValueError("mount generations must be contiguous and append-only")
         if not isinstance(generation["mount_id"], str) or not re.fullmatch(r"[1-9][0-9]*", generation["mount_id"]):
             raise ValueError("invalid mount generation ID")
-        if generation["mount_id"] in seen_mount_ids:
-            raise ValueError("mount generation IDs must be unique")
-        seen_mount_ids.add(generation["mount_id"])
+        for key in ("mount_namespace_device", "mount_namespace_inode"):
+            if not _is_int(generation[key]):
+                raise ValueError("invalid mount namespace identity")
+        revision = generation["observed_revision"]
+        if not _is_int(revision) or revision <= prior_revision or revision > journal_revision:
+            raise ValueError("mount generation observed revisions must be unique, ordered, and not future")
+        prior_revision = revision
         if (
             generation["target"] != workspace["path"]
             or generation["filesystem"] != "ext4"
@@ -363,40 +389,58 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
             or not _is_int(generation["minor"])
         ):
             raise ValueError("invalid mount generation identity")
-    mount = identity["mount"]
-    if mount is None:
-        if mount_history:
-            raise ValueError("mount history cannot exist before the first observed mount")
-    else:
-        first_generation = {"generation": 1, **mount}
-        if not mount_history or mount_history[0] != first_generation:
-            raise ValueError("initial mount identity must be preserved as generation one")
+
+    history_required = {
+        "unmounted", "watchdog_unmounted", "watchdog_lease_stop_intent",
+        "watchdog_lease_stopped", "recovery_required", "recovery_inspection_intent",
+        "recovery_inspected", "recovery_mount_intent", "recovery_mounted",
+        "recovery_freeze_intent", "recovery_frozen", "recovery_snapshot_copying",
+        "recovery_snapshot_verified", "loop_detach_intent", "loop_detached",
+        "restore_displace_intent", "workspace_displaced", "restore_publish_intent",
+        "workspace_restored", "cleanup_intent", "complete",
+    }
+    if lifecycle_state != "blocked":
+        if lifecycle_state == "mount_intent" and history:
+            raise ValueError("initial mount intent requires empty mount history")
+        if lifecycle_state in history_required and not history:
+            raise ValueError("mount history is required after the first observed mount")
+
+    current_mount = identity["current_mount"]
+    if current_mount is not None:
+        if type(current_mount) is not int or not history or current_mount != len(history):
+            raise ValueError("current mount must point to the latest mount generation")
+    current_required = {
+        "mounted", "lease_armed", "lease_stop_intent", "lease_stopped", "freeze_intent",
+        "frozen", "snapshot_copying", "snapshot_verified", "unmount_intent",
+        "watchdog_expiry_intent", "watchdog_unmount_intent", "recovery_mounted",
+        "recovery_freeze_intent", "recovery_frozen", "recovery_snapshot_copying",
+        "recovery_snapshot_verified",
+    }
+    current_null = {
+        "mount_intent", "unmounted", "watchdog_unmounted", "watchdog_lease_stop_intent",
+        "watchdog_lease_stopped", "recovery_required", "recovery_inspection_intent",
+        "recovery_inspected", "recovery_mount_intent",
+    }
+    if lifecycle_state != "blocked":
+        if lifecycle_state in current_required and current_mount != len(history):
+            raise ValueError("current mount must reference the latest generation in this state")
+        if lifecycle_state in current_null and current_mount is not None:
+            raise ValueError("current mount must be null in this state")
 
     optional_objects = {
         "loop": {"path", "major", "minor", "backing_device", "backing_inode", "offset", "size_limit"},
-        "mount": {"mount_id", "target", "filesystem", "source", "major", "minor"},
         "lease": {"timer_unit", "service_unit", "run_token", "timer_trigger"},
         "snapshot": {"path", "device", "inode"},
         "displaced": {"path", "device", "inode"},
     }
-
     for category, keys in optional_objects.items():
         value = identity[category]
         if value is not None:
             _require_exact_keys(value, keys, f"{category} identity")
-            if category in {"loop", "mount"}:
-                for key in ({"major", "minor", "backing_device", "backing_inode", "offset", "size_limit"} if category == "loop" else {"major", "minor"}):
-                    if not _is_int(value[key]):
-                        raise ValueError(f"invalid {category} identity number")
-            if category in {"snapshot", "displaced"}:
-                if not _is_canonical_absolute_path(value["path"]) or not _is_int(value["device"]) or not _is_int(value["inode"]):
-                    raise ValueError(f"invalid {category} identity")
-            if category == "mount":
-                if not isinstance(value["mount_id"], str) or not re.fullmatch(r"[1-9][0-9]*", value["mount_id"]):
-                    raise ValueError("invalid mount identity")
-                if not all(isinstance(value[key], str) and value[key] for key in ("target", "filesystem", "source")):
-                    raise ValueError("invalid mount identity strings")
             if category == "loop":
+                for key in {"major", "minor", "backing_device", "backing_inode", "offset", "size_limit"}:
+                    if not _is_int(value[key]):
+                        raise ValueError("invalid loop identity number")
                 if not isinstance(value["path"], str) or not re.fullmatch(r"/dev/loop[0-9]+", value["path"]):
                     raise ValueError("invalid loop device path")
                 if (
@@ -406,24 +450,16 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
                     or value["size_limit"] != image["byte_limit"]
                 ):
                     raise ValueError("loop identity does not match the pinned image")
-                for generation in mount_history:
+                for generation in history:
                     if (
                         generation["source"] != value["path"]
                         or generation["major"] != value["major"]
                         or generation["minor"] != value["minor"]
                     ):
                         raise ValueError("mount generation does not match the recorded loop identity")
-            if category == "mount":
-                loop = identity["loop"]
-                if (
-                    loop is None
-                    or value["major"] != loop["major"]
-                    or value["minor"] != loop["minor"]
-                    or value["source"] != loop["path"]
-                    or value["filesystem"] != "ext4"
-                    or value["target"] != workspace["path"]
-                ):
-                    raise ValueError("mount identity does not match the recorded loop/workspace")
+            if category in {"snapshot", "displaced"}:
+                if not _is_canonical_absolute_path(value["path"]) or not _is_int(value["device"]) or not _is_int(value["inode"]):
+                    raise ValueError(f"invalid {category} identity")
             if category == "lease":
                 if (
                     not isinstance(value["timer_unit"], str)
@@ -441,11 +477,10 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
             if lifecycle_state in required_states and value is None:
                 raise ValueError(f"{category} identity is required in this lifecycle state")
 
-
 def _validate_journal(state: dict) -> None:
     keys = {"schema_version", "run_id", "run_token", "created_at", "state", "revision", "identity"}
     _require_exact_keys(state, keys, "journal")
-    if type(state["schema_version"]) is not int or state["schema_version"] != 4:
+    if type(state["schema_version"]) is not int or state["schema_version"] != 5:
         raise ValueError("unsupported journal schema")
     if not isinstance(state["run_id"], str) or not _RUN_ID.fullmatch(state["run_id"]) or state["run_id"] in {".", ".."}:
         raise ValueError("invalid journal run identifier")
@@ -465,7 +500,7 @@ def _validate_journal(state: dict) -> None:
         raise ValueError("invalid journal revision")
     if not isinstance(state["identity"], dict):
         raise ValueError("invalid journal identity")
-    _validate_identity(state["identity"], "lease_armed" if state["state"].startswith("watchdog_") or state["state"] == "recovery_required" else state["state"], state["run_token"])
+    _validate_identity(state["identity"], state["state"], state["run_token"], state["revision"])
 
 
 def _create_unique_temp(dir_fd: int, prefix: str) -> tuple[str, int]:
@@ -592,7 +627,7 @@ def _write_journal_locked(dir_fd: int, run_id: str, state: dict, initial: bool =
 
 
 def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
-    """Create the initial schema-v4 journal under the same lock used by all actors."""
+    """Create the initial schema-v5 journal under the same lock used by all actors."""
     journal_path(state_dir, run_id)
     if (
         not isinstance(state, dict)
@@ -613,7 +648,6 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
     allowed_stage = {
         "image": "image_created",
         "loop": "loop_attached",
-        "mount": "mounted",
         "lease": "lease_armed",
         "snapshot": "snapshot_verified",
         "displaced": "workspace_displaced",
@@ -636,9 +670,94 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
             merged[category].update(value)
         else:
             merged[category] = value
-            if category == "mount":
-                merged["mount_history"].append({"generation": 1, **value})
     return merged
+
+
+def _record_mount_at(
+    dir_fd: int, run_id: str, expected_state: str, new_state: str, observation: dict
+) -> dict:
+    current = _read_journal_at(dir_fd, run_id)
+    if current["state"] != expected_state:
+        raise ValueError("journal state changed; expected state mismatch")
+    if (expected_state, new_state) in {
+        ("mount_intent", "mounted"),
+        ("recovery_mount_intent", "recovery_mounted"),
+        ("unmount_intent", "unmounted"),
+        ("watchdog_unmount_intent", "watchdog_unmounted"),
+        ("watchdog_expiry_intent", "watchdog_unmounted"),
+    }:
+        raise ValueError("mount identity transitions require a dedicated verified journal operation")
+    if (expected_state, new_state) in {
+        ("mount_intent", "mounted"),
+        ("recovery_mount_intent", "recovery_mounted"),
+        ("unmount_intent", "unmounted"),
+        ("watchdog_unmount_intent", "watchdog_unmounted"),
+        ("watchdog_expiry_intent", "watchdog_unmounted"),
+    }:
+        raise ValueError("mount identity transitions require a dedicated verified journal operation")
+    if (expected_state, new_state) not in {
+        ("mount_intent", "mounted"),
+        ("recovery_mount_intent", "recovery_mounted"),
+    }:
+        raise ValueError("invalid verified mount operation")
+    identity = current["identity"]
+    history = identity["mount_history"]
+    if expected_state == "mount_intent":
+        if history or identity["current_mount"] is not None:
+            raise ValueError("initial mount requires empty history and null current mount")
+    elif not history or identity["current_mount"] is not None:
+        raise ValueError("recovery mount requires prior history and a verified unmounted state")
+    required = {
+        "mount_id", "mount_namespace_device", "mount_namespace_inode",
+        "target", "filesystem", "source", "major", "minor",
+    }
+    if not isinstance(observation, dict) or not required.issubset(observation):
+        raise ValueError("verified mount observation is incomplete")
+    generation = {
+        "generation": len(history) + 1,
+        "mount_id": observation["mount_id"],
+        "mount_namespace_device": observation["mount_namespace_device"],
+        "mount_namespace_inode": observation["mount_namespace_inode"],
+        "observed_revision": current["revision"] + 1,
+        "target": observation["target"],
+        "filesystem": observation["filesystem"],
+        "source": observation["source"],
+        "major": observation["major"],
+        "minor": observation["minor"],
+    }
+    updated = json.loads(json.dumps(current))
+    updated["state"] = new_state
+    updated["revision"] = current["revision"] + 1
+    updated["identity"]["mount_history"].append(generation)
+    updated["identity"]["current_mount"] = generation["generation"]
+    _validate_journal(updated)
+    _write_journal_locked(dir_fd, run_id, updated)
+    return updated
+
+
+def _record_verified_unmount_at(
+    dir_fd: int, run_id: str, expected_state: str, new_state: str
+) -> dict:
+    current = _read_journal_at(dir_fd, run_id)
+    if current["state"] != expected_state:
+        raise ValueError("journal state changed; expected state mismatch")
+    if (expected_state, new_state) not in {
+        ("unmount_intent", "unmounted"),
+        ("watchdog_unmount_intent", "watchdog_unmounted"),
+        ("watchdog_expiry_intent", "watchdog_unmounted"),
+    }:
+        raise ValueError("invalid verified unmount operation")
+    identity = current["identity"]
+    history = identity["mount_history"]
+    if not history or identity["current_mount"] != len(history):
+        raise ValueError("verified unmount requires the latest current mount")
+    updated = json.loads(json.dumps(current))
+    updated["state"] = new_state
+    updated["revision"] = current["revision"] + 1
+    updated["identity"]["current_mount"] = None
+    _validate_journal(updated)
+    _write_journal_locked(dir_fd, run_id, updated)
+    return updated
 
 
 def _transition_journal_at(
@@ -682,6 +801,21 @@ class LifecycleSession:
     def read(self) -> dict:
         return _read_journal_at(self._dir_fd, self._run_id)
 
+    def record_initial_mount(self, observation: dict) -> dict:
+        return _record_mount_at(
+            self._dir_fd, self._run_id, "mount_intent", "mounted", observation
+        )
+
+    def record_recovery_mount(self, observation: dict) -> dict:
+        return _record_mount_at(
+            self._dir_fd, self._run_id, "recovery_mount_intent", "recovery_mounted", observation
+        )
+
+    def record_verified_unmount(self, expected_state: str, new_state: str) -> dict:
+        return _record_verified_unmount_at(
+            self._dir_fd, self._run_id, expected_state, new_state
+        )
+
     def transition(
         self,
         expected_state: str,
@@ -704,6 +838,32 @@ def lifecycle_session(state_dir: Path, run_id: str, blocking: bool = False):
     journal_path(state_dir, run_id)
     with _locked_state_dir(state_dir, run_id, blocking=blocking) as (dir_fd, _):
         yield LifecycleSession(dir_fd, run_id)
+
+
+def _public_mount_operation(
+    state_dir: Path, run_id: str, expected_state: str, new_state: str, observation: dict
+) -> dict:
+    journal_path(state_dir, run_id)
+    with _locked_state_dir(state_dir, run_id) as (dir_fd, _):
+        return _record_mount_at(dir_fd, run_id, expected_state, new_state, observation)
+
+
+def record_initial_mount(state_dir: Path, run_id: str, observation: dict) -> dict:
+    return _public_mount_operation(state_dir, run_id, "mount_intent", "mounted", observation)
+
+
+def record_recovery_mount(state_dir: Path, run_id: str, observation: dict) -> dict:
+    return _public_mount_operation(
+        state_dir, run_id, "recovery_mount_intent", "recovery_mounted", observation
+    )
+
+
+def record_verified_unmount(
+    state_dir: Path, run_id: str, expected_state: str, new_state: str
+) -> dict:
+    journal_path(state_dir, run_id)
+    with _locked_state_dir(state_dir, run_id) as (dir_fd, _):
+        return _record_verified_unmount_at(dir_fd, run_id, expected_state, new_state)
 
 
 def transition_journal(
