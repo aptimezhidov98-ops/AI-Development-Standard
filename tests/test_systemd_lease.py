@@ -845,7 +845,6 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                         "--quiet",
                         f"--unit={unit_base}",
                         "--timer-property=OnActiveSec=1h",
-                        "--timer-property=RemainAfterElapse=yes",
                         "--property=RefuseManualStart=yes",
                         *expected_argv,
                     ],
