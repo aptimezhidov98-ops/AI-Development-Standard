@@ -129,12 +129,14 @@ def _open_workspace_target(target: Path, workspace_identity: dict) -> tuple[int,
         raise
 
 
-def _umount_pinned_fd(target_fd: int, umount_fn=None) -> None:
-    """Unmount the mount reached through a procfs magic link to the pinned directory fd."""
+def _umount_pinned_fd(parent_fd: int, target_name: str, umount_fn=None) -> None:
+    """Unmount through a pinned parent fd without retaining a busy mount-root fd."""
+    if not target_name or target_name in {".", ".."} or "/" in target_name:
+        raise ValueError("invalid pinned mountpoint name")
     if umount_fn is None:
         libc = ctypes.CDLL(None, use_errno=True)
         umount_fn = libc.umount2
-    path = os.fsencode(f"/proc/self/fd/{target_fd}")
+    path = os.fsencode(f"/proc/self/fd/{parent_fd}/{target_name}")
     result = umount_fn(path, 0)
     if result != 0:
         error = ctypes.get_errno()
@@ -1032,14 +1034,23 @@ def unmount_exact(
         )
         if current["target"] != str(Path(target)):
             raise ValueError("mount target changed while it was being pinned")
-        _umount_pinned_fd(target_fd, umount_fn=umount_fn)
+        target_name = Path(target).name
+        named_stat = os.stat(target_name, dir_fd=parent_fd, follow_symlinks=False)
+        if (named_stat.st_dev, named_stat.st_ino) != _target_identity:
+            raise ValueError("mountpoint directory identity changed before unmount")
+        # An open fd to the mounted root itself pins the mount and causes EBUSY.
+        # Keep only the verified parent fd while umount2 resolves its child name.
+        os.close(target_fd)
+        target_fd = None
+        _umount_pinned_fd(parent_fd, target_name, umount_fn=umount_fn)
         remaining = _mountinfo_records_for_target(
             Path(mountinfo_path).read_text(encoding="utf-8"), str(Path(target))
         )
         if any(item["mount_id"] == record["mount"]["mount_id"] for item in remaining):
             raise ValueError("recorded mount remains after unmount")
     finally:
-        os.close(target_fd)
+        if target_fd is not None:
+            os.close(target_fd)
         os.close(parent_fd)
 
 def recover_image(image: Path, record: dict) -> dict:
