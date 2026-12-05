@@ -1011,6 +1011,88 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             os.close(parent_fd)
 
 
+class Ext4MountNamespaceObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.target = self.root / "workspace"
+        self.target.mkdir()
+        self.namespace = self.root / "namespace-handle"
+        self.namespace.write_bytes(b"pinned namespace test handle")
+        self.mountinfo = self.root / "mountinfo"
+        self.mountinfo.write_text(
+            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\\n",
+            encoding="utf-8",
+        )
+        self.loop = {"path": "/dev/loop7", "major": 7, "minor": 7}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_observation_binds_exact_mount_to_open_namespace_identity(self):
+        expected = self.namespace.stat()
+        result = helper.observe_mount_namespace(
+            self.target, self.loop, self.mountinfo, self.namespace
+        )
+        self.assertEqual(result["mount_id"], "42")
+        self.assertEqual(result["target"], str(self.target))
+        self.assertEqual(result["filesystem"], "ext4")
+        self.assertEqual(result["source"], "/dev/loop7")
+        self.assertEqual((result["major"], result["minor"]), (7, 7))
+        self.assertEqual(result["mount_namespace_device"], expected.st_dev)
+        self.assertEqual(result["mount_namespace_inode"], expected.st_ino)
+
+    def test_observation_fails_closed_for_missing_namespace_handle(self):
+        with self.assertRaises(FileNotFoundError):
+            helper.observe_mount_namespace(
+                self.target, self.loop, self.mountinfo, self.root / "missing-ns"
+            )
+
+    def test_observation_fails_closed_for_missing_or_ambiguous_target(self):
+        self.mountinfo.write_text("42 30 7:7 / /other rw - ext4 /dev/loop7 rw\\n")
+        with self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+            helper.observe_mount_namespace(
+                self.target, self.loop, self.mountinfo, self.namespace
+            )
+        self.mountinfo.write_text(
+            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\\n"
+            f"43 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\\n"
+        )
+        with self.assertRaisesRegex(ValueError, "missing or ambiguous"):
+            helper.observe_mount_namespace(
+                self.target, self.loop, self.mountinfo, self.namespace
+            )
+
+    def test_observation_rejects_source_and_device_mismatches(self):
+        for line in (
+            f"42 30 7:8 / {self.target} rw - ext4 /dev/loop7 rw\\n",
+            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop8 rw\\n",
+            f"42 30 7:7 / {self.target} rw - xfs /dev/loop7 rw\\n",
+        ):
+            self.mountinfo.write_text(line, encoding="utf-8")
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "does not match"):
+                helper.observe_mount_namespace(
+                    self.target, self.loop, self.mountinfo, self.namespace
+                )
+
+    def test_observation_closes_namespace_handle_when_mountinfo_open_fails(self):
+        opened = []
+        real_open = os.open
+        def track_open(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if os.fspath(path) == os.fspath(self.namespace):
+                opened.append(fd)
+            return fd
+        with mock.patch.object(helper.os, "open", side_effect=track_open):
+            with self.assertRaises(FileNotFoundError):
+                helper.observe_mount_namespace(
+                    self.target, self.loop, self.root / "missing-mountinfo", self.namespace
+                )
+        self.assertEqual(len(opened), 1)
+        with self.assertRaises(OSError):
+            os.fstat(opened[0])
+
+
 class Ext4LoopDeviceIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(
         os.geteuid() == 0 and Path("/dev/loop-control").exists(),

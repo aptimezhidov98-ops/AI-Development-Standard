@@ -1052,6 +1052,92 @@ def verify_mount_identity(mountinfo: str, record: dict) -> dict:
     return matches[0]
 
 
+def observe_mount_namespace(
+    target: Path,
+    loop_identity: dict,
+    mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
+    namespace_path: Path = Path("/proc/thread-self/ns/mnt"),
+) -> dict:
+    """Capture an exact mount observation and the calling thread's namespace identity.
+
+    The namespace FD pins the namespace while its identity and mountinfo are read.
+    /proc/thread-self is deliberate: setns(2) changes only the calling thread's
+    namespace, whereas /proc/self may identify the thread-group leader. This
+    helper never calls setns; another thread changing its own namespace cannot
+    change this thread's view. Keep this operation on the same thread from open
+    through read. A future setns-capable caller must use an isolated observer
+    thread/process instead of weakening this invariant.
+    """
+    target = Path(target)
+    target_text = str(target)
+    if (
+        not target.is_absolute()
+        or target_text != os.path.abspath(os.fspath(target))
+        or target.name in {"", ".", ".."}
+    ):
+        raise ValueError("mount observation target must be a canonical absolute path")
+    if not isinstance(loop_identity, dict):
+        raise ValueError("loop identity is required")
+    expected = {
+        "target": target_text,
+        "filesystem": "ext4",
+        "source": loop_identity.get("path"),
+        "major": loop_identity.get("major"),
+        "minor": loop_identity.get("minor"),
+    }
+    if (
+        not isinstance(expected["source"], str)
+        or not expected["source"].startswith("/dev/")
+        or type(expected["major"]) is not int
+        or expected["major"] < 0
+        or type(expected["minor"]) is not int
+        or expected["minor"] < 0
+    ):
+        raise ValueError("loop identity is incomplete or invalid")
+
+    namespace_fd = None
+    mountinfo_fd = None
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        namespace_fd = os.open(namespace_path, flags)
+        namespace_stat = os.fstat(namespace_fd)
+        namespace_device = namespace_stat.st_dev
+        namespace_inode = namespace_stat.st_ino
+        if (
+            type(namespace_device) is not int or namespace_device < 0
+            or type(namespace_inode) is not int or namespace_inode < 0
+        ):
+            raise ValueError("mount namespace identity is invalid")
+
+        mountinfo_fd = os.open(mountinfo_path, flags)
+        with os.fdopen(mountinfo_fd, "r", encoding="utf-8") as stream:
+            mountinfo_fd = None
+            mountinfo = stream.read()
+        # The namespace FD remains open across the complete mountinfo read.
+        # This thread cannot be moved by another thread's setns(2), and this
+        # function itself does not change namespaces.
+        after = os.fstat(namespace_fd)
+        if (after.st_dev, after.st_ino) != (namespace_device, namespace_inode):
+            raise ValueError("mount namespace identity changed during observation")
+
+        matches = _mountinfo_records_for_target(mountinfo, target_text)
+        if len(matches) != 1:
+            raise ValueError("mount observation is missing or ambiguous for the exact target")
+        actual = matches[0]
+        if any(actual.get(key) != value for key, value in expected.items()):
+            raise ValueError("mount observation does not match the exact target and loop identity")
+        return {
+            **actual,
+            "mount_namespace_device": namespace_device,
+            "mount_namespace_inode": namespace_inode,
+        }
+    finally:
+        if mountinfo_fd is not None:
+            os.close(mountinfo_fd)
+        if namespace_fd is not None:
+            os.close(namespace_fd)
+
+
 def _open_directory_path(path: Path, create: bool = False) -> int:
     """Open a directory by walking from / without following any symlink."""
     raw_path = Path(path)
