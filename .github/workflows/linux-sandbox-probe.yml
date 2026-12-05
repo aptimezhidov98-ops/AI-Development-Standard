@@ -216,7 +216,9 @@ jobs:
           echo "PASS: timeout terminated the sandbox and its descendant"
 
 
+      # Validate standard runs the full suite on every PR; keep this for manual probe runs.
       - name: Run the complete repository unit-test suite
+        if: github.event_name == 'workflow_dispatch'
         run: python3 -m unittest discover -s tests -v
 
       - name: Inspect delegated cgroup v2 resource-control support
