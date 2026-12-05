@@ -1,6 +1,7 @@
 """Unit tests for ext4 workspace lifecycle journal and identity validation."""
 
 import json
+import multiprocessing
 import os
 import stat
 import tempfile
@@ -9,6 +10,11 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import ext4_workspace_helper as helper
+
+
+def _concurrent_journal_update(state_dir, run_id, key, barrier):
+    barrier.wait()
+    helper.update_journal(Path(state_dir), run_id, {key: True})
 
 
 class Ext4WorkspaceJournalTests(unittest.TestCase):
@@ -78,6 +84,34 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(updated["state"], "mounted")
         self.assertEqual(helper.read_journal(self.state_dir, "run-update-stale")["state"], "mounted")
         self.assertEqual(stale.read_text(encoding="utf-8"), "stale crash residue")
+
+    def test_concurrent_journal_updates_do_not_lose_fields(self):
+        initial = {
+            "schema_version": 1,
+            "run_token": "9" * 64,
+            "state": "image_created",
+        }
+        helper.write_journal(self.state_dir, "run-concurrent", initial)
+        context = multiprocessing.get_context("fork")
+        workers = 8
+        barrier = context.Barrier(workers)
+        processes = [
+            context.Process(
+                target=_concurrent_journal_update,
+                args=(str(self.state_dir), "run-concurrent", f"field_{index}", barrier),
+            )
+            for index in range(workers)
+        ]
+        for process in processes:
+            process.start()
+        for process in processes:
+            process.join(10)
+        for process in processes:
+            self.assertFalse(process.is_alive(), "journal update worker did not finish")
+            self.assertEqual(process.exitcode, 0)
+        final = helper.read_journal(self.state_dir, "run-concurrent")
+        for index in range(workers):
+            self.assertIs(final.get(f"field_{index}"), True)
 
     def test_journal_update_cannot_change_run_token_or_schema(self):
         initial = {
