@@ -133,6 +133,13 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
         self.assertEqual(helper.read_journal(self.state_dir, "run-immutable"), initial)
 
+    def test_journal_rejects_parent_traversal_in_state_directory_path(self):
+        traversing_path = self.state_dir / ".." / "state"
+        state = {"schema_version": 1, "run_token": "c" * 64, "state": "image_created"}
+
+        with self.assertRaisesRegex(ValueError, "parent traversal"):
+            helper.write_journal(traversing_path, "run-traversal", state)
+
     def test_journal_rejects_symlink_state_directory_and_journal_file(self):
         state = {"schema_version": 1, "run_token": "b" * 64, "state": "image_created"}
         link_dir = self.root / "state-link"
