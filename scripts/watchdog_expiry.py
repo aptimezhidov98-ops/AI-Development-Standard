@@ -13,6 +13,11 @@ from pathlib import Path
 import subprocess
 import sys
 
+# A systemd-run service may start with / as its working directory. Keep direct
+# script execution able to import the repository package without relying on cwd.
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from scripts import candidate_process_scope, ext4_workspace_helper, systemd_lease
 
 
