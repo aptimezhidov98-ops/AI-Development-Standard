@@ -613,6 +613,12 @@ jobs:
           test "$filesystem_type" = "ext4"
           echo "PASS: helper output is recognized as ext4 by blkid"
 
+      - name: Verify explicit loop allocation and mount with the real kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo python3 -m unittest tests.test_ext4_workspace_helper.Ext4LoopDeviceIntegrationTests -v
+
       - name: Probe watchdog cleanup of a durable ext4 workspace image
         shell: bash
         run: |

@@ -3,6 +3,7 @@
 import json
 import os
 import stat
+import struct
 import tempfile
 import unittest
 from pathlib import Path
@@ -422,6 +423,180 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
         self.assertFalse(image.exists(), "failed formatting must not leave an orphaned partial image")
 
+
+
+    def test_loop_config_uses_atomic_configure_and_exact_size_limit(self):
+        image_fd = 321
+        size_limit = 64 * 1024 * 1024
+        payload = helper._build_loop_config(image_fd, size_limit)
+        self.assertEqual(len(payload), helper._LOOP_CONFIG_SIZE)
+        configured_fd, block_size = struct.unpack_from("<II", payload)
+        info = helper._LOOP_INFO64.unpack_from(payload, 8)
+        self.assertEqual(configured_fd, image_fd)
+        self.assertEqual(block_size, 0)
+        self.assertEqual(info[4], size_limit)
+        self.assertEqual(info[8], 0)
+        self.assertEqual(helper._LOOP_CONFIGURE, 0x41304C0A)
+
+    def test_loop_status_parser_rejects_truncation_and_extracts_kernel_identity(self):
+        payload = helper._LOOP_INFO64.pack(
+            8, 1234, 0, 0, 67108864, 7, 0, 0, 0,
+            b"", b"", b"", 0, 0,
+        )
+        status = helper._decode_loop_status(payload)
+        self.assertEqual(status["backing_device"], 8)
+        self.assertEqual(status["backing_inode"], 1234)
+        self.assertEqual(status["number"], 7)
+        self.assertEqual(status["size_limit"], 67108864)
+        with self.assertRaisesRegex(ValueError, "response size"):
+            helper._decode_loop_status(payload[:-1])
+
+    def test_mount_identity_verification_includes_kernel_major_minor(self):
+        record = {
+            "mount_id": "42", "target": "/run/benchmark/workspace",
+            "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
+        }
+        mountinfo = "42 30 7:7 / /run/benchmark/workspace rw - ext4 /dev/loop7 rw\n"
+        self.assertEqual(helper.verify_mount_identity(mountinfo, record)["major"], 7)
+        mismatched = {**record, "minor": 8}
+        with self.assertRaisesRegex(ValueError, "missing, ambiguous, or changed"):
+            helper.verify_mount_identity(mountinfo, mismatched)
+
+    def test_attach_loop_device_configures_and_verifies_pinned_image(self):
+        image = self.root / "workspace.img"
+        image.write_bytes(b"x" * (16 * 1024 * 1024))
+        expected = helper.image_identity(image)
+        dev_root = self.root / "dev"
+        dev_root.mkdir()
+        (dev_root / "loop-control").write_bytes(b"")
+        (dev_root / "loop7").write_bytes(b"")
+        sysfs_loop = self.root / "sys" / "block" / "loop7" / "loop"
+        sysfs_loop.mkdir(parents=True)
+        (sysfs_loop / "backing_file").write_text(str(image), encoding="utf-8")
+        (sysfs_loop / "offset").write_text("0", encoding="ascii")
+        (sysfs_loop / "sizelimit").write_text(str(expected["size"]), encoding="ascii")
+        (sysfs_loop.parent / "dev").write_text("7:7", encoding="ascii")
+
+        real_open, real_fstat = os.open, os.fstat
+        opened = {}
+        def fake_open(path, flags, mode=0o777, dir_fd=None):
+            fd = real_open(path, flags, mode, dir_fd=dir_fd)
+            if str(path).endswith("loop-control"):
+                opened["control"] = fd
+            elif str(path).endswith("loop7"):
+                opened["loop"] = fd
+            return fd
+
+        def fake_fstat(fd):
+            actual = real_fstat(fd)
+            if fd == opened.get("control"):
+                return type("Stat", (), {
+                    "st_mode": stat.S_IFCHR | 0o600, "st_uid": os.getuid(),
+                    "st_dev": actual.st_dev, "st_ino": actual.st_ino,
+                    "st_rdev": os.makedev(10, 237),
+                })()
+            if fd == opened.get("loop"):
+                return type("Stat", (), {
+                    "st_mode": stat.S_IFBLK | 0o600, "st_uid": os.getuid(),
+                    "st_dev": actual.st_dev, "st_ino": actual.st_ino,
+                    "st_rdev": os.makedev(7, 7),
+                })()
+            return actual
+
+        configured = {}
+        status_payload = helper._LOOP_INFO64.pack(
+            expected["device"], expected["inode"], 0, 0, expected["size"],
+            7, 0, 0, 0, b"", b"", b"", 0, 0,
+        )
+        def fake_ioctl(fd, command, argument=None, mutate_flag=True):
+            if command == helper._LOOP_CTL_GET_FREE:
+                return 7
+            if command == helper._LOOP_CONFIGURE:
+                configured["image_fd"], configured["block_size"] = struct.unpack_from("<II", argument)
+                configured["called"] = True
+                return 0
+            if command == helper._LOOP_GET_STATUS64:
+                argument[:] = status_payload
+                return 0
+            raise AssertionError(f"unexpected ioctl {command:#x}")
+
+        with mock.patch.object(helper.os, "geteuid", return_value=0):
+            attachment = helper.attach_loop_device(
+                image, expected, dev_root, self.root / "sys",
+                ioctl_fn=fake_ioctl, open_fn=fake_open, fstat_fn=fake_fstat,
+            )
+        try:
+            self.assertTrue(configured["called"])
+            self.assertEqual(Path(attachment.path), dev_root / "loop7")
+            self.assertEqual(attachment.journal_identity()["backing_inode"], expected["inode"])
+            self.assertIsNotNone(os.fstat(attachment.fd))
+        finally:
+            attachment.close()
+
+    def test_mount_image_uses_explicit_loop_device_without_implicit_loop_option(self):
+        image = self.root / "mount-image.img"
+        image.write_bytes(b"x" * 1024)
+        expected = helper.image_identity(image)
+        target = self.root / "mount-target"
+        target.mkdir()
+        loop_fd = os.open(image, os.O_RDONLY)
+        attachment = helper.LoopDeviceAttachment(
+            Path("/dev/loop7"), 7, 7, loop_fd, image, expected
+        )
+        mountinfo = self.root / "mountinfo"
+        mountinfo.write_text(
+            f"42 30 7:7 / {target} rw - ext4 /dev/loop7 rw\n",
+            encoding="utf-8",
+        )
+        commands = []
+        def runner(command, **kwargs):
+            commands.append(command)
+            return None
+        try:
+            with mock.patch.object(helper.os, "geteuid", return_value=0), \
+                 mock.patch.object(helper, "verify_loop_attachment", return_value=attachment.journal_identity()):
+                mounted = helper.mount_image(
+                    image, target, {"image": expected}, attachment,
+                    runner=runner, mountinfo_path=mountinfo,
+                )
+            self.assertEqual(commands[0][3], "nodev,nosuid")
+            self.assertEqual(commands[0][4], "/dev/loop7")
+            self.assertNotIn("loop", commands[0][3])
+            self.assertEqual((mounted["major"], mounted["minor"]), (7, 7))
+        finally:
+            attachment.close()
+
+
+class Ext4LoopDeviceIntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(
+        os.geteuid() == 0 and Path("/dev/loop-control").exists(),
+        "requires root and Linux loop-control device",
+    )
+    def test_real_loop_configure_explicit_mount_verify_unmount_and_detach(self):
+        with tempfile.TemporaryDirectory(prefix="ext4-loop-probe-") as directory:
+            root = Path(directory)
+            image = root / "workspace.img"
+            target = root / "workspace"
+            target.mkdir(mode=0o700)
+            image_identity = helper.create_image(image, 64 * 1024 * 1024)
+            attachment = None
+            mounted = None
+            try:
+                attachment = helper.attach_loop_device(image, image_identity)
+                mounted = helper.mount_image(
+                    image, target, {"image": image_identity}, attachment
+                )
+                (target / "loop-probe.txt").write_text("explicit loop mount verified", encoding="utf-8")
+                helper.unmount_exact(target, {"mount": mounted})
+                mounted = None
+                helper.detach_loop_device(attachment, image_identity)
+                attachment = None
+            finally:
+                if mounted is not None:
+                    helper.unmount_exact(target, {"mount": mounted})
+                if attachment is not None:
+                    helper.detach_loop_device(attachment, image_identity)
+            self.assertTrue(image.is_file())
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import struct
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -428,24 +429,262 @@ def transition_journal(
         _write_journal_locked(dir_fd, run_id, updated)
         return updated
 
-def verify_mount_identity(mountinfo: str, record: dict) -> dict:
+
+# Linux loop-device ioctls from linux/loop.h. LOOP_CONFIGURE is intentionally
+# required: this implementation does not fall back to a racy SET_FD sequence.
+_LOOP_CTL_GET_FREE = 0x4C82
+_LOOP_CLR_FD = 0x4C01
+_LOOP_GET_STATUS64 = 0x80E84C05
+_LOOP_CONFIGURE = 0x41304C0A
+_LOOP_INFO64 = struct.Struct("<QQQQQIIII64s64s32sQQ")
+_LOOP_CONFIG_SIZE = 8 + _LOOP_INFO64.size + 64
+
+
+def _build_loop_config(image_fd: int, size_limit: int) -> bytearray:
+    if not _is_int(image_fd) or not _is_int(size_limit) or size_limit == 0:
+        raise ValueError("invalid loop configuration")
+    info = _LOOP_INFO64.pack(
+        0, 0, 0, 0, size_limit,  # device, inode, rdevice, offset, sizelimit
+        0, 0, 0, 0,              # number, encryption, key size, flags
+        b"", b"", b"", 0, 0,
+    )
+    payload = bytearray(struct.pack("<II", image_fd, 0) + info + (b"\0" * 64))
+    if len(payload) != _LOOP_CONFIG_SIZE:
+        raise AssertionError("unexpected loop_config ABI size")
+    return payload
+
+
+def _decode_loop_status(payload: bytes | bytearray) -> dict:
+    if len(payload) != _LOOP_INFO64.size:
+        raise ValueError("invalid LOOP_GET_STATUS64 response size")
+    fields = _LOOP_INFO64.unpack(payload)
+    return {
+        "backing_device": fields[0],
+        "backing_inode": fields[1],
+        "offset": fields[3],
+        "size_limit": fields[4],
+        "number": fields[5],
+        "flags": fields[8],
+    }
+
+
+class LoopDeviceAttachment:
+    """An explicitly configured loop device whose descriptor stays open."""
+
+    def __init__(self, path: Path, major: int, minor: int, fd: int, image_path: Path, image_identity: dict):
+        self.path = str(path)
+        self.major = major
+        self.minor = minor
+        self.fd = fd
+        self.image_path = str(image_path)
+        self.image_identity = dict(image_identity)
+
+    def journal_identity(self) -> dict:
+        return {
+            "path": self.path,
+            "major": self.major,
+            "minor": self.minor,
+            "backing_device": self.image_identity["device"],
+            "backing_inode": self.image_identity["inode"],
+            "offset": 0,
+            "size_limit": self.image_identity["size"],
+        }
+
+    def close(self) -> None:
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+    def __enter__(self):
+        if self.fd is None:
+            raise ValueError("loop device descriptor is closed")
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
+
+
+def _verify_loop_sysfs(attachment: LoopDeviceAttachment, sysfs_root: Path) -> None:
+    loop_name = Path(attachment.path).name
+    loop_dir = Path(sysfs_root) / "block" / loop_name / "loop"
+    block_dir = loop_dir.parent
+    try:
+        device = (block_dir / "dev").read_text(encoding="ascii").strip()
+        backing_file = (loop_dir / "backing_file").read_text(encoding="utf-8").strip()
+        offset = int((loop_dir / "offset").read_text(encoding="ascii").strip())
+        size_limit = int((loop_dir / "sizelimit").read_text(encoding="ascii").strip())
+        major_text, minor_text = device.split(":", 1)
+        major, minor = int(major_text), int(minor_text)
+    except (OSError, ValueError) as error:
+        raise ValueError("loop sysfs identity is unavailable or malformed") from error
+    if (
+        (major, minor) != (attachment.major, attachment.minor)
+        or backing_file != attachment.image_path
+        or offset != 0
+        or size_limit != attachment.image_identity["size"]
+    ):
+        raise ValueError("loop sysfs identity does not match the pinned image")
+
+
+def verify_loop_attachment(
+    attachment: LoopDeviceAttachment,
+    expected_image: dict,
+    sysfs_root: Path = Path("/sys"),
+    ioctl_fn=None,
+    fstat_fn=None,
+) -> dict:
+    ioctl_fn = ioctl_fn or fcntl.ioctl
+    fstat_fn = fstat_fn or os.fstat
+    if not isinstance(attachment, LoopDeviceAttachment) or attachment.fd is None:
+        raise ValueError("an open loop-device attachment is required")
+    if any(attachment.image_identity.get(key) != expected_image.get(key) for key in ("device", "inode", "size")):
+        raise ValueError("loop attachment image identity changed")
+    device_stat = fstat_fn(attachment.fd)
+    if not stat.S_ISBLK(device_stat.st_mode):
+        raise ValueError("loop descriptor is no longer a block device")
+    if (os.major(device_stat.st_rdev), os.minor(device_stat.st_rdev)) != (attachment.major, attachment.minor):
+        raise ValueError("loop device major/minor identity changed")
+    payload = bytearray(_LOOP_INFO64.size)
+    ioctl_fn(attachment.fd, _LOOP_GET_STATUS64, payload, True)
+    status = _decode_loop_status(payload)
+    expected = {
+        "backing_device": expected_image["device"],
+        "backing_inode": expected_image["inode"],
+        "offset": 0,
+        "size_limit": expected_image["size"],
+    }
+    if any(status[key] != value for key, value in expected.items()):
+        raise ValueError("kernel loop status does not match the pinned image")
+    if status["number"] != int(Path(attachment.path).name.removeprefix("loop")) or status["flags"] != 0:
+        raise ValueError("kernel loop number or flags changed")
+    _verify_loop_sysfs(attachment, sysfs_root)
+    return attachment.journal_identity()
+
+
+def attach_loop_device(
+    image: Path,
+    expected_image: dict,
+    dev_root: Path = Path("/dev"),
+    sysfs_root: Path = Path("/sys"),
+    ioctl_fn=None,
+    open_fn=None,
+    fstat_fn=None,
+) -> LoopDeviceAttachment:
+    """Atomically bind a pinned image inode to one explicit kernel loop device."""
+    if os.geteuid() != 0:
+        raise PermissionError("ext4 workspace operations require root")
+    ioctl_fn = ioctl_fn or fcntl.ioctl
+    open_fn = open_fn or os.open
+    fstat_fn = fstat_fn or os.fstat
+    image = Path(image)
+    if ".." in image.parts:
+        raise ValueError("backing image path must not contain parent traversal")
+    image = Path(os.path.abspath(os.fspath(image)))
+    parent_fd = _open_directory_path(image.parent)
+    image_fd = control_fd = loop_fd = None
+    try:
+        image_fd = open_fn(
+            image.name,
+            os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_fd,
+        )
+        image_stat = fstat_fn(image_fd)
+        if not stat.S_ISREG(image_stat.st_mode):
+            raise ValueError("backing image must be a regular file")
+        if os.geteuid() == 0 and image_stat.st_uid != 0:
+            raise ValueError("backing image must be root-owned")
+        actual_image = {
+            "device": image_stat.st_dev,
+            "inode": image_stat.st_ino,
+            "size": image_stat.st_size,
+        }
+        if any(actual_image[key] != expected_image.get(key) for key in actual_image):
+            raise ValueError("backing image identity changed before loop attachment")
+
+        control_path = Path(dev_root) / "loop-control"
+        control_fd = open_fn(
+            str(control_path),
+            os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        )
+        if not stat.S_ISCHR(fstat_fn(control_fd).st_mode):
+            raise ValueError("loop-control is not a character device")
+        number = ioctl_fn(control_fd, _LOOP_CTL_GET_FREE)
+        if not _is_int(number):
+            raise ValueError("kernel returned an invalid free loop number")
+        loop_path = Path(dev_root) / f"loop{number}"
+        loop_fd = open_fn(
+            str(loop_path),
+            os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        )
+        loop_stat = fstat_fn(loop_fd)
+        if not stat.S_ISBLK(loop_stat.st_mode):
+            raise ValueError("allocated loop path is not a block device")
+        major, minor = os.major(loop_stat.st_rdev), os.minor(loop_stat.st_rdev)
+
+        ioctl_fn(loop_fd, _LOOP_CONFIGURE, _build_loop_config(image_fd, actual_image["size"]), True)
+        attachment = LoopDeviceAttachment(
+            loop_path, major, minor, loop_fd, image, actual_image
+        )
+        verify_loop_attachment(attachment, actual_image, sysfs_root, ioctl_fn, fstat_fn)
+        loop_fd = None  # Ownership transfers to the returned attachment.
+        return attachment
+    finally:
+        if loop_fd is not None:
+            os.close(loop_fd)
+        if control_fd is not None:
+            os.close(control_fd)
+        if image_fd is not None:
+            os.close(image_fd)
+        os.close(parent_fd)
+
+
+def detach_loop_device(
+    attachment: LoopDeviceAttachment,
+    expected_image: dict,
+    sysfs_root: Path = Path("/sys"),
+    ioctl_fn=None,
+    fstat_fn=None,
+) -> None:
+    """Detach only after kernel and sysfs prove the exact backing inode."""
+    ioctl_fn = ioctl_fn or fcntl.ioctl
+    verify_loop_attachment(attachment, expected_image, sysfs_root, ioctl_fn, fstat_fn)
+    ioctl_fn(attachment.fd, _LOOP_CLR_FD)
+    attachment.close()
+
+
+def _mountinfo_records_for_target(mountinfo: str, target: str) -> list[dict]:
     matches = []
     for line in mountinfo.splitlines():
         fields = line.split()
         if len(fields) < 10 or "-" not in fields:
             continue
         separator = fields.index("-")
-        if separator + 3 >= len(fields):
+        if separator + 3 >= len(fields) or len(fields[2].split(":")) != 2:
             continue
-        target = fields[4].replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
-        if target == record.get("target"):
-            matches.append({
-                "mount_id": fields[0],
-                "target": target,
-                "filesystem": fields[separator + 1],
-                "source": fields[separator + 2],
-            })
-    if len(matches) != 1 or any(matches[0].get(key) != record.get(key) for key in ("mount_id", "filesystem", "source")):
+        decoded_target = fields[4].replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
+        if decoded_target != target:
+            continue
+        try:
+            major_text, minor_text = fields[2].split(":", 1)
+            major, minor = int(major_text), int(minor_text)
+        except ValueError:
+            continue
+        matches.append({
+            "mount_id": fields[0],
+            "major": major,
+            "minor": minor,
+            "target": decoded_target,
+            "filesystem": fields[separator + 1],
+            "source": fields[separator + 2],
+        })
+    return matches
+
+
+def verify_mount_identity(mountinfo: str, record: dict) -> dict:
+    matches = _mountinfo_records_for_target(mountinfo, record.get("target"))
+    required = ("mount_id", "filesystem", "source")
+    optional = tuple(key for key in ("major", "minor") if key in record)
+    if len(matches) != 1 or any(matches[0].get(key) != record.get(key) for key in required + optional):
         raise ValueError("mount identity is missing, ambiguous, or changed")
     return matches[0]
 
@@ -610,15 +849,43 @@ def inspect_mount(target: Path, record: dict) -> dict:
     return verify_mount_identity(Path("/proc/self/mountinfo").read_text(encoding="utf-8"), record)
 
 
-def mount_image(image: Path, target: Path, record: dict, runner=subprocess.run) -> dict:
+def mount_image(
+    image: Path,
+    target: Path,
+    record: dict,
+    attachment: LoopDeviceAttachment,
+    runner=subprocess.run,
+    sysfs_root: Path = Path("/sys"),
+    mountinfo_path: Path = Path("/proc/self/mountinfo"),
+) -> dict:
+    """Mount only the explicitly attached and re-verified loop block device."""
     if os.geteuid() != 0:
         raise PermissionError("ext4 workspace operations require root")
     verify_image_identity(image, record["image"])
+    verify_loop_attachment(attachment, record["image"], sysfs_root)
     target = Path(target)
-    if target.is_symlink() or not target.is_dir():
-        raise ValueError("mount target must be an existing real directory")
-    _run(["/usr/bin/mount", "-o", "loop,nodev,nosuid", str(image), str(target)], runner)
-    return inspect_mount(target, record["mount"])
+    if target.is_symlink() or not target.is_dir() or str(target) != os.path.abspath(os.fspath(target)):
+        raise ValueError("mount target must be an existing canonical real directory")
+    _run(
+        ["/usr/bin/mount", "-o", "nodev,nosuid", attachment.path, str(target)],
+        runner,
+    )
+    matches = _mountinfo_records_for_target(
+        Path(mountinfo_path).read_text(encoding="utf-8"), str(target)
+    )
+    if len(matches) != 1:
+        raise ValueError("mounted target is missing or ambiguous after explicit loop mount")
+    actual = matches[0]
+    expected = {
+        "target": str(target),
+        "filesystem": "ext4",
+        "source": attachment.path,
+        "major": attachment.major,
+        "minor": attachment.minor,
+    }
+    if any(actual.get(key) != value for key, value in expected.items()):
+        raise ValueError("mounted filesystem does not match the explicit loop device")
+    return actual
 
 
 def unmount_exact(target: Path, record: dict, runner=subprocess.run) -> None:

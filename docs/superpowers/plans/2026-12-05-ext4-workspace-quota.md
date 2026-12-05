@@ -216,6 +216,6 @@ This design checkpoint is superseded in part by the implementation checkpoint be
 **Still not implemented or not yet proven:**
 - The lifecycle-wide lock is infrastructure only. Prepare/finalizer/watchdog/recovery actors are not yet integrated to hold it across their external side effects.
 - Intent reconciliation, crash-injection boundaries, and the complete recovery matrix remain open.
-- Explicit loop allocation/verification and explicit-device mounting remain open; the current `mount_image()` still uses `mount -o loop`.
+- Explicit loop allocation now uses atomic `LOOP_CONFIGURE` against a pinned image descriptor; kernel loop status and sysfs backing-file/offset/size/device identity are rechecked. The mount helper accepts only the open verified loop attachment and mounts its explicit `/dev/loopN` path without `-o loop`. A privileged Ubuntu 24.04 integration test exercises configure → mount → verify → unmount → detach. This is still a primitive, not a complete lifecycle actor.
 - Freeze, snapshot, restore, and end-to-end recovery remain unimplemented.
 - No workspace quota is enabled or claimed in shipped profiles.
