@@ -29,7 +29,7 @@ _FS_SYSCALLS = {
     "aarch64": {"move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432},
 }
 _FSOPEN_CLOEXEC = 0x1
-_FSCONFIG_SET_PATH = 0x3
+_FSCONFIG_SET_STRING = 0x1
 _FSCONFIG_CMD_CREATE = 0x6
 _FSMOUNT_CLOEXEC = 0x1
 _MOUNT_ATTR_NOSUID = 0x2
@@ -70,8 +70,8 @@ def _mount_ext4_at_fd(source: str, target_fd: int) -> None:
     try:
         fs_fd = _syscall("fsopen", b"ext4", _FSOPEN_CLOEXEC)
         _syscall(
-            "fsconfig", fs_fd, _FSCONFIG_SET_PATH, b"source",
-            os.fsencode(source), _AT_FDCWD,
+            "fsconfig", fs_fd, _FSCONFIG_SET_STRING, b"source",
+            os.fsencode(source), 0,
         )
         _syscall("fsconfig", fs_fd, _FSCONFIG_CMD_CREATE, 0, 0, 0)
         mount_fd = _syscall(
