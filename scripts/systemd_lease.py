@@ -590,7 +590,6 @@ def quiesce_systemd_lease(
 
 
 _SYSTEMD_RUN = "/usr/bin/systemd-run"
-_SCRIPT = "/usr/bin/script"
 _SYSTEMD_RUN_TIMEOUT_SECONDS = 15
 _MIN_LEASE_DELAY_SECONDS = 60
 _MAX_LEASE_DELAY_SECONDS = 7 * 24 * 60 * 60
