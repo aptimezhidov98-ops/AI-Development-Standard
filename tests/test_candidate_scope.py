@@ -1,6 +1,6 @@
 import unittest
 
-from scripts.candidate_scope import candidate_scope_unit
+from scripts.candidate_scope import candidate_scope_control_group, candidate_scope_unit
 
 
 class CandidateScopeIdentityTests(unittest.TestCase):
@@ -9,6 +9,14 @@ class CandidateScopeIdentityTests(unittest.TestCase):
         expected = f"agent-candidate-run-123-{token}.scope"
         self.assertEqual(candidate_scope_unit("run-123", token), expected)
         self.assertEqual(candidate_scope_unit("run-123", token), expected)
+
+    def test_control_group_is_derived_from_exact_scope_and_fixed_slice(self):
+        token = "a" * 64
+        unit = candidate_scope_unit("run-123", token)
+        self.assertEqual(
+            candidate_scope_control_group("run-123", token),
+            "/system.slice/" + unit,
+        )
 
     def test_different_run_tokens_produce_different_scope_units(self):
         first = candidate_scope_unit("run-123", "a" * 64)
