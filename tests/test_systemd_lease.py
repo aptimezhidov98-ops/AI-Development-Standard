@@ -493,6 +493,12 @@ class FakeLeaseArmRunner:
                 return subprocess.CompletedProcess(
                     command, 0, stdout=load_state + "\n", stderr=""
                 )
+            if "set-property" in command:
+                self.assertEqual(
+                    command[-2:],
+                    [self.session.read()["identity"]["lease"]["timer_unit"], "RemainAfterElapse=yes"],
+                )
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             if "list-jobs" in command:
                 output = (
                     "\n".join(
@@ -857,6 +863,13 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     timeout=10,
                 )
                 print("systemd lease timer diagnostic:", timer_diagnostic.stdout.strip())
+                subprocess.run(
+                    [
+                        "/usr/bin/systemctl", "--system", "set-property", "--runtime",
+                        timer_unit, "RemainAfterElapse=yes",
+                    ],
+                    check=True, text=True, capture_output=True, timeout=10,
+                )
                 diagnostic = subprocess.run(
                     [
                         "/usr/bin/systemctl", "--system", "show", "--no-pager",
