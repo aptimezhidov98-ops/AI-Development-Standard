@@ -64,6 +64,21 @@
 - Use one root-owned per-run lock shared by finalizer and watchdog; use atomic journal updates with file and parent fsync.
 - Add injectable command/system-root paths for unit tests; real privileged integration tests run only in the Ubuntu 24.04 workflow.
 
+#### Task 2A: Explicit loop-device and mount-identity contract (design gate)
+
+Do not implement the mount path until this contract and its tests are reviewed.
+
+1. **Pin the image first.** Open the image through a no-follow descriptor relative to a pinned, root-controlled parent directory. Retain the descriptor through loop attachment and verify its device, inode, and size against the journal.
+2. **Own loop allocation explicitly.** Allocate a loop device through `/dev/loop-control`; configure it against the already-open image descriptor using the Linux loop-device API (prefer the atomic `LOOP_CONFIGURE` operation where supported, otherwise a carefully serialized attach sequence). Request exclusive use where supported. Do not pass the `loop` option to `mount`, and do not let `mount` choose an implicit loop device.
+3. **Verify the loop binding.** Read back kernel loop status and verify the loop device's major/minor and backing-file device/inode identity against the pinned image descriptor. Independently inspect the corresponding sysfs backing-file identity where available. Reject a reused device, changed image, unexpected offset/size limit, or any duplicate/ambiguous attachment. Keep the loop device descriptor open while the mount is active.
+4. **Persist intent before side effects.** Extend the journal lifecycle with durable intent/confirmation stages for loop attachment and mount creation. Fsync the journal and state directory before starting each externally visible operation. Record the loop device identity before invoking mount. A crash between an operation and its confirmation must be recoverable by inspecting kernel state against the previously persisted intent; if the match is not unique, transition to BLOCKED and preserve the image.
+5. **Mount the explicit device.** Mount `/dev/loopN` (not the image path and not `-o loop`) at the pinned, verified target with `nodev,nosuid`. Afterward parse `/proc/self/mountinfo`: require exactly one entry for the target, filesystem `ext4`, and a major/minor matching the pinned loop device. Capture the kernel-assigned mount ID and source from that entry; do not accept caller-supplied mount identity as proof.
+6. **Verify the complete chain.** Before reporting PREPARED, verify the journal's image identity, loop status/backing identity, mount ID, mount target, filesystem, source device major/minor, and ext4 byte/inode limits as one consistent chain. Re-read the identities immediately before handoff.
+7. **Recover conservatively.** On restart, reconcile the durable intent stage with mountinfo, loop status, sysfs, and the pinned image identity. A unique exact match may advance recovery; missing or conflicting evidence must remain BLOCKED. Never detach or unmount a device merely because its path or loop number matches. The watchdog and finalizer must use the same per-run lock and the same exact-identity verifier.
+8. **Test every interruption boundary.** Unit-test loop ioctl/status parsing and mountinfo parsing independently. Inject failure/crash after loop allocation, after loop attachment but before journal confirmation, after mount but before mount confirmation, and during cleanup. Add real Ubuntu 24.04 probes for exclusive attachment, duplicate attachment detection, loop-device reuse, source/major-minor mismatch, mount-ID replacement, and preserved-image recovery.
+
+The current journal state list and schema are not yet sufficient for these intent stages. Before implementation, explicitly update the state transition table and schema version; do not silently reinterpret existing schema-version-1 records. Add tests proving invalid/skipped transitions remain rejected.
+
 ### Task 3: Quota configuration and prepare/handoff integration
 
 **Files:**
