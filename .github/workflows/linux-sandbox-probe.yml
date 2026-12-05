@@ -1,0 +1,204 @@
+name: Probe Linux benchmark sandbox
+
+on:
+  push:
+    branches:
+      - feat/linux-bwrap-sandbox-probe
+    paths:
+      - ".github/workflows/linux-sandbox-probe.yml"
+      - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
+  pull_request:
+    paths:
+      - ".github/workflows/linux-sandbox-probe.yml"
+      - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-sandbox-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bubblewrap:
+    name: Verify Bubblewrap on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Bubblewrap and the Ubuntu AppArmor profile package
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap apparmor-profiles
+
+      - name: Enable the narrow Bubblewrap AppArmor profile when required
+        shell: bash
+        run: |
+          set -euo pipefail
+          profile_source=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          profile_target=/etc/apparmor.d/bwrap-userns-restrict
+
+          probe() {
+            bwrap \
+              --unshare-all \
+              --die-with-parent \
+              --new-session \
+              --ro-bind /usr /usr \
+              --ro-bind /lib /lib \
+              --ro-bind /lib64 /lib64 \
+              --proc /proc \
+              --dev /dev \
+              --tmpfs /tmp \
+              -- /usr/bin/true
+          }
+
+          if ! probe; then
+            if [[ ! -f "$profile_source" ]]; then
+              echo "::error::Bubblewrap failed and Ubuntu's bwrap-userns-restrict profile is unavailable."
+              exit 1
+            fi
+            sudo install -D -m 0644 "$profile_source" "$profile_target"
+            sudo apparmor_parser -r "$profile_target"
+          fi
+
+          probe
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            value=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)
+            echo "kernel.apparmor_restrict_unprivileged_userns=$value"
+            if [[ "$value" != "1" ]]; then
+              echo "::error::The probe must not rely on disabling Ubuntu's global user-namespace restriction."
+              exit 1
+            fi
+          fi
+
+      - name: Verify filesystem, network, and namespace boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspace="$RUNNER_TEMP/bwrap-workspace"
+          secret="$RUNNER_TEMP/bwrap-host-secret"
+          mkdir -p "$workspace"
+          printf 'host-only-secret\n' > "$secret"
+
+          bwrap \
+            --unshare-all \
+            --die-with-parent \
+            --new-session \
+            --ro-bind /usr /usr \
+            --ro-bind /lib /lib \
+            --ro-bind /lib64 /lib64 \
+            --proc /proc \
+            --dev /dev \
+            --tmpfs /tmp \
+            --bind "$workspace" /workspace \
+            --chdir /workspace \
+            --setenv HOME /tmp \
+            --setenv PATH /usr/bin:/bin \
+            --setenv HOST_SECRET_PATH "$secret" \
+            -- /usr/bin/python3 -S -c '
+          import os
+          import socket
+          from pathlib import Path
+
+          Path("/workspace/write-check.txt").write_text("workspace writable")
+          Path("/tmp/write-check.txt").write_text("private tmp writable")
+
+          try:
+              Path("/usr/bwrap-write-must-fail").write_text("escape")
+          except OSError:
+              pass
+          else:
+              raise SystemExit("FAIL: system mount is writable")
+
+          if Path(os.environ["HOST_SECRET_PATH"]).exists():
+              raise SystemExit("FAIL: host-only path is visible")
+
+          try:
+              with socket.create_connection(("1.1.1.1", 53), timeout=1):
+                  raise SystemExit("FAIL: network connection succeeded")
+          except OSError:
+              pass
+
+          if not Path("/proc/self/status").is_file():
+              raise SystemExit("FAIL: isolated procfs is unavailable")
+
+          print("PASS: workspace writable")
+          print("PASS: temporary filesystem writable")
+          print("PASS: system mount read-only")
+          print("PASS: host-only path hidden")
+          print("PASS: outbound network unavailable")
+          print("PASS: isolated procfs mounted")
+          '
+
+      - name: Verify timeout cleanup and checkout/evidence isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          workspace="$RUNNER_TEMP/bwrap-hostile-workspace"
+          evidence="$RUNNER_TEMP/bwrap-hostile-evidence"
+          mkdir -p "$workspace" "$evidence"
+          printf 'checkout-secret\n' > "$GITHUB_WORKSPACE/host-checkout-secret.txt"
+          printf 'evidence-secret\n' > "$evidence/host-evidence-secret.txt"
+
+          bwrap \
+            --unshare-all \
+            --die-with-parent \
+            --new-session \
+            --ro-bind /usr /usr \
+            --ro-bind /lib /lib \
+            --ro-bind /lib64 /lib64 \
+            --proc /proc \
+            --dev /dev \
+            --tmpfs /tmp \
+            --bind "$workspace" /workspace \
+            --chdir /workspace \
+            --setenv PATH /usr/bin:/bin \
+            --setenv HOST_CHECKOUT_PATH "$GITHUB_WORKSPACE/host-checkout-secret.txt" \
+            --setenv HOST_EVIDENCE_PATH "$evidence/host-evidence-secret.txt" \
+            -- /usr/bin/python3 -S -c '
+          import os
+          from pathlib import Path
+
+          for key in ("HOST_CHECKOUT_PATH", "HOST_EVIDENCE_PATH"):
+              if Path(os.environ[key]).exists():
+                  raise SystemExit("FAIL: host checkout/evidence path is visible: " + key)
+
+          print("PASS: checked-out repository is not mounted")
+          print("PASS: host evidence directory is not mounted")
+          '
+
+          # The sandbox is deliberately stopped while a child is waiting to
+          # write a marker. If the namespace survives its parent timeout, the
+          # child will create a host-visible marker in the bound workspace.
+          set +e
+          timeout --signal=TERM --kill-after=2s 1s bwrap \
+            --unshare-all \
+            --die-with-parent \
+            --new-session \
+            --ro-bind /usr /usr \
+            --ro-bind /lib /lib \
+            --ro-bind /lib64 /lib64 \
+            --proc /proc \
+            --dev /dev \
+            --tmpfs /tmp \
+            --bind "$workspace" /workspace \
+            --chdir /workspace \
+            --setenv PATH /usr/bin:/bin \
+            -- /usr/bin/bash -c '(/usr/bin/sleep 3; /usr/bin/touch /workspace/descendant-survived) & wait'
+          timeout_status=$?
+          set -e
+          if [[ "$timeout_status" -ne 124 ]]; then
+            echo "::error::Expected timeout exit 124, got $timeout_status"
+            exit 1
+          fi
+          sleep 3
+          if [[ -e "$workspace/descendant-survived" ]]; then
+            echo "::error::A sandbox descendant survived its parent timeout."
+            exit 1
+          fi
+          echo "PASS: timeout terminated the sandbox and its descendant"
