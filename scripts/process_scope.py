@@ -9,8 +9,25 @@ import stat
 
 _DEFAULT_CGROUP_ROOT = Path("/sys/fs/cgroup")
 _MAX_FILE_BYTES = 4096
-_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+_HAS_SECURE_DIR_OPEN = (
+    hasattr(os, "O_DIRECTORY")
+    and hasattr(os, "O_NOFOLLOW")
+    and os.open in getattr(os, "supports_dir_fd", set())
+)
+_DIRECTORY_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_DIRECTORY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
+_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+
+
+def _require_secure_dir_open() -> None:
+    if not _HAS_SECURE_DIR_OPEN:
+        raise NotImplementedError(
+            "cgroup-v2 observation requires POSIX descriptor-relative no-follow opens"
+        )
 
 
 def _canonical_absolute_path(value: str, label: str) -> tuple[str, ...]:
@@ -29,6 +46,7 @@ def _canonical_absolute_path(value: str, label: str) -> tuple[str, ...]:
 
 
 def _open_directory(path: Path) -> int:
+    _require_secure_dir_open()
     raw = os.fspath(path)
     parts = _canonical_absolute_path(raw, "cgroup root")
     fd = os.open("/", _DIRECTORY_FLAGS)
@@ -46,6 +64,7 @@ def _open_directory(path: Path) -> int:
 
 
 def _read_file_at(directory_fd: int, name: str) -> str:
+    _require_secure_dir_open()
     if name not in {"cgroup.controllers", "cgroup.events", "cgroup.procs", "cgroup.threads"}:
         raise ValueError("unsupported cgroup observation file")
     try:
@@ -161,21 +180,23 @@ def inspect_cgroup_v2_process_scope(
     group_fd = None
     try:
         _read_file_at(root_fd, "cgroup.controllers")
-        try:
-            group_fd = os.dup(root_fd)
-            for part in group_parts:
+        group_fd = os.dup(root_fd)
+        for index, part in enumerate(group_parts):
+            try:
                 next_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=group_fd)
-                os.close(group_fd)
-                group_fd = next_fd
-        except FileNotFoundError:
-            return {
-                "control_group": control_group,
-                "empty": True,
-                "removed": True,
-                "populated": False,
-                "process_count": 0,
-                "thread_count": 0,
-            }
+            except FileNotFoundError as error:
+                if index != len(group_parts) - 1:
+                    raise ValueError("ancestor cgroup directory is missing") from error
+                return {
+                    "control_group": control_group,
+                    "empty": True,
+                    "removed": True,
+                    "populated": False,
+                    "process_count": 0,
+                    "thread_count": 0,
+                }
+            os.close(group_fd)
+            group_fd = next_fd
 
         if not stat.S_ISDIR(os.fstat(group_fd).st_mode):
             raise ValueError("recorded cgroup path is not a directory")
