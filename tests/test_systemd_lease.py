@@ -382,6 +382,17 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     timeout=15,
                 )
 
+                diagnostic = subprocess.run(
+                    [
+                        "/usr/bin/systemctl", "--system", "show", "--no-pager",
+                        "--property=Id,ControlGroup,ActiveState,SubState", service_unit,
+                    ],
+                    check=True,
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                print("systemd lease service diagnostic:", diagnostic.stdout.strip())
                 inspected = systemd_lease.inspect_systemd_lease(
                     lease, run_id, "/usr/bin/python3", expected_argv
                 )
