@@ -147,6 +147,26 @@ def _validate_request(
     return timer_unit, service_unit, run_token
 
 
+def _validate_control_group(control_group: str, service_unit: str, active_state: str) -> None:
+    if control_group == "":
+        if active_state != "inactive":
+            raise ValueError("active systemd service has no ControlGroup identity")
+        return
+    group_parts = control_group.split("/") if isinstance(control_group, str) else []
+    if (
+        not isinstance(control_group, str)
+        or not control_group.startswith("/")
+        or control_group == "/"
+        or control_group != os.path.normpath(control_group)
+        or any(character.isspace() for character in control_group)
+        or "\\x00" in control_group
+        or any(part in {"", ".", ".."} for part in group_parts[1:])
+        or not group_parts
+        or group_parts[-1] != service_unit
+    ):
+        raise ValueError("systemd service ControlGroup does not match the recorded unit")
+
+
 def inspect_systemd_lease(
     lease: dict,
     run_id: str,
@@ -199,22 +219,7 @@ def inspect_systemd_lease(
     if not timer["FragmentPath"].startswith("/") or not service["FragmentPath"].startswith("/"):
         raise ValueError("systemd lease unit fragment path is missing")
     control_group = service["ControlGroup"]
-    if control_group == "":
-        if service["ActiveState"] != "inactive":
-            raise ValueError("active systemd service has no ControlGroup identity")
-    else:
-        group_parts = control_group.split("/") if isinstance(control_group, str) else []
-        if (
-            not isinstance(control_group, str)
-            or not control_group.startswith("/")
-            or control_group == "/"
-            or control_group != os.path.normpath(control_group)
-            or any(character.isspace() for character in control_group)
-            or any(part in {"", ".", ".."} for part in group_parts[1:])
-            or not group_parts
-            or group_parts[-1] != service_unit
-        ):
-            raise ValueError("systemd service ControlGroup does not match the recorded unit")
+    _validate_control_group(control_group, service_unit, service["ActiveState"])
     if service["User"] not in {"", "root", "0"} or service["Group"] not in {"", "root", "0"}:
         raise ValueError("watchdog service is not configured to run as root")
 
@@ -252,6 +257,80 @@ def inspect_systemd_lease(
     }
 
 
+def _inspect_quiesced_lease(lease: dict, runner=subprocess.run) -> dict:
+    """Recheck only the runtime facts needed after the exact pair was verified.
+
+    systemd may garbage-collect an inactive transient service after its timer is
+    stopped. The pre-stop full inspection already bound the service command and
+    trigger relationship; this observation checks the exact unit ID, inactive
+    state, ControlGroup, timer state, and pending jobs without requiring the
+    unloaded unit's discarded ExecStart metadata.
+    """
+    timer_unit = lease["timer_unit"]
+    service_unit = lease["service_unit"]
+    timer_output = _invoke_systemctl(
+        [
+            "show", "--no-pager", "--property=" + ",".join(_TIMER_PROPERTIES),
+            timer_unit,
+        ],
+        runner,
+    )
+    service_output = _invoke_systemctl(
+        [
+            "show", "--no-pager",
+            "--property=Id,ActiveState,SubState,ControlGroup",
+            service_unit,
+        ],
+        runner,
+    )
+    jobs_output = _invoke_systemctl(
+        ["list-jobs", "--no-legend", "--no-pager"],
+        runner,
+    )
+    timer = _parse_properties(timer_output, _TIMER_PROPERTIES, "timer")
+    service = _parse_properties(
+        service_output, ("Id", "ActiveState", "SubState", "ControlGroup"), "service"
+    )
+    jobs = _parse_jobs(jobs_output)
+
+    if timer["Id"] != timer_unit or timer["LoadState"] != "loaded":
+        raise ValueError("recorded watchdog timer identity is no longer loaded")
+    if timer["ActiveState"] not in {"active", "inactive"} or not timer["SubState"]:
+        raise ValueError("recorded watchdog timer is failed or transitional")
+    if timer["Triggers"] != service_unit or not timer["FragmentPath"].startswith("/"):
+        raise ValueError("recorded watchdog timer relationship changed")
+    if service["Id"] != service_unit:
+        raise ValueError("systemd service identity differs from the journal")
+    if service["ActiveState"] not in {"active", "inactive"} or not service["SubState"]:
+        raise ValueError("recorded watchdog service is failed or transitional")
+    _validate_control_group(service["ControlGroup"], service_unit, service["ActiveState"])
+
+    pending = [job for job in jobs if job["unit"] in {timer_unit, service_unit}]
+    if pending:
+        raise ValueError("pending systemd jobs exist for the recorded lease units")
+
+    return {
+        "timer": {
+            "unit": timer_unit,
+            "load_state": timer["LoadState"],
+            "active_state": timer["ActiveState"],
+            "sub_state": timer["SubState"],
+            "triggers": timer["Triggers"],
+            "fragment_path": timer["FragmentPath"],
+        },
+        "service": {
+            "unit": service_unit,
+            "load_state": service.get("LoadState", "not-rechecked"),
+            "active_state": service["ActiveState"],
+            "sub_state": service["SubState"],
+            "triggered_by": timer_unit,
+            "control_group": service["ControlGroup"],
+        },
+        "pending_jobs": [],
+        "identity_verified_before_stop": True,
+    }
+
+
 def quiesce_systemd_lease(
     lease: dict,
     run_id: str,
@@ -261,9 +340,11 @@ def quiesce_systemd_lease(
 ) -> dict:
     """Stop only a freshly verified timer/service pair and verify quiescence.
 
-    systemctl stop is synchronous. The helper re-inspects the pair after timer
-    cancellation and again after service stop; any pending job or non-inactive
-    state prevents a successful result.
+    The complete unit identity is checked before any stop. The timer is stopped
+    first; afterward systemd may unload an inactive transient service. A
+    minimal read-only observation is therefore used to verify its exact ID,
+    inactive state, ControlGroup, and pending jobs. An already-inactive service
+    is not stopped again.
     """
     timer_unit, service_unit, _run_token = _validate_request(
         lease, run_id, expected_executable, expected_argv
@@ -275,19 +356,16 @@ def quiesce_systemd_lease(
         ["--job-mode=fail", "stop", timer_unit],
         runner,
     )
-    after_timer_stop = inspect_systemd_lease(
-        lease, run_id, expected_executable, expected_argv, runner=runner
-    )
+    after_timer_stop = _inspect_quiesced_lease(lease, runner=runner)
     if after_timer_stop["timer"]["active_state"] != "inactive":
         raise RuntimeError("recorded watchdog timer did not become inactive")
 
-    _invoke_systemctl(
-        ["--job-mode=fail", "stop", service_unit],
-        runner,
-    )
-    after_service_stop = inspect_systemd_lease(
-        lease, run_id, expected_executable, expected_argv, runner=runner
-    )
+    if after_timer_stop["service"]["active_state"] == "active":
+        _invoke_systemctl(
+            ["--job-mode=fail", "stop", service_unit],
+            runner,
+        )
+    after_service_stop = _inspect_quiesced_lease(lease, runner=runner)
     if (
         after_service_stop["timer"]["active_state"] != "inactive"
         or after_service_stop["service"]["active_state"] != "inactive"
