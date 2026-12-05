@@ -38,6 +38,7 @@ class FakeSystemctl:
         self.pending_jobs = []
         self.commands = []
         self.fail_stop_for = None
+        self.control_group = f"/system.slice/{SERVICE_UNIT}"
 
     def __call__(self, command, **kwargs):
         self.commands.append(command)
@@ -67,7 +68,7 @@ class FakeSystemctl:
                     f"ExecStart={exec_start}",
                     "User=",
                     "Group=",
-                    f"ControlGroup=/system.slice/{SERVICE_UNIT}",
+                    f"ControlGroup={self.control_group}",
                     f"FragmentPath=/run/systemd/transient/{SERVICE_UNIT}",
                 ))
             else:
@@ -106,6 +107,22 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         self.assertEqual(result["service"]["control_group"], "/system.slice/" + SERVICE_UNIT)
         self.assertEqual(result["pending_jobs"], [])
         self.assertEqual(sum("show" in command for command in runner.commands), 2)
+
+    def test_inspection_accepts_empty_control_group_only_for_inactive_service(self):
+        runner = FakeSystemctl()
+        runner.control_group = ""
+        result = systemd_lease.inspect_systemd_lease(
+            LEASE, RUN_ID, EXECUTABLE, ARGV, runner=runner
+        )
+        self.assertEqual(result["service"]["control_group"], "")
+
+        runner = FakeSystemctl()
+        runner.control_group = ""
+        runner.service_state = "active"
+        with self.assertRaisesRegex(ValueError, "ControlGroup"):
+            systemd_lease.inspect_systemd_lease(
+                LEASE, RUN_ID, EXECUTABLE, ARGV, runner=runner
+            )
 
     def test_inspection_accepts_empty_systemd_job_listing_message(self):
         runner = FakeSystemctl()
