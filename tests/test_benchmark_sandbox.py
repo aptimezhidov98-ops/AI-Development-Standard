@@ -452,18 +452,24 @@ print("PASS: runtime and host system paths are not writable")
 
     def test_required_mode_kills_descendant_that_creates_a_new_session(self):
         marker = self.workspace / "detached-descendant-write.txt"
+        started = self.workspace / "detached-descendant-started.txt"
         child = (
             "import os, time; from pathlib import Path; os.setsid(); "
+            "Path('/workspace/detached-descendant-started.txt').write_text('started'); "
             "time.sleep(0.6); "
             "Path('/workspace/detached-descendant-write.txt').write_text('late')"
         )
         script = (
-            "import subprocess; subprocess.Popen("
-            "[ '/usr/bin/python3', '-S', '-c', " + repr(child) + "], "
-            "start_new_session=True)"
+            "import subprocess, sys, time; from pathlib import Path; "
+            "subprocess.Popen([ '/usr/bin/python3', '-S', '-c', " + repr(child) + "]); "
+            "deadline = time.monotonic() + 2; "
+            "started = Path('/workspace/detached-descendant-started.txt'); "
+            "while not started.exists() and time.monotonic() < deadline: time.sleep(0.01); "
+            "sys.exit(0 if started.exists() else 'child did not create a new session')"
         )
         result = run_command(self.config(script), self.workspace)
-        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue(started.exists(), "descendant did not successfully create a new session")
         time.sleep(0.9)
         self.assertFalse(
             marker.exists(),
