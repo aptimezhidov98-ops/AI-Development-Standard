@@ -287,6 +287,21 @@ class CandidateScopeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.inspect(runner=runner)
 
+    def test_systemd_state_change_during_cgroup_observation_is_rejected(self):
+        show_calls = 0
+
+        def changing_runner(command, **kwargs):
+            nonlocal show_calls
+            if "show" in command:
+                show_calls += 1
+                if show_calls == 2:
+                    self.runner.active_state = "inactive"
+                    self.runner.sub_state = "dead"
+            return self.runner(command, **kwargs)
+
+        with self.assertRaisesRegex(ValueError, "changed during observation"):
+            self.inspect(runner=changing_runner)
+
     def test_pending_start_or_stop_job_for_exact_candidate_blocks_observation(self):
         for job_type in ("start", "stop"):
             runner = FakeSystemctl()
@@ -396,6 +411,19 @@ class CandidateScopeTests(unittest.TestCase):
         self.runner.stop_result = 1
         self.write_scope(events="populated 1\nfrozen 0\n", procs="123\n")
         with self.assertRaises(Exception):
+            candidate_process_scope.quiesce_candidate_scope(
+                self.session, cgroup_root=self.root, runner=self.runner,
+            )
+
+    def test_quiescer_rejects_reactivation_job_after_stop(self):
+        self.write_scope(events="populated 1\\nfrozen 0\\n", procs="123\\n")
+        def add_pending_start():
+            for child in self.group.iterdir():
+                child.unlink()
+            self.remove_scope()
+            self.runner.pending_jobs = [(22, UNIT, "start", "waiting")]
+        self.runner.on_stop = add_pending_start
+        with self.assertRaisesRegex(ValueError, "pending"):
             candidate_process_scope.quiesce_candidate_scope(
                 self.session, cgroup_root=self.root, runner=self.runner,
             )
