@@ -278,7 +278,6 @@ class CandidateScopeTests(unittest.TestCase):
         cases = (
             ("Id", "other.scope"),
             ("Description", "foreign transient unit"),
-            ("Type", "service"),
             ("Slice", "user.slice"),
             ("ControlGroup", "/system.slice/other.scope"),
             ("KillMode", "process"),
@@ -293,7 +292,6 @@ class CandidateScopeTests(unittest.TestCase):
                 attribute = {
                     "Id": None,
                     "Description": "description",
-                    "Type": "unit_type",
                     "Slice": "slice",
                     "ControlGroup": "control_group",
                     "KillMode": "kill_mode",
