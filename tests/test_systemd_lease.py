@@ -655,7 +655,13 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             self.assertIn("--timer-property=OnActiveSec=3600s", command)
             self.assertIn("--property=User=root", command)
             self.assertIn("--property=Group=root", command)
-            self.assertTrue(any("edit" in item and item[-1] == LEASE["timer_unit"] for item in runner.systemctl_commands))
+            expected_timer_unit = systemd_lease.systemd_lease_identity(
+                self.run_id, self.run_token
+            )["timer_unit"]
+            self.assertTrue(any(
+                "edit" in item and item[-1] == expected_timer_unit
+                for item in runner.systemctl_commands
+            ))
             self.assertEqual(inspect.call_count, 1)
 
     def test_preflight_collision_leaves_mounted_journal_unchanged(self):
