@@ -740,11 +740,28 @@ def assert_systemd_lease_available(
 
 
 def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
-    """Make the exact v7 timer observable after elapse and verify by readback."""
-    _invoke_systemctl(
-        ["set-property", "--runtime", lease["timer_unit"], "RemainAfterElapse=yes"],
-        runner,
+    """Install an exact runtime drop-in so the elapsed transient timer stays queryable."""
+    command = [
+        _SYSTEMCTL, "--system", "edit", "--runtime", "--stdin", lease["timer_unit"],
+    ]
+    result = runner(
+        command,
+        input="[Timer]\\nRemainAfterElapse=yes\\n",
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=_COMMAND_TIMEOUT_SECONDS,
+        env={**os.environ, "LC_ALL": "C"},
     )
+    if getattr(result, "returncode", 0) != 0:
+        raise subprocess.CalledProcessError(
+            result.returncode, command,
+            output=getattr(result, "stdout", None),
+            stderr=getattr(result, "stderr", None),
+        )
+    output = getattr(result, "stdout", "")
+    if not isinstance(output, str) or len(output) > _MAX_OUTPUT:
+        raise ValueError("systemctl edit returned invalid or excessive output")
 
 
 def _invoke_systemd_run(
