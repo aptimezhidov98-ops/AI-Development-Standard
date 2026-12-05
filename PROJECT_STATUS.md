@@ -540,3 +540,13 @@
 - Описаны явные recovery transitions, требования к recovery actor, независимые проверки mountinfo/loop/systemd/process scope/filesystem identity, crash-reconciliation правила и обязательная crash-injection matrix.
 - Это design checkpoint, не реализация. Код lifecycle helper не менялся; remount/recovery actor отсутствует; workspace quota не включена и не объявляется готовой.
 - Новый документ должен пройти обычную документационную проверку и полный CI на новом HEAD. Следующий кодовый этап — schema/state-machine tests, затем ограниченные journal operations; actors до этого не добавлять.
+
+
+## 48. Schema-v5 contract refinement — 2026-12-05
+
+- Документационный checkpoint schema-v5 уточнён в `docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md`, раздел 8. Это всё ещё спецификация, не изменение кода.
+- Зафиксирована точная форма: append-only `mount_history` с mount namespace device/inode и `observed_revision`; `current_mount` — nullable указатель на последнее поколение. Схема v5 заменяет прежнее одиночное `identity.mount`; schema v4 не мигрируется.
+- Уточнено, что kernel mount ID может повторяться в истории после независимо подтверждённого unmount. Уникальность обеспечивают generation и observed_revision; нельзя считать mount ID глобально уникальным.
+- Зафиксированы точные переходы normal finalization, watchdog и recovery, а также отдельные locked API для начальной записи mount, recovery generation и подтверждённого unmount. Generic identity merge не имеет права менять history/current pointer.
+- Предыдущий schema-v4 checkpoint остаётся исторической записью о существовавшей реализации. Он не является текущей целевой схемой recovery.
+- Следующий шаг после CI: schema-v5 validator/state-machine тесты и реализация journal-only операций. Recovery/watchdog actors, runner integration и workspace quota не входят в этот подэтап.
