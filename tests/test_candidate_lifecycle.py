@@ -176,5 +176,104 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         self.assertEqual(len(session.transitions), 1)
 
 
+    def test_real_lifecycle_session_persists_intent_through_schema_v6_journal(self):
+        import os
+        from scripts import ext4_workspace_helper as helper
+
+        state_dir = self.workspace / "state"
+        state_dir.mkdir(mode=0o700)
+        run_id = "candidate-real-session"
+        token = "c" * 64
+        parent_stat = self.workspace.stat()
+        image_path = state_dir / "workspace.img"
+        image_parent_stat = state_dir.stat()
+        record = {
+            "schema_version": 6,
+            "run_id": run_id,
+            "run_token": token,
+            "created_at": "2026-12-06T00:00:00+00:00",
+            "state": "image_create_intent",
+            "revision": 0,
+            "identity": {
+                "workspace": {
+                    "path": str(self.workspace),
+                    "parent_device": parent_stat.st_dev,
+                    "parent_inode": parent_stat.st_ino,
+                },
+                "image": {
+                    "path": str(image_path),
+                    "parent_device": image_parent_stat.st_dev,
+                    "parent_inode": image_parent_stat.st_ino,
+                    "device": None,
+                    "inode": None,
+                    "size": None,
+                    "byte_limit": 67108864,
+                    "inode_limit": 1024,
+                },
+                "loop": None,
+                "mount_history": [],
+                "current_mount": None,
+                "lease": None,
+                "snapshot": None,
+                "displaced": None,
+                "candidate": None,
+            },
+        }
+        helper.write_journal(state_dir, run_id, record)
+        helper.transition_journal(
+            state_dir, run_id, "image_create_intent", "image_created",
+            {"image": {"device": parent_stat.st_dev, "inode": parent_stat.st_ino, "size": 67108864}},
+        )
+        helper.transition_journal(state_dir, run_id, "image_created", "filesystem_format_intent")
+        helper.transition_journal(state_dir, run_id, "filesystem_format_intent", "filesystem_formatted")
+        helper.transition_journal(state_dir, run_id, "filesystem_formatted", "loop_attach_intent")
+        helper.transition_journal(
+            state_dir, run_id, "loop_attach_intent", "loop_attached",
+            {"loop": {
+                "path": "/dev/loop7", "major": 7, "minor": 7,
+                "backing_device": parent_stat.st_dev, "backing_inode": parent_stat.st_ino,
+                "offset": 0, "size_limit": 67108864,
+            }},
+        )
+        helper.transition_journal(state_dir, run_id, "loop_attached", "mount_intent")
+        helper.record_initial_mount(state_dir, run_id, {
+            "mount_id": "42",
+            "mount_namespace_device": 1,
+            "mount_namespace_inode": 2,
+            "observed_revision": 7,
+            "target": str(self.workspace),
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+        })
+        helper.transition_journal(
+            state_dir, run_id, "mounted", "lease_armed",
+            {"lease": {
+                "timer_unit": "benchmark-real.timer",
+                "service_unit": "benchmark-real.service",
+                "run_token": token,
+                "timer_trigger": "benchmark-real.service",
+            }},
+        )
+
+        preflight = []
+        with helper.lifecycle_session(state_dir, run_id) as session:
+            result = candidate_lifecycle.record_candidate_launch_intent(
+                session,
+                self.spec,
+                availability_check=lambda rid, supplied_token: preflight.append((rid, supplied_token)),
+            )
+            self.assertEqual(result["state"], "candidate_launch_intent")
+            self.assertEqual(result["revision"], 9)
+
+        persisted = helper.read_journal(state_dir, run_id)
+        self.assertEqual(persisted["state"], "candidate_launch_intent")
+        self.assertEqual(persisted["identity"]["candidate"]["argv_sha256"], self.spec.argv_sha256)
+        self.assertEqual(persisted["identity"]["candidate"]["adapter_id"], "test-agent")
+        self.assertEqual(preflight, [(run_id, token)])
+        self.assertFalse(image_path.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
