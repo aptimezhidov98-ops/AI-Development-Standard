@@ -353,9 +353,9 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
             if category == "lease":
                 if (
                     not isinstance(value["timer_unit"], str)
-                    or not re.fullmatch(r"[A-Za-z0-9:_.@-]+\\.timer", value["timer_unit"])
+                    or not re.fullmatch(r"[A-Za-z0-9:_.@-]+\.timer", value["timer_unit"])
                     or not isinstance(value["service_unit"], str)
-                    or not re.fullmatch(r"[A-Za-z0-9:_.@-]+\\.service", value["service_unit"])
+                    or not re.fullmatch(r"[A-Za-z0-9:_.@-]+\.service", value["service_unit"])
                     or value["run_token"] != run_token
                     or value["timer_trigger"] != value["service_unit"]
                 ):
