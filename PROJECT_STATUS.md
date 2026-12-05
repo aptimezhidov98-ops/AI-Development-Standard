@@ -54,7 +54,7 @@
 В рабочей ветке выполнены три точечных изменения CI:
 1. Удалён отдельный push-триггер Linux sandbox probe: на PR этот же специализированный workflow выполняется один раз, без дублирующего push-запуска.
 2. Полный набор repository unit tests в Linux sandbox workflow запускается только при ручном `workflow_dispatch`; для каждого PR полный набор уже выполняет `Validate standard`. Специализированные Linux/live probes сохранены.
-3. `PROJECT_STATUS.md` исключён из path filter Linux sandbox probe: административное обновление контрольной точки не меняет sandbox-код и не требует повторять live systemd/ext4 probes. Проверка PR через `Validate standard` остаётся обязательной.
+3. `PROJECT_STATUS.md` исключён из path filter Linux sandbox probe. Это предотвращает запуск probe в будущих PR, где меняется только контрольная документация. В текущем PR #13 Linux workflow всё ещё запускается при новых commits, поскольку совокупный diff самого PR уже содержит sandbox-файлы, совпадающие с path filter. `Validate standard` остаётся обязательной проверкой.
 
 Изменения проверены на указанных выше HEAD и CI runs. Защитные проверки и сами тесты не удалялись.
 
