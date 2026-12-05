@@ -178,6 +178,23 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.observe()
 
+    def test_population_change_during_observation_is_not_reported_empty(self):
+        original = process_scope._read_file_at
+        events_reads = 0
+
+        def changing_events(directory_fd, name):
+            nonlocal events_reads
+            if name == "cgroup.events":
+                events_reads += 1
+                if events_reads == 1:
+                    return "populated 0\\nfrozen 0\\n"
+                return "populated 1\\nfrozen 0\\n"
+            return original(directory_fd, name)
+
+        with mock.patch.object(process_scope, "_read_file_at", side_effect=changing_events):
+            with self.assertRaisesRegex(ValueError, "changed during observation"):
+                self.observe()
+
     def test_observer_opens_only_read_only_descriptors(self):
         original_open = os.open
         flags_seen = []
