@@ -67,6 +67,7 @@ class FakeSystemctl:
                     f"ExecStart={exec_start}",
                     "User=",
                     "Group=",
+                    f"ControlGroup=/system.slice/{SERVICE_UNIT}",
                     f"FragmentPath=/run/systemd/transient/{SERVICE_UNIT}",
                 ))
             else:
@@ -102,6 +103,7 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         self.assertEqual(result["timer"]["triggers"], SERVICE_UNIT)
         self.assertEqual(result["service"]["unit"], SERVICE_UNIT)
         self.assertEqual(result["service"]["argv"], ARGV)
+        self.assertEqual(result["service"]["control_group"], "/system.slice/" + SERVICE_UNIT)
         self.assertEqual(result["pending_jobs"], [])
         self.assertEqual(sum("show" in command for command in runner.commands), 2)
 
