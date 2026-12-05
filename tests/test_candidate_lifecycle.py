@@ -175,9 +175,7 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         self.assertEqual(session.journal["state"], "candidate_launch_intent")
         self.assertEqual(len(session.transitions), 1)
 
-
     def test_real_lifecycle_session_persists_intent_through_schema_v6_journal(self):
-        import os
         from scripts import ext4_workspace_helper as helper
 
         state_dir = self.workspace / "state"
