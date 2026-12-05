@@ -181,7 +181,9 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             self.assertEqual((path_info.st_dev, path_info.st_ino), (info.st_dev, info.st_ino))
             self.assertTrue(command[-1].startswith("/proc/self/fd/"))
 
-        with mock.patch.object(helper.os, "geteuid", return_value=0):
+        # Simulate the privileged entry point, then let image_identity observe
+        # the real unprivileged test process so its ownership guard stays meaningful.
+        with mock.patch.object(helper.os, "geteuid", side_effect=[0, os.getuid()]):
             identity = helper.create_image(image, 16 * 1024 * 1024, runner=inspect_mkfs)
 
         self.assertEqual(identity["device"], observed["device"])
