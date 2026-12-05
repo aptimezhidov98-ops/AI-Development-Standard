@@ -24,7 +24,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
     def initial_record(self, run_id="run-1", token="a" * 64):
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "run_id": run_id,
             "run_token": token,
             "created_at": "2026-12-05T00:00:00+00:00",
@@ -222,7 +222,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             ("loop_attach_intent", "loop_attached", {"loop": loop}, "loop"),
             ("loop_attached", "mount_intent", None, None),
             ("mount_intent", "mounted", {"mount": mount}, "mount"),
-            ("mounted", "lease_armed", {"lease": {"unit": "benchmark-run.timer"}}, "lease"),
+            ("mounted", "lease_armed", {"lease": {"timer_unit": "benchmark-run.timer", "service_unit": "benchmark-run.service", "run_token": "a" * 64, "timer_trigger": "benchmark-run.service"}}, "lease"),
             ("lease_armed", "lease_stop_intent", None, None),
             ("lease_stop_intent", "lease_stopped", None, None),
             ("lease_stopped", "freeze_intent", None, None),
@@ -259,6 +259,73 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(final["identity"]["snapshot"], snapshot)
         self.assertEqual(final["identity"]["displaced"], displaced)
         self.assertFalse(hasattr(helper, "update_journal"))
+
+    def test_watchdog_branch_is_explicit_and_ends_in_recovery_required(self):
+        run_id = "run-watchdog-branch"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        image = {"device": 8, "inode": 1234, "size": 67108864}
+        loop = {
+            "path": "/dev/loop7", "major": 7, "minor": 7,
+            "backing_device": 8, "backing_inode": 1234,
+            "offset": 0, "size_limit": 67108864,
+        }
+        mount = {
+            "mount_id": "42", "target": "/var/lib/benchmark/workspace",
+            "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
+        }
+        lease = {
+            "timer_unit": "benchmark-run.timer",
+            "service_unit": "benchmark-run.service",
+            "run_token": "a" * 64,
+            "timer_trigger": "benchmark-run.service",
+        }
+        transitions = [
+            ("image_create_intent", "image_created", {"image": image}),
+            ("image_created", "filesystem_format_intent", None),
+            ("filesystem_format_intent", "filesystem_formatted", None),
+            ("filesystem_formatted", "loop_attach_intent", None),
+            ("loop_attach_intent", "loop_attached", {"loop": loop}),
+            ("loop_attached", "mount_intent", None),
+            ("mount_intent", "mounted", {"mount": mount}),
+            ("mounted", "lease_armed", {"lease": lease}),
+        ]
+        for expected, new, updates in transitions:
+            helper.transition_journal(self.state_dir, run_id, expected, new, updates)
+        with self.assertRaisesRegex(ValueError, "invalid lifecycle transition"):
+            helper.transition_journal(self.state_dir, run_id, "lease_armed", "watchdog_unmounted")
+        for expected, new in [
+            ("lease_armed", "watchdog_expiry_intent"),
+            ("watchdog_expiry_intent", "watchdog_unmount_intent"),
+            ("watchdog_unmount_intent", "watchdog_unmounted"),
+            ("watchdog_unmounted", "watchdog_lease_stop_intent"),
+            ("watchdog_lease_stop_intent", "watchdog_lease_stopped"),
+            ("watchdog_lease_stopped", "recovery_required"),
+        ]:
+            helper.transition_journal(self.state_dir, run_id, expected, new)
+        final = helper.read_journal(self.state_dir, run_id)
+        self.assertEqual(final["state"], "recovery_required")
+        self.assertEqual(final["identity"]["mount"]["mount_id"], "42")
+        self.assertEqual(final["identity"]["lease"], lease)
+
+    def test_lease_identity_rejects_wrong_run_token_and_unpaired_units(self):
+        record = self.initial_record()
+        record["state"] = "lease_armed"
+        record["identity"]["image"].update({"device": 8, "inode": 1234, "size": 67108864})
+        record["identity"]["loop"] = {
+            "path": "/dev/loop7", "major": 7, "minor": 7,
+            "backing_device": 8, "backing_inode": 1234,
+            "offset": 0, "size_limit": 67108864,
+        }
+        record["identity"]["mount"] = {
+            "mount_id": "42", "target": "/var/lib/benchmark/workspace",
+            "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
+        }
+        record["identity"]["lease"] = {
+            "timer_unit": "benchmark-run.timer", "service_unit": "other.service",
+            "run_token": "f" * 64, "timer_trigger": "other.service",
+        }
+        with self.assertRaisesRegex(ValueError, "lease unit-pair"):
+            helper._validate_journal(record)
 
     def test_nonterminal_state_can_fail_closed_to_blocked_without_losing_observed_identity(self):
         run_id = "run-blocked-mounted"

@@ -1,6 +1,6 @@
 """Partial privileged ext4 workspace primitives; not a complete lifecycle.
 
-This module provides image creation, a schema-v2 lifecycle journal and
+This module provides image creation, a schema-v3 lifecycle journal and
 shared per-run lock, explicit loop-device allocation/verification, and
 explicit-device mount/unmount primitives. It does not yet implement lifecycle
 actor integration, a watchdog, freeze/snapshot/restore, or crash-safe end-to-end
@@ -169,9 +169,48 @@ _STATES = (
     "workspace_restored",
     "cleanup_intent",
     "complete",
+    "watchdog_expiry_intent",
+    "watchdog_unmount_intent",
+    "watchdog_unmounted",
+    "watchdog_lease_stop_intent",
+    "watchdog_lease_stopped",
+    "recovery_required",
     "blocked",
 )
 _STATE_INDEX = {name: index for index, name in enumerate(_STATES)}
+_STATES_SET = set(_STATES)
+_STATE_TRANSITIONS = {
+    "image_create_intent": {"image_created"},
+    "image_created": {"filesystem_format_intent"},
+    "filesystem_format_intent": {"filesystem_formatted"},
+    "filesystem_formatted": {"loop_attach_intent"},
+    "loop_attach_intent": {"loop_attached"},
+    "loop_attached": {"mount_intent"},
+    "mount_intent": {"mounted"},
+    "mounted": {"lease_armed"},
+    "lease_armed": {"lease_stop_intent", "watchdog_expiry_intent"},
+    "lease_stop_intent": {"lease_stopped"},
+    "lease_stopped": {"freeze_intent"},
+    "freeze_intent": {"frozen"},
+    "frozen": {"snapshot_copying"},
+    "snapshot_copying": {"snapshot_verified"},
+    "snapshot_verified": {"unmount_intent"},
+    "unmount_intent": {"unmounted"},
+    "unmounted": {"loop_detach_intent"},
+    "loop_detach_intent": {"loop_detached"},
+    "loop_detached": {"restore_displace_intent"},
+    "restore_displace_intent": {"workspace_displaced"},
+    "workspace_displaced": {"restore_publish_intent"},
+    "restore_publish_intent": {"workspace_restored"},
+    "workspace_restored": {"cleanup_intent"},
+    "cleanup_intent": {"complete"},
+    "watchdog_expiry_intent": {"watchdog_unmount_intent", "watchdog_unmounted"},
+    "watchdog_unmount_intent": {"watchdog_unmounted"},
+    "watchdog_unmounted": {"watchdog_lease_stop_intent"},
+    "watchdog_lease_stop_intent": {"watchdog_lease_stopped"},
+    "watchdog_lease_stopped": {"recovery_required"},
+    "recovery_required": set(), "complete": set(), "blocked": set(),
+}
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 
 
@@ -221,7 +260,7 @@ def _require_exact_keys(value: dict, keys: set, label: str) -> None:
         raise ValueError(f"invalid {label} fields")
 
 
-def _validate_identity(identity: dict, lifecycle_state: str) -> None:
+def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> None:
     _require_exact_keys(
         identity,
         {"workspace", "image", "loop", "mount", "lease", "snapshot", "displaced"},
@@ -263,7 +302,7 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
     optional_objects = {
         "loop": {"path", "major", "minor", "backing_device", "backing_inode", "offset", "size_limit"},
         "mount": {"mount_id", "target", "filesystem", "source", "major", "minor"},
-        "lease": {"unit"},
+        "lease": {"timer_unit", "service_unit", "run_token", "timer_trigger"},
         "snapshot": {"path", "device", "inode"},
         "displaced": {"path", "device", "inode"},
     }
@@ -311,8 +350,16 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
                     or value["target"] != workspace["path"]
                 ):
                     raise ValueError("mount identity does not match the recorded loop/workspace")
-            if category == "lease" and (not isinstance(value["unit"], str) or not value["unit"]):
-                raise ValueError("invalid lease identity")
+            if category == "lease":
+                if (
+                    not isinstance(value["timer_unit"], str)
+                    or not re.fullmatch(r"[A-Za-z0-9:_.@-]+\\.timer", value["timer_unit"])
+                    or not isinstance(value["service_unit"], str)
+                    or not re.fullmatch(r"[A-Za-z0-9:_.@-]+\\.service", value["service_unit"])
+                    or value["run_token"] != run_token
+                    or value["timer_trigger"] != value["service_unit"]
+                ):
+                    raise ValueError("invalid or mismatched lease unit-pair identity")
         if lifecycle_state != "blocked":
             if _STATE_INDEX[lifecycle_state] < _STATE_INDEX[required_states[category]] and value is not None:
                 raise ValueError(f"{category} identity cannot be present before {required_states[category]}")
@@ -323,7 +370,7 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
 def _validate_journal(state: dict) -> None:
     keys = {"schema_version", "run_id", "run_token", "created_at", "state", "revision", "identity"}
     _require_exact_keys(state, keys, "journal")
-    if state["schema_version"] != 2:
+    if state["schema_version"] != 3:
         raise ValueError("unsupported journal schema")
     if not isinstance(state["run_id"], str) or not _RUN_ID.fullmatch(state["run_id"]) or state["run_id"] in {".", ".."}:
         raise ValueError("invalid journal run identifier")
@@ -337,13 +384,13 @@ def _validate_journal(state: dict) -> None:
         datetime.fromisoformat(state["created_at"].replace("Z", "+00:00"))
     except ValueError as error:
         raise ValueError("invalid journal creation timestamp") from error
-    if state["state"] not in _STATE_INDEX:
+    if state["state"] not in _STATES_SET:
         raise ValueError("invalid journal lifecycle state")
     if not _is_int(state["revision"]):
         raise ValueError("invalid journal revision")
     if not isinstance(state["identity"], dict):
         raise ValueError("invalid journal identity")
-    _validate_identity(state["identity"], state["state"])
+    _validate_identity(state["identity"], "lease_armed" if state["state"].startswith("watchdog_") or state["state"] == "recovery_required" else state["state"], state["run_token"])
 
 
 def _create_unique_temp(dir_fd: int, prefix: str) -> tuple[str, int]:
@@ -470,7 +517,7 @@ def _write_journal_locked(dir_fd: int, run_id: str, state: dict, initial: bool =
 
 
 def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
-    """Create the initial schema-v2 journal under the same lock used by all actors."""
+    """Create the initial schema-v3 journal under the same lock used by all actors."""
     journal_path(state_dir, run_id)
     if (
         not isinstance(state, dict)
@@ -536,7 +583,7 @@ def _transition_journal_at(
         raise ValueError("journal state changed; expected state mismatch")
     if expected_state in {"complete", "blocked"}:
         raise ValueError("terminal journal state cannot transition")
-    if new_state != "blocked" and _STATE_INDEX[new_state] != _STATE_INDEX[expected_state] + 1:
+    if new_state != "blocked" and new_state not in _STATE_TRANSITIONS[expected_state]:
         raise ValueError("invalid lifecycle transition")
     updated = dict(current)
     updated["state"] = new_state
@@ -1288,6 +1335,6 @@ def unmount_exact(
 def recover_image(image: Path, record: dict) -> dict:
     """Validate preserved image identity before an operator-controlled recovery."""
     verify_image_identity(image, record["image"])
-    if record.get("state") not in {"mounted", "lease_armed", "blocked", "unmounted", "snapshot_verified"}:
+    if record.get("state") not in {"mounted", "lease_armed", "blocked", "unmounted", "snapshot_verified", "watchdog_unmounted", "watchdog_lease_stopped", "recovery_required"}:
         raise ValueError("journal state is not recoverable")
     return {"image": str(image), "state": record["state"], "recovery_required": True}
