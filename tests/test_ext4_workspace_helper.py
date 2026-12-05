@@ -625,19 +625,29 @@ class Ext4LoopDeviceIntegrationTests(unittest.TestCase):
             image_identity = helper.create_image(image, 64 * 1024 * 1024)
             attachment = None
             mounted = None
+            workspace_identity = {
+                "path": str(target),
+                "parent_device": target.parent.stat().st_dev,
+                "parent_inode": target.parent.stat().st_ino,
+            }
+            journal_identity = {"image": image_identity, "workspace": workspace_identity}
             try:
                 attachment = helper.attach_loop_device(image, image_identity)
                 mounted = helper.mount_image(
-                    image, target, {"image": image_identity}, attachment
+                    image, target, journal_identity, attachment
                 )
                 (target / "loop-probe.txt").write_text("explicit loop mount verified", encoding="utf-8")
-                helper.unmount_exact(target, {"mount": mounted})
+                helper.unmount_exact(
+                    target, {"mount": mounted, "workspace": workspace_identity}
+                )
                 mounted = None
                 helper.detach_loop_device(attachment, image_identity)
                 attachment = None
             finally:
                 if mounted is not None:
-                    helper.unmount_exact(target, {"mount": mounted})
+                    helper.unmount_exact(
+                        target, {"mount": mounted, "workspace": workspace_identity}
+                    )
                 if attachment is not None:
                     helper.detach_loop_device(attachment, image_identity)
             self.assertTrue(image.is_file())
