@@ -148,6 +148,30 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked", blocking=False)
         self.assertEqual(helper.read_journal(self.state_dir, run_id)["state"], "image_create_intent")
 
+    def test_lifecycle_session_holds_shared_lock_across_multiple_transitions(self):
+        run_id = "run-lifecycle-session"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+
+        with helper.lifecycle_session(self.state_dir, run_id) as session:
+            self.assertEqual(session.read()["state"], "image_create_intent")
+            with self.assertRaises(BlockingIOError):
+                with helper.run_lock(self.state_dir, run_id, blocking=False):
+                    pass
+            created = session.transition(
+                "image_create_intent",
+                "image_created",
+                {"image": {"device": 8, "inode": 1234, "size": 67108864}},
+            )
+            self.assertEqual(created["revision"], 1)
+            formatted = session.transition(
+                "image_created", "filesystem_format_intent"
+            )
+            self.assertEqual(formatted["revision"], 2)
+            self.assertEqual(session.read()["state"], "filesystem_format_intent")
+
+        with helper.run_lock(self.state_dir, run_id, blocking=False):
+            self.assertEqual(helper.read_journal(self.state_dir, run_id)["revision"], 2)
+
     def test_journal_rejects_parent_traversal_and_symlink_paths(self):
         traversing_path = self.state_dir / ".." / "state"
         with self.assertRaisesRegex(ValueError, "parent traversal"):

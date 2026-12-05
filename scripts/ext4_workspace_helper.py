@@ -517,6 +517,71 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
     return merged
 
 
+def _transition_journal_at(
+    dir_fd: int,
+    run_id: str,
+    expected_state: str,
+    new_state: str,
+    identity_updates: dict | None = None,
+) -> dict:
+    if (
+        not isinstance(expected_state, str)
+        or expected_state not in _STATE_INDEX
+        or not isinstance(new_state, str)
+        or new_state not in _STATE_INDEX
+    ):
+        raise ValueError("unknown lifecycle state")
+    current = _read_journal_at(dir_fd, run_id)
+    if current["state"] != expected_state:
+        raise ValueError("journal state changed; expected state mismatch")
+    if expected_state in {"complete", "blocked"}:
+        raise ValueError("terminal journal state cannot transition")
+    if new_state != "blocked" and _STATE_INDEX[new_state] != _STATE_INDEX[expected_state] + 1:
+        raise ValueError("invalid lifecycle transition")
+    updated = dict(current)
+    updated["state"] = new_state
+    updated["revision"] = current["revision"] + 1
+    if identity_updates is not None:
+        updated["identity"] = _merge_identity(current["identity"], identity_updates, new_state)
+    _validate_journal(updated)
+    _write_journal_locked(dir_fd, run_id, updated)
+    return updated
+
+
+class LifecycleSession:
+    """Journal operations performed while one per-run lifecycle lock stays held."""
+
+    def __init__(self, dir_fd: int, run_id: str):
+        self._dir_fd = dir_fd
+        self._run_id = run_id
+
+    def read(self) -> dict:
+        return _read_journal_at(self._dir_fd, self._run_id)
+
+    def transition(
+        self,
+        expected_state: str,
+        new_state: str,
+        identity_updates: dict | None = None,
+    ) -> dict:
+        return _transition_journal_at(
+            self._dir_fd, self._run_id, expected_state, new_state, identity_updates
+        )
+
+
+@contextmanager
+def lifecycle_session(state_dir: Path, run_id: str, blocking: bool = False):
+    """Hold the shared per-run lock across a complete actor critical section.
+
+    Actors must use the yielded session for journal reads/transitions; calling
+    the public transition_journal from inside this context would reacquire the
+    non-reentrant flock and is intentionally not supported.
+    """
+    journal_path(state_dir, run_id)
+    with _locked_state_dir(state_dir, run_id, blocking=blocking) as (dir_fd, _):
+        yield LifecycleSession(dir_fd, run_id)
+
+
 def transition_journal(
     state_dir: Path,
     run_id: str,
@@ -527,29 +592,10 @@ def transition_journal(
 ) -> dict:
     """Perform one compare-and-transition under the lifecycle-wide per-run lock."""
     journal_path(state_dir, run_id)
-    if (
-        not isinstance(expected_state, str)
-        or expected_state not in _STATE_INDEX
-        or not isinstance(new_state, str)
-        or new_state not in _STATE_INDEX
-    ):
-        raise ValueError("unknown lifecycle state")
     with _locked_state_dir(state_dir, run_id, blocking=blocking) as (dir_fd, _):
-        current = _read_journal_at(dir_fd, run_id)
-        if current["state"] != expected_state:
-            raise ValueError("journal state changed; expected state mismatch")
-        if expected_state in {"complete", "blocked"}:
-            raise ValueError("terminal journal state cannot transition")
-        if new_state != "blocked" and _STATE_INDEX[new_state] != _STATE_INDEX[expected_state] + 1:
-            raise ValueError("invalid lifecycle transition")
-        updated = dict(current)
-        updated["state"] = new_state
-        updated["revision"] = current["revision"] + 1
-        if identity_updates is not None:
-            updated["identity"] = _merge_identity(current["identity"], identity_updates, new_state)
-        _validate_journal(updated)
-        _write_journal_locked(dir_fd, run_id, updated)
-        return updated
+        return _transition_journal_at(
+            dir_fd, run_id, expected_state, new_state, identity_updates
+        )
 
 
 # Linux loop-device ioctls from linux/loop.h. LOOP_CONFIGURE is intentionally
