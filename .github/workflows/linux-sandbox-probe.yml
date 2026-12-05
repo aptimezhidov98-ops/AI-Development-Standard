@@ -24,6 +24,7 @@ on:
       - "tests/test_benchmark_sandbox.py"
       - "tests/test_workspace_snapshot.py"
       - "tests/test_ext4_workspace_helper.py"
+      - "tests/test_candidate_journal_v6.py"
   pull_request:
     paths:
       - ".github/workflows/linux-sandbox-probe.yml"
@@ -45,6 +46,7 @@ on:
       - "tests/test_benchmark_sandbox.py"
       - "tests/test_workspace_snapshot.py"
       - "tests/test_ext4_workspace_helper.py"
+      - "tests/test_candidate_journal_v6.py"
   workflow_dispatch:
 
 permissions:
