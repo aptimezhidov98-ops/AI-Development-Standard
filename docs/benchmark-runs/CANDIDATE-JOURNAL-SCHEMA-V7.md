@@ -1,6 +1,6 @@
 # Candidate lifecycle journal schema v7
 
-**Status:** implemented journal-format and transition-graph contract; lease creation, watchdog actor wiring, and end-to-end recovery remain unimplemented.
+**Status:** implemented journal format, transition graph, and controller-owned systemd lease creation/reconciliation actor. Watchdog expiry handling, controller recovery orchestration, and end-to-end crash recovery remain unimplemented.
 **Compatibility:** schema v5 and v6 remain separately validated, unchanged formats. No automatic migration is performed.
 
 ## 1. Why v7 exists
@@ -8,8 +8,6 @@
 Schema v6 records a lease only in `lease_armed`, after the external systemd timer/service creation is expected to have completed. That leaves a crash window: systemd may have created one or both units before the controller durably records their exact names and run binding.
 
 Schema v7 closes the journal-ordering gap. It writes the exact immutable lease unit-pair identity in a durable `lease_arm_intent` state **before** any systemd creation side effect. Only after an independent runtime inspection confirms the exact timer/service relationship may the journal advance to `lease_armed`.
-
-This is a journal contract, not a claim that the systemd lease creator or watchdog actor is already implemented.
 
 ## 2. Schema shape and compatibility
 
@@ -36,7 +34,7 @@ Schema v5 and v6 validators and transition graphs are unchanged. Existing record
 |---|---|---|
 | `mounted` | `lease_arm_intent` | Persist the exact deterministic timer/service unit pair and run-token binding before any systemd side effect |
 | `lease_arm_intent` | `lease_armed` | Independently inspect exact systemd units: timer active, service inactive as expected, no matching pending job, and properties/trigger relationship match the durable identity |
-| `lease_arm_intent` | `watchdog_expiry_intent` | The timer may have fired during the arm/confirmation race; watchdog recovery must reconcile the exact recorded units and mount |
+| `lease_arm_intent` | `watchdog_expiry_intent` | The timer may have fired during the arm/confirmation race; watchdog handling must reconcile the exact recorded units and mount |
 | Any nonterminal state | `blocked` | Preserve all evidence when observations are ambiguous or contradictory |
 
 There is no direct `mounted → lease_armed` transition in v7. There is no transition from `lease_arm_intent` back to `mounted`, and no generic retry that silently changes the recorded unit pair.
@@ -47,8 +45,8 @@ A controller restart that finds `lease_arm_intent` must not infer success or fai
 
 - If the exact timer and service pair is present and all runtime properties match, `reconcile_systemd_lease_arm` records `lease_armed`.
 - If no matching units exist, `reconcile_systemd_lease_arm` may create only the same immutable pair after exact collision/preflight checks.
-- If only one unit exists, a conflicting unit/job exists, the token/trigger/properties differ, or runtime state cannot be inspected, remain blocked and preserve the workspace image and journal.
-- If the watchdog service is already running because the timer fired in the race, it must reconcile the recorded run under the shared lock. It must not assume that `lease_armed` was persisted.
+- If only one unit exists, a conflicting unit/job exists, the token/trigger/properties differ, or runtime state cannot be inspected, remain in the durable intent state and fail closed; preserve the workspace image and journal.
+- If the watchdog service is already running because the timer fired in the race, it must handle the recorded run under the shared lock. It must not assume that `lease_armed` was persisted.
 - Never delete, stop, or adopt an unrelated systemd unit based only on a name or partial match.
 
 The v7 journal stores intent and identity. Independent systemd observations remain the only evidence that the lease is actually armed or quiescent.
@@ -74,10 +72,10 @@ Implemented:
 
 Not implemented:
 
-- watchdog expiry handler that stops only the timer, quiesces candidate scope, and unmounts the exact workspace while allowing its own service to exit normally;
+- watchdog expiry handler that independently proves the timer fired, stops only the exact timer, quiesces the exact candidate scope, and unmounts the exact workspace while allowing its own service process to exit normally;
 - controller recovery actor, snapshot/restore orchestration, and complete crash-injection matrix;
 - production workspace quota.
 
-Verification on exact code HEAD `06c7f2933b7911e1c4a1cfdbe243748df0800d48`: 337 tests, 8 skipped; Validate standard #47577708347 and Linux sandbox probe #47577708319 SUCCESS.
+Verification on exact code HEAD `06c7f2933b7911e1c4a1cfdbe243748df0800d48`: 337 tests, 8 skipped; Validate standard #47577708347 and Linux sandbox probe #47577708319 SUCCESS. The subsequent documentation-only PR head is `f4960a319341f3bb0d67650874f04f2f2d32b462`; its Validate standard and Linux sandbox probe runs also succeeded.
 
 No automatic migration, end-to-end recovery, or production readiness is claimed.
