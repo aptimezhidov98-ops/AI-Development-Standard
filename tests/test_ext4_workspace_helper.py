@@ -55,7 +55,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             },
         }
 
-    def test_journal_is_created_atomically_as_schema_v3_with_shared_lock(self):
+    def test_journal_is_created_atomically_as_schema_v4_with_shared_lock(self):
         state = self.initial_record()
         path = helper.write_journal(self.state_dir, "run-1", state)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
@@ -82,6 +82,10 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         legacy["schema_version"] = 1
         with self.assertRaisesRegex(ValueError, "unsupported journal schema"):
             helper._validate_journal(legacy)
+        boolean_version = self.initial_record()
+        boolean_version["schema_version"] = True
+        with self.assertRaisesRegex(ValueError, "unsupported journal schema"):
+            helper._validate_journal(boolean_version)
         unknown = self.initial_record()
         unknown["unexpected"] = True
         with self.assertRaisesRegex(ValueError, "invalid journal fields"):
@@ -406,6 +410,28 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         replaced["identity"]["mount_history"][0]["mount_id"] = "99"
         with self.assertRaisesRegex(ValueError, "preserved"):
             helper._validate_journal(replaced)
+
+        for field, invalid_value in (
+            ("major", True),
+            ("minor", False),
+            ("source", ""),
+            ("target", "/var/lib/benchmark/other"),
+            ("filesystem", "xfs"),
+        ):
+            invalid_generation = json.loads(json.dumps(record))
+            invalid_generation["identity"]["mount_history"][0][field] = invalid_value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "invalid mount generation identity"):
+                helper._validate_journal(invalid_generation)
+
+        invalid_container = json.loads(json.dumps(record))
+        invalid_container["identity"]["mount_history"] = None
+        with self.assertRaisesRegex(ValueError, "mount history must be a list"):
+            helper._validate_journal(invalid_container)
+
+        history_without_mount = self.initial_record()
+        history_without_mount["identity"]["mount_history"] = [{"generation": 1, **mount}]
+        with self.assertRaisesRegex(ValueError, "cannot exist before the first observed mount"):
+            helper._validate_journal(history_without_mount)
 
     def test_mount_identity_parser_requires_exact_single_mount(self):
         record = {
