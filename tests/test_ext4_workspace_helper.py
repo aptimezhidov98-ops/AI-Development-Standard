@@ -179,6 +179,19 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             helper.update_journal(self.state_dir, "run-4", {"state": "image_created"})
 
+    def test_journal_transition_rejects_skipping_required_lifecycle_states(self):
+        initial = {
+            "schema_version": 1,
+            "run_token": "d" * 64,
+            "state": "image_created",
+        }
+        helper.write_journal(self.state_dir, "run-skip", initial)
+
+        with self.assertRaisesRegex(ValueError, "invalid lifecycle transition"):
+            helper.update_journal(self.state_dir, "run-skip", {"state": "complete"})
+
+        self.assertEqual(helper.read_journal(self.state_dir, "run-skip")["state"], "image_created")
+
     def test_mount_identity_parser_requires_exact_single_mount(self):
         record = {
             "mount_id": "42",
