@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts import systemd_lease
+from scripts import process_scope, systemd_lease
 
 
 RUN_ID = "run-1"
@@ -351,7 +351,9 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
 
 class SystemdLeaseIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(
-        os.geteuid() == 0
+        os.name == "posix"
+        and hasattr(os, "geteuid")
+        and os.geteuid() == 0
         and Path("/usr/bin/systemctl").exists()
         and Path("/usr/bin/systemd-run").exists(),
         "requires root and a systemd system manager",
@@ -445,6 +447,10 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                 self.assertEqual(quiesced["timer"]["active_state"], "inactive")
                 self.assertEqual(quiesced["service"]["active_state"], "inactive")
                 self.assertEqual(quiesced["pending_jobs"], [])
+                scope = process_scope.inspect_cgroup_v2_process_scope(
+                    quiesced, cgroup_root=Path("/sys/fs/cgroup")
+                )
+                self.assertTrue(scope["empty"])
             finally:
                 subprocess.run(
                     [
