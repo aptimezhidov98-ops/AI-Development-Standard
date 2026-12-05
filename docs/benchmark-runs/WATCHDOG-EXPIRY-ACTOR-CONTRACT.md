@@ -13,7 +13,14 @@ The following primitives already exist and must be reused rather than duplicated
 - `_unmount_image_and_record_at(...)` accepts only `watchdog_unmount_intent`, verifies the exact latest mount generation in the recorded namespace, unmounts only that mount, verifies target vacancy, and records `watchdog_unmounted`.
 - The existing terminal watchdog tail is `watchdog_unmounted → watchdog_lease_stop_intent → watchdog_lease_stopped → recovery_required`.
 
-The current `systemd_lease.py` inspection is not sufficient to authorize expiry: it does not read a timer last-trigger property, does not prove that the current process is the MainPID of the recorded service invocation, and its general quiescer may stop the service. The production actor must not use that general quiescer to stop its own service.
+The general `inspect_systemd_lease()` remains an ownership/configuration inspector, not proof of expiry, and the general `quiesce_systemd_lease()` may stop the service; the production actor must not use that general quiescer from inside its own service.
+
+A first, independently testable proof layer now exists in `systemd_lease.py`:
+
+- `inspect_fired_watchdog_invocation()` additionally requires nonzero `LastTriggerUSecMonotonic`, exact service `MainPID`, and exact 32-hex `InvocationID` matching the process environment, alongside the existing unit, command, root, cgroup, trigger, and pending-job checks.
+- `stop_watchdog_timer_for_current_invocation()` revalidates that proof, stops only the exact timer, and independently confirms that the timer is inactive while the same service MainPID and InvocationID remain active.
+
+These are reusable runtime primitives, not the production expiry actor. They do not yet persist journal transitions, quiesce the candidate scope, unmount ext4, or provide crash reconciliation.
 
 ## 2. Required proof that the timer fired
 
