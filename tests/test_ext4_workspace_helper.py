@@ -113,6 +113,10 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             helper.verify_image_identity(replacement, identity)
 
+        image.write_bytes(b"truncated")
+        with self.assertRaisesRegex(ValueError, "identity changed"):
+            helper.verify_image_identity(image, identity)
+
     def test_shared_lock_is_exclusive_and_released_after_exception(self):
         lock_path = self.state_dir / "run-5.lock"
         with helper.run_lock(lock_path):
