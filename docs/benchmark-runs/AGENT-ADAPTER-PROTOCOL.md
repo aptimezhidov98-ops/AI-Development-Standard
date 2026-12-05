@@ -150,6 +150,13 @@ A negative or unknown answer to any security-boundary question blocks production
 
 This function does not launch a process or call `systemd-run`. A post-write verification failure is an ambiguous durable state and must be reconciled from the journal; it must never be treated as permission to launch or blindly retried. The caller must hold `lifecycle_session(state_dir, run_id)` for the whole critical section.
 
-Verification on exact HEAD `2aecab9f6acf3b6950116a1727a5714a85355a0d`: Validate standard SUCCESS (316 tests, 7 skipped; Windows finalization lock SUCCESS) and Linux sandbox probe SUCCESS, including live candidate-scope containment/quiescence. The focused suite includes a real `LifecycleSession` + schema-v6 journal integration test. This verifies durable launch-intent recording only; it does not verify or implement an agent launcher.
+The same module now contains two additional journal-locked actors:
+
+- `mark_candidate_started(session)` observes the exact candidate scope from the immutable journal identity and persists `candidate_started` only when systemd reports it active and its cgroup is populated.
+- `stop_candidate(session)` persists `candidate_stop_intent` before invoking the existing exact-scope quiescer. It persists `candidate_stopped` only after independent empty-cgroup verification. If quiescence fails, the durable stop intent remains for reconciliation.
+
+Neither actor launches a process. They accept no caller-supplied unit names or PIDs and do not perform broad cleanup.
+
+Verification on exact HEAD `a6fbfb737f0ac2aec25218e1d439f95c5542cef1`: Validate standard SUCCESS (321 tests, 7 skipped; Windows finalization lock SUCCESS) and Linux sandbox probe SUCCESS, including live candidate-scope containment/quiescence. The focused suite covers real `LifecycleSession` launch-intent persistence and the start/stop transition ordering. These actors verify lifecycle control only; they do not implement an agent launcher.
 
 No CLI has been selected. No agent launcher, provider credential handling, unrestricted egress, workspace quota, recovery actor, or production readiness is claimed.
