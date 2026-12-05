@@ -85,6 +85,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(helper.read_journal(self.state_dir, "run-update-stale")["state"], "mounted")
         self.assertEqual(stale.read_text(encoding="utf-8"), "stale crash residue")
 
+    @unittest.skipUnless("fork" in multiprocessing.get_all_start_methods(), "requires POSIX fork")
     def test_concurrent_journal_updates_do_not_lose_fields(self):
         initial = {
             "schema_version": 1,
