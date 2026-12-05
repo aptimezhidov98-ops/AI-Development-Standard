@@ -231,6 +231,8 @@ def _open_directory_path(path: Path, create: bool = False) -> int:
                 except FileExistsError:
                     pass
                 next_fd = os.open(part, flags, dir_fd=fd)
+            except OSError as error:
+                raise ValueError("parent directory path contains a symlink or unsafe component") from error
             os.close(fd)
             fd = next_fd
         info = os.fstat(fd)
