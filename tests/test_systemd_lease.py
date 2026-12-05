@@ -108,7 +108,7 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         def no_jobs_message(command, **kwargs):
             if "list-jobs" in command:
                 return subprocess.CompletedProcess(
-                    command, 0, stdout="No jobs running.\\n", stderr=""
+                    command, 0, stdout="No jobs running.\n", stderr=""
                 )
             return original(command, **kwargs)
 
