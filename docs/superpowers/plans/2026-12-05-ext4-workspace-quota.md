@@ -54,12 +54,12 @@
 ### Task 2: Root-owned ext4 image and lifecycle journal
 
 **Files:**
-- Create: `scripts/ext4_workspace_helper.py`
-- Create: `tests/test_ext4_workspace_helper.py`
+- Modify: `scripts/ext4_workspace_helper.py` (partial primitives already exist; lifecycle is not implemented)
+- Modify: `tests/test_ext4_workspace_helper.py`
 - Modify: `.github/workflows/linux-sandbox-probe.yml`
 
 **Interfaces:**
-- Provide explicit operations to create/mount, inspect, freeze, unmount, preserve, and recover an image-backed workspace.
+- Complete the missing lifecycle operations. Current code only provides image creation, journal primitives, basic mount inspection, a path-based loop mount attempt, exact-record unmount validation, and a recovery preflight; it does not yet implement explicit loop ownership, freeze, lease/watchdog, snapshot/restore, or end-to-end recovery.
 - Bind random run token, parent and image device/inode identity, loop device, mount ID/type/source, byte/inode limits, timer identity and lifecycle state in a root-owned journal.
 - Use one root-owned per-run lock shared by finalizer and watchdog; use atomic journal updates with file and parent fsync.
 - Add injectable command/system-root paths for unit tests; real privileged integration tests run only in the Ubuntu 24.04 workflow.
