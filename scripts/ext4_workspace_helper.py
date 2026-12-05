@@ -194,7 +194,9 @@ _CATEGORY_REQUIRED_STATES = {
     "mount": {
         "mounted", "lease_armed", "lease_stop_intent", "lease_stopped",
         "freeze_intent", "frozen", "snapshot_copying", "snapshot_verified",
-        "unmount_intent",
+        "unmount_intent", "unmounted", "loop_detach_intent", "loop_detached",
+        "restore_displace_intent", "workspace_displaced", "restore_publish_intent",
+        "workspace_restored", "cleanup_intent", "complete",
     },
     "lease": {
         "lease_armed", "lease_stop_intent", "lease_stopped", "freeze_intent",
