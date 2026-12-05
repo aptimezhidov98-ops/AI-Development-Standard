@@ -1022,6 +1022,112 @@ def create_image(
         os.close(parent_fd)
 
 
+
+def verify_formatted_image(
+    image: Path,
+    expected_image: dict,
+    inode_limit: int,
+    runner=subprocess.run,
+) -> dict:
+    """Verify ext4 type, exact inode ceiling, and zero reserved blocks on the pinned image."""
+    _require_root()
+    if type(inode_limit) is not int or not 128 <= inode_limit <= 1_000_000:
+        raise ValueError("inode limit must be an integer from 128 to 1000000")
+    image = Path(image)
+    if ".." in image.parts:
+        raise ValueError("backing image path must not contain parent traversal")
+    image = Path(os.path.abspath(os.fspath(image)))
+    parent_fd = _open_directory_path(image.parent)
+    image_fd = None
+    try:
+        image_fd = os.open(
+            image.name,
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_fd,
+        )
+        opened = os.fstat(image_fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError("backing image must be a regular file")
+        if os.geteuid() == 0 and opened.st_uid != 0:
+            raise ValueError("backing image must be root-owned")
+        actual_identity = {
+            "device": opened.st_dev,
+            "inode": opened.st_ino,
+            "size": opened.st_size,
+        }
+        if any(actual_identity[key] != expected_image.get(key) for key in actual_identity):
+            raise ValueError("backing image identity changed before filesystem verification")
+        named = os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+        if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError("backing image path changed before filesystem verification")
+
+        pinned_path = f"/proc/self/fd/{image_fd}"
+        filesystem = _run(
+            ["/usr/sbin/blkid", "-p", "-s", "TYPE", "-o", "value", pinned_path],
+            runner,
+            pass_fds=(image_fd,),
+        ).stdout.strip()
+        if filesystem != "ext4":
+            raise ValueError("backing image does not contain an ext4 filesystem")
+
+        details = _run(
+            ["/usr/sbin/tune2fs", "-l", pinned_path],
+            runner,
+            pass_fds=(image_fd,),
+        ).stdout
+        parsed = {}
+        for label in ("Block count", "Block size", "Inode count", "Reserved block count"):
+            matches = re.findall(
+                rf"(?m)^{re.escape(label)}:\s*(\d+)\s*$", details
+            )
+            if len(matches) != 1:
+                raise ValueError("ext4 metadata is missing or ambiguous: " + label)
+            parsed[label] = int(matches[0])
+        block_count = parsed["Block count"]
+        block_size = parsed["Block size"]
+        inode_count = parsed["Inode count"]
+        reserved_blocks = parsed["Reserved block count"]
+        filesystem_bytes = block_count * block_size
+        if block_count <= 0 or block_size <= 0 or filesystem_bytes > opened.st_size:
+            raise ValueError("ext4 filesystem size is invalid or exceeds the backing image")
+        if inode_count != inode_limit:
+            raise ValueError("ext4 inode count does not match the configured inode limit")
+        if reserved_blocks != 0:
+            raise ValueError("ext4 reserved block count must be zero")
+
+        after = os.fstat(image_fd)
+        if (after.st_dev, after.st_ino, after.st_size) != (
+            opened.st_dev, opened.st_ino, opened.st_size
+        ):
+            raise ValueError("backing image changed during filesystem verification")
+        named_after = os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+        if (named_after.st_dev, named_after.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError("backing image path changed during filesystem verification")
+        check_parent_fd = _open_directory_path(image.parent)
+        try:
+            original_parent = os.fstat(parent_fd)
+            current_parent = os.fstat(check_parent_fd)
+            if (original_parent.st_dev, original_parent.st_ino) != (
+                current_parent.st_dev, current_parent.st_ino
+            ):
+                raise ValueError("backing image parent directory changed during verification")
+        finally:
+            os.close(check_parent_fd)
+
+        return {
+            "filesystem": filesystem,
+            "image_bytes": opened.st_size,
+            "filesystem_bytes": filesystem_bytes,
+            "block_size": block_size,
+            "block_count": block_count,
+            "inode_count": inode_count,
+            "reserved_blocks": reserved_blocks,
+        }
+    finally:
+        if image_fd is not None:
+            os.close(image_fd)
+        os.close(parent_fd)
+
 def inspect_mount(target: Path, record: dict) -> dict:
     return verify_mount_identity(Path("/proc/self/mountinfo").read_text(encoding="utf-8"), record)
 
