@@ -520,3 +520,14 @@
 - Устаревшее упоминание schema v3 в docstring создания журнала исправлено на schema v4.
 - Аудит инструкций показал, что проверка результата уже была обязательной, но не было достаточно явного антициклического протокола для каждого продолжения. В `AI-START-HERE.md`, `AGENTS.md`, `docs/DEVELOPMENT_WORKFLOW.md` и `docs/QUALITY_GATES.md` добавлено обязательное правило сверки текущего GitHub HEAD/PR/CI с контрольной точкой, запрета повторной работы без нового основания, проверки связанных изменений единым набором и обновления checkpoint.
 - Эти изменения относятся к процессу и документации стандарта; новые исполняемые функции не добавлялись. PR #13 остаётся единственным активным Draft PR, base `main`; `main` не изменялась. macOS остаётся вне объёма. Workspace quota не включена и не объявляется реализованной.
+
+
+## 46. Schema v4 compatibility and mount-generation audit — 2026-12-05
+
+- Rechecked the active branch and PR #13 at HEAD `5984fb61a045aa433a111ac1d7f9013c32013015`. The branch still targets `main`; PR #13 remains open and draft. No changes were made to `main`.
+- Both workflows associated with this exact pull-request HEAD completed successfully: Linux sandbox probe run `47516545723` and Validate standard run `47516545719`. All jobs in both runs report SUCCESS, including the complete repository unit-test suite, privileged ext4/loop/watchdog probes, documentation validation, benchmark acceptance, consumer-project tests, and Windows finalization locking.
+- Compatibility behavior is explicitly fail-closed: the journal validator accepts only schema version 4 and tests reject schema versions 1, 2, and 3. No automatic legacy-journal migration is implemented or claimed.
+- The current normative entry points and helper contain no stale schema-v3 references. The mention in this status history (section 45) is historical and records the correction; it is intentionally retained.
+- Mount-generation validation accepts a contiguous, unique history and preserves generation one, but the write path still treats `mount` as write-once and only creates generation one. There is no append-generation operation, remount/recovery transition path, or actor that can safely observe and record later generations. Therefore schema-v4 mount history is not a completed remount/recovery implementation.
+- No partial remount API or lifecycle transition was added: doing so before defining the recovery actor, current-mount identity semantics, loop-device generation binding, and crash reconciliation would weaken the fail-closed boundary.
+- Next implementation stage: specify and test the complete generation-aware recovery contract as one coordinated change (state transitions, immutable generation records, current mount identity, loop attachment relationship, crash reconciliation, and actor integration). Do not enable workspace quota until the full prepare→handoff→finalize→restore and crash-injection matrix passes. macOS remains out of scope.
