@@ -11,6 +11,7 @@ from scripts import process_scope
 from scripts.candidate_scope import candidate_scope_control_group, candidate_scope_unit
 
 
+_HAS_SECURE_DIR_OPEN = process_scope._HAS_SECURE_DIR_OPEN
 _SYSTEMCTL = "/usr/bin/systemctl"
 _MAX_OUTPUT = 64 * 1024
 _COMMAND_TIMEOUT_SECONDS = 10
