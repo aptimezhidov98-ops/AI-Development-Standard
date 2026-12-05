@@ -189,6 +189,20 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(identity["device"], observed["device"])
         self.assertEqual(identity["inode"], observed["inode"])
 
+    def test_image_creation_rejects_parent_traversal(self):
+        image_parent = self.root / "nested"
+        image_parent.mkdir()
+        image = image_parent / ".." / "workspace.img"
+
+        def fake_mkfs(command, check, text, capture_output, pass_fds):
+            pass
+
+        with mock.patch.object(helper.os, "geteuid", side_effect=[0, os.getuid(), os.getuid()]):
+            with self.assertRaisesRegex(ValueError, "parent traversal"):
+                helper.create_image(image, 16 * 1024 * 1024, runner=fake_mkfs)
+
+        self.assertFalse((self.root / "workspace.img").exists())
+
     def test_image_creation_rejects_symlinked_parent_components(self):
         real_parent = self.root / "real-parent"
         real_parent.mkdir()
