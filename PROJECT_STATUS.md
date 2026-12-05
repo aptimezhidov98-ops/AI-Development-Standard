@@ -8,13 +8,14 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный HEAD перед этой записью: `e291f4c7e27eefbb2fe8e3a33f6fa6f78f4905ee`
+- Последний проверенный code HEAD: `52e75e1779cb6fb2451ab0e64b6f15465beed6ef`
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
-- На точном HEAD `e291f4c7e27eefbb2fe8e3a33f6fa6f78f4905ee` все PR-проверки завершились SUCCESS:
-  - Linux sandbox probe (PR): [47566221158](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47566221158)
-  - Validate standard (PR): [47566221153](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47566221153)
-  - Windows finalization lock — SUCCESS в составе Validate standard.
+- На точном code HEAD `52e75e1779cb6fb2451ab0e64b6f15465beed6ef` все PR-проверки завершились SUCCESS:
+  - Linux sandbox probe (PR): [47568796608](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47568796608)
+  - Validate standard (PR): [47568796568](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47568796568)
+  - Validate standard: 287 тестов, 7 пропущены; Windows finalization lock — SUCCESS.
+  - Privileged live candidate-scope probe: detached descendant remained in the exact cgroup after parent exit; exact scope stop and empty-cgroup verification passed.
 - На предыдущем HEAD `5f1ed4357657b2398a83a9c785e91d50953a4679` также успешно прошли Linux sandbox probe, Validate standard и Windows finalization lock.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Эти SHA и статусы — контрольная точка, а не замена новой проверке.
@@ -33,10 +34,11 @@
 
 - Универсальный runner: `scripts/agent_benchmark_generic.py`.
 - `scripts/agent_benchmark_generic.py` содержит действующий Linux Bubblewrap launcher; `scripts/sandbox_backend.py` пока только типизированный контракт и fake для тестов, не production backend.
-- `scripts/process_scope.py` — read-only cgroup-v2 observer для проверенной systemd service scope; он ещё не подключён к candidate lifecycle actor/quiescer.
+- `scripts/process_scope.py` — read-only cgroup-v2 observer с общим hardened reader для exact systemd scope paths; candidate call path использует те же descriptor-relative/no-follow primitives.
+- `scripts/candidate_process_scope.py` — отдельные candidate-scope availability preflight, read-only observer и quiescer. Quiescer требует schema-v6 LifecycleSession с durable stop intent; вызывающий actor обязан держать общий per-run lifecycle lock.
 - Systemd lease inspection/quiescence: `scripts/systemd_lease.py`.
 - Ext4 image, journal, loop/mount primitives: `scripts/ext4_workspace_helper.py`.
-- Candidate scope identity helper: `scripts/candidate_scope.py`; он уже используется при проверке candidate identity в journal schema v6.
+- Candidate scope identity helper: `scripts/candidate_scope.py`; он выводит unit name, `/system.slice/<unit>` cgroup path и Description fingerprint из run ID/token. Raw token не включается в Description.
 - `scripts/workspace_snapshot.py` реализует проверенные inventory/snapshot primitives из первого задания lifecycle plan, но пока не подключён к finalizer/watchdog/recovery. Это не означает, что snapshot/restore lifecycle реализован.
 - Schema v6 candidate lifecycle journal реализован в `scripts/ext4_workspace_helper.py`; строгая schema v5 сохранена отдельно, автоматической миграции v5 → v6 нет.
 - Контракты: [candidate execution](docs/benchmark-runs/CANDIDATE-AGENT-EXECUTION-CONTRACT.md), [schema v6](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md), [ext4 recovery](docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md).
@@ -44,13 +46,24 @@
 
 ## Открытые задачи — не считать выполненными
 
-1. Реализовать отдельный candidate-scope observer/quiescer: exact systemd unit identity, ControlGroup, cgroup-v2 population, pending jobs, unload/race handling и fail-closed поведение.
+1. Observer/quiescer primitives реализованы и прошли live systemd probe. Осталось подключить их к lifecycle actor и watchdog под общим per-run lock.
 2. Создать controller-owned adapter, запускающий внешний CLI-агент в точной candidate scope. Не смешивать её с transient scope baseline/final acceptance команд generic runner.
-3. Подключить observer и adapter к schema-v6 journal и watchdog; проверить launch/stop races и detached descendants.
+3. Подключить adapter и quiescer к schema-v6 journal/watchdog; проверить launch/stop races, collision handling и detached descendants в полном lifecycle.
 4. Реализовать recovery actor и полную crash-injection matrix. До подтверждения quiescence запрещено размонтировать workspace.
 5. Отдельно решить workspace quota. Она сейчас вне текущего этапа и не должна незаметно добавляться в candidate lifecycle work.
 
-Следующий этап: candidate-scope observer/quiescer с TDD и live systemd integration. После изменений — diff, целевые тесты, полный CI на точном новом HEAD и обновление этой контрольной точки.
+Следующий этап: controller-owned adapter и lifecycle integration. Observer/quiescer не считать production-ready до подключения к реальным actor paths и crash matrix.
+
+## Candidate-scope observer/quiescer — 2026-12-05
+
+На code HEAD 52e75e1779cb6fb2451ab0e64b6f15465beed6ef реализованы:
+- Preflight до launch intent: существующий unit, pending job или cgroup path трактуется как collision; существующий scope не принимается за свой.
+- Read-only observation: точный derived unit/ControlGroup, run-bound Description fingerprint, Slice, KillMode, SendSIGKILL, Delegate, systemd jobs, cgroup.events, cgroup.procs и cgroup.threads.
+- Повторная проверка systemd state/jobs после cgroup observation; fail-closed на изменении состояния, symlink, malformed data, missing ancestor, pending job и contradictory population.
+- Quiescer принимает только schema-v6 LifecycleSession с durable candidate_stop_intent/watchdog_candidate_stop_intent; caller обязан удерживать общий per-run lock. После systemctl stop выполняется независимая повторная проверка.
+- Live Ubuntu 24.04 probe: дочерний процесс с новой session пережил завершение родительского процесса, остался в exact candidate cgroup и был остановлен вместе со scope.
+
+Не реализованы: controller-owned adapter/launcher, вызовы observer/quiescer из watchdog/recovery actors, recovery actor, полный crash-injection matrix и workspace quota. Workspace quota остаётся выключенной.
 
 ## CI и оптимизация — 2026-12-05
 
@@ -62,7 +75,7 @@
 
 Изменения проверены на указанном выше точном code/workflow HEAD и CI runs. На этом HEAD live-проверки прошли: ext4 — 2/2, systemd — 1/1; основной набор тестов и Windows finalization lock также прошли. Защитные проверки и сами тесты не удалялись.
 
-Аудит и оптимизация текущего набора модулей, тестов и документации завершены. Следующий этап разработки — candidate-scope observer/quiescer; подтверждённые пункты аудита не открывать повторно без нового основания. Graphify в рабочий процесс не включать.
+Аудит и оптимизация текущего набора модулей, тестов и документации завершены. Следующий этап разработки — candidate-scope observer/quiescer; подтверждённые пункты аудита не открывать повторно без нового основания.
 
 ## Аудит и оптимизация репозитория
 
