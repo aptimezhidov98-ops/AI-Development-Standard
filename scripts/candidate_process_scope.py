@@ -173,8 +173,12 @@ def _validate_systemd_scope(
         raise ValueError("inactive candidate scope has an unexpected substate")
 
     if load_state == "loaded":
-        if set(_PROPERTIES) - properties.keys():
-            raise ValueError("loaded candidate scope omitted required ownership properties")
+        missing = set(_PROPERTIES) - properties.keys()
+        if missing:
+            raise ValueError(
+                "loaded candidate scope omitted required ownership properties: "
+                + ", ".join(sorted(missing))
+            )
         if (
             properties["Description"] != expected_description
             or properties["Type"] != "scope"
