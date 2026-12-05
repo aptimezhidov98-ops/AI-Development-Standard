@@ -452,7 +452,7 @@ def _watchdog_command(
         or not argument
         or any(character.isspace() for character in argument)
         or ";" in argument
-        or "\\x00" in argument
+        or chr(0) in argument
         for argument in arguments
     ):
         raise ValueError("watchdog arguments must be nonempty, single-token strings")
@@ -522,6 +522,8 @@ def _invoke_systemd_run(
     delay_seconds: int,
     runner=subprocess.run,
 ) -> list[str]:
+    if not argv or argv[0] != executable:
+        raise ValueError("watchdog command executable and argv do not match")
     base = lease["service_unit"][:-len(".service")]
     command = [
         _SYSTEMD_RUN,
@@ -684,7 +686,7 @@ def arm_systemd_lease(
     return reconcile_systemd_lease_arm(
         session,
         executable,
-        tuple(argv[1:-4]),
+        tuple(watchdog_arguments),
         delay_seconds=delay_seconds,
         runner=runner,
     )

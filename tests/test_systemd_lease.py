@@ -3,10 +3,13 @@
 import os
 import secrets
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
+from scripts import ext4_workspace_helper as journal_helper
 from scripts import process_scope, systemd_lease
 
 
@@ -349,6 +352,281 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
             )
 
 
+
+
+
+def _create_mounted_v7_journal(state_dir: Path, run_id: str, run_token: str, version: int = 7):
+    record = {
+        "schema_version": version,
+        "run_id": run_id,
+        "run_token": run_token,
+        "created_at": "2026-12-06T00:00:00+00:00",
+        "state": "image_create_intent",
+        "revision": 0,
+        "identity": {
+            "workspace": {
+                "path": "/var/lib/benchmark/workspace",
+                "parent_device": 8,
+                "parent_inode": 100,
+            },
+            "image": {
+                "path": "/var/lib/benchmark/run.img",
+                "parent_device": 8,
+                "parent_inode": 101,
+                "device": None,
+                "inode": None,
+                "size": None,
+                "byte_limit": 67108864,
+                "inode_limit": 1024,
+            },
+            "loop": None,
+            "mount_history": [],
+            "current_mount": None,
+            "lease": None,
+            "snapshot": None,
+            "displaced": None,
+        },
+    }
+    if version in {6, 7}:
+        record["identity"]["candidate"] = None
+    journal_helper.write_journal(state_dir, run_id, record)
+    journal_helper.transition_journal(
+        state_dir, run_id, "image_create_intent", "image_created",
+        {"image": {"device": 8, "inode": 1234, "size": 67108864}},
+    )
+    journal_helper.transition_journal(
+        state_dir, run_id, "image_created", "filesystem_format_intent"
+    )
+    journal_helper.transition_journal(
+        state_dir, run_id, "filesystem_format_intent", "filesystem_formatted"
+    )
+    loop = {
+        "path": "/dev/loop7", "major": 7, "minor": 7,
+        "backing_device": 8, "backing_inode": 1234,
+        "offset": 0, "size_limit": 67108864,
+    }
+    journal_helper.transition_journal(
+        state_dir, run_id, "filesystem_formatted", "loop_attach_intent"
+    )
+    journal_helper.transition_journal(
+        state_dir, run_id, "loop_attach_intent", "loop_attached", {"loop": loop}
+    )
+    journal_helper.transition_journal(
+        state_dir, run_id, "loop_attached", "mount_intent"
+    )
+    journal_helper.record_initial_mount(state_dir, run_id, {
+        "mount_id": "42",
+        "target": "/var/lib/benchmark/workspace",
+        "filesystem": "ext4",
+        "source": "/dev/loop7",
+        "major": 7,
+        "minor": 7,
+        "mount_namespace_device": 1,
+        "mount_namespace_inode": 2,
+    })
+
+
+class FakeLeaseArmRunner:
+    def __init__(
+        self, session, *, timer_load="not-found", service_load="not-found",
+        fail_systemd_run=False,
+    ):
+        self.session = session
+        self.timer_load = timer_load
+        self.service_load = service_load
+        self.fail_systemd_run = fail_systemd_run
+        self.systemd_run_commands = []
+        self.state_at_systemd_run = None
+        self.systemctl_commands = []
+
+    def __call__(self, command, **kwargs):
+        if command[0] == systemd_lease._SYSTEMCTL:
+            self.systemctl_commands.append(command)
+            if "--property=LoadState" in command:
+                unit = command[-1]
+                load_state = (
+                    self.timer_load if unit.endswith(".timer") else self.service_load
+                )
+                return subprocess.CompletedProcess(
+                    command, 0, stdout=load_state + "\\n", stderr=""
+                )
+            if "list-jobs" in command:
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="No jobs running.\\n", stderr=""
+                )
+            raise AssertionError("unexpected systemctl command")
+        if command[0] == systemd_lease._SYSTEMD_RUN:
+            self.systemd_run_commands.append(command)
+            self.state_at_systemd_run = self.session.read()
+            return subprocess.CompletedProcess(
+                command,
+                1 if self.fail_systemd_run else 0,
+                stdout="",
+                stderr="failed" if self.fail_systemd_run else "",
+            )
+        raise AssertionError("unexpected command")
+
+
+class SystemdLeaseLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="systemd-lease-lifecycle-")
+        self.root = Path(self.temp.name)
+        self.state_dir = self.root / "state"
+        self.state_dir.mkdir(mode=0o700)
+        self.run_id = "lease-arm-unit"
+        self.run_token = "c" * 64
+        _create_mounted_v7_journal(
+            self.state_dir, self.run_id, self.run_token, version=7
+        )
+        self.watchdog_script = self.root / "watchdog.py"
+        self.watchdog_script.write_text("pass\\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make_intent(self, session):
+        lease = systemd_lease.systemd_lease_identity(self.run_id, self.run_token)
+        session.transition("mounted", "lease_arm_intent", {"lease": lease})
+        return lease
+
+    def test_unit_pair_is_deterministically_bound_to_run_id_and_token(self):
+        lease = systemd_lease.systemd_lease_identity(self.run_id, self.run_token)
+        self.assertEqual(lease["timer_unit"], f"benchmark-watchdog-{self.run_id}-{self.run_token}.timer")
+        self.assertEqual(lease["service_unit"], f"benchmark-watchdog-{self.run_id}-{self.run_token}.service")
+        self.assertEqual(lease["timer_trigger"], lease["service_unit"])
+        self.assertEqual(lease["run_token"], self.run_token)
+
+    def test_arm_persists_intent_before_systemd_run_and_verifies_readback(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            runner = FakeLeaseArmRunner(session)
+            observation = {
+                "timer": {"active_state": "active"},
+                "service": {"active_state": "inactive"},
+                "pending_jobs": [],
+            }
+            with mock.patch.object(
+                systemd_lease, "inspect_systemd_lease", return_value=observation
+            ) as inspect:
+                result = systemd_lease.arm_systemd_lease(
+                    session,
+                    sys.executable,
+                    (str(self.watchdog_script),),
+                    delay_seconds=3600,
+                    runner=runner,
+                )
+            self.assertEqual(runner.state_at_systemd_run["state"], "lease_arm_intent")
+            self.assertEqual(
+                runner.state_at_systemd_run["identity"]["lease"],
+                systemd_lease.systemd_lease_identity(self.run_id, self.run_token),
+            )
+            self.assertEqual(result["journal"]["state"], "lease_armed")
+            self.assertEqual(result["journal"]["revision"], 9)
+            self.assertEqual(result["observation"], observation)
+            self.assertEqual(len(runner.systemd_run_commands), 1)
+            command = runner.systemd_run_commands[0]
+            self.assertIn(f"--unit=benchmark-watchdog-{self.run_id}-{self.run_token}", command)
+            self.assertIn("--on-active=3600s", command)
+            self.assertIn("--property=User=root", command)
+            self.assertIn("--property=Group=root", command)
+            self.assertEqual(inspect.call_count, 1)
+
+    def test_preflight_collision_leaves_mounted_journal_unchanged(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            before = session.read()
+            runner = FakeLeaseArmRunner(session, timer_load="loaded")
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                systemd_lease.arm_systemd_lease(
+                    session, sys.executable, (str(self.watchdog_script),), runner=runner
+                )
+            self.assertEqual(session.read(), before)
+            self.assertEqual(runner.systemd_run_commands, [])
+
+    def test_systemd_run_failure_leaves_durable_arm_intent_for_reconciliation(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            runner = FakeLeaseArmRunner(session, fail_systemd_run=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                systemd_lease.arm_systemd_lease(
+                    session, sys.executable, (str(self.watchdog_script),), runner=runner
+                )
+            self.assertEqual(session.read()["state"], "lease_arm_intent")
+            self.assertIsNotNone(session.read()["identity"]["lease"])
+
+    def test_runtime_readback_mismatch_leaves_durable_arm_intent(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            runner = FakeLeaseArmRunner(session)
+            mismatch = {
+                "timer": {"active_state": "inactive"},
+                "service": {"active_state": "inactive"},
+                "pending_jobs": [],
+            }
+            with mock.patch.object(
+                systemd_lease, "inspect_systemd_lease", return_value=mismatch
+            ):
+                with self.assertRaisesRegex(RuntimeError, "exact armed state"):
+                    systemd_lease.arm_systemd_lease(
+                        session, sys.executable, (str(self.watchdog_script),), runner=runner
+                    )
+            self.assertEqual(session.read()["state"], "lease_arm_intent")
+
+    def test_reconcile_confirms_existing_exact_pair_without_recreating_it(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            lease = self.make_intent(session)
+            runner = FakeLeaseArmRunner(
+                session, timer_load="loaded", service_load="loaded"
+            )
+            observation = {
+                "timer": {"active_state": "active"},
+                "service": {"active_state": "inactive"},
+                "pending_jobs": [],
+            }
+            with mock.patch.object(
+                systemd_lease, "inspect_systemd_lease", return_value=observation
+            ):
+                result = systemd_lease.reconcile_systemd_lease_arm(
+                    session, sys.executable, (str(self.watchdog_script),), runner=runner
+                )
+            self.assertEqual(result["journal"]["state"], "lease_armed")
+            self.assertEqual(result["journal"]["identity"]["lease"], lease)
+            self.assertEqual(runner.systemd_run_commands, [])
+
+    def test_reconcile_rejects_partial_pair_and_preserves_intent(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            self.make_intent(session)
+            runner = FakeLeaseArmRunner(session, timer_load="loaded", service_load="not-found")
+            with self.assertRaisesRegex(ValueError, "only partially present"):
+                systemd_lease.reconcile_systemd_lease_arm(
+                    session, sys.executable, (str(self.watchdog_script),), runner=runner
+                )
+            self.assertEqual(session.read()["state"], "lease_arm_intent")
+            self.assertEqual(runner.systemd_run_commands, [])
+
+    def test_reconcile_rejects_non_derived_lease_identity(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            lease = systemd_lease.systemd_lease_identity(self.run_id, self.run_token)
+            lease["timer_unit"] = "unrelated.timer"
+            lease["service_unit"] = "unrelated.service"
+            lease["timer_trigger"] = "unrelated.service"
+            session.transition("mounted", "lease_arm_intent", {"lease": lease})
+            runner = FakeLeaseArmRunner(session)
+            with self.assertRaisesRegex(ValueError, "exact derived unit-pair"):
+                systemd_lease.reconcile_systemd_lease_arm(
+                    session, sys.executable, (str(self.watchdog_script),), runner=runner
+                )
+            self.assertEqual(session.read()["state"], "lease_arm_intent")
+
+    def test_invalid_delay_fails_before_preflight_or_journal_mutation(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            before = session.read()
+            runner = FakeLeaseArmRunner(session)
+            with self.assertRaisesRegex(ValueError, "60 seconds to 7 days"):
+                systemd_lease.arm_systemd_lease(
+                    session, sys.executable, (str(self.watchdog_script),),
+                    delay_seconds=0, runner=runner,
+                )
+            self.assertEqual(session.read(), before)
+            self.assertEqual(runner.systemctl_commands, [])
+
+
 class SystemdLeaseIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(
         os.name == "posix"
@@ -463,6 +741,65 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     timeout=15,
                 )
 
+
+
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "geteuid")
+        and os.geteuid() == 0
+        and Path("/usr/bin/systemctl").exists()
+        and Path("/usr/bin/systemd-run").exists(),
+        "requires root and a systemd system manager",
+    )
+    def test_real_systemd_lease_arm_actor_persists_intent_and_quiesces_exact_pair(self):
+        manager = subprocess.run(
+            ["/usr/bin/systemctl", "--system", "show-environment"],
+            check=False, text=True, capture_output=True, timeout=10,
+        )
+        if manager.returncode != 0:
+            self.skipTest("systemd system manager is unavailable")
+
+        run_id = f"lease-arm-probe-{os.getpid()}-{secrets.token_hex(4)}"
+        run_token = secrets.token_hex(32)
+        with tempfile.TemporaryDirectory(prefix="systemd-lease-arm-live-") as directory:
+            root = Path(directory)
+            state_dir = root / "state"
+            state_dir.mkdir(mode=0o700)
+            script = root / "watchdog_probe.py"
+            script.write_text("import time\\ntime.sleep(30)\\n", encoding="utf-8")
+            _create_mounted_v7_journal(state_dir, run_id, run_token)
+            lease = systemd_lease.systemd_lease_identity(run_id, run_token)
+            expected_executable = os.path.realpath(sys.executable)
+            expected_argv = [
+                expected_executable, str(script),
+                "--run-id", run_id, "--run-token", run_token,
+            ]
+            try:
+                with journal_helper.lifecycle_session(state_dir, run_id) as session:
+                    armed = systemd_lease.arm_systemd_lease(
+                        session, sys.executable, (str(script),), delay_seconds=3600
+                    )
+                    self.assertEqual(armed["journal"]["state"], "lease_armed")
+                    self.assertEqual(armed["journal"]["identity"]["lease"], lease)
+                    self.assertEqual(armed["observation"]["timer"]["active_state"], "active")
+                    self.assertEqual(armed["observation"]["service"]["active_state"], "inactive")
+
+                    session.transition("lease_armed", "lease_stop_intent")
+                    quiesced = systemd_lease.quiesce_systemd_lease(
+                        lease, run_id, expected_executable, expected_argv
+                    )
+                    self.assertEqual(quiesced["timer"]["active_state"], "inactive")
+                    self.assertEqual(quiesced["service"]["active_state"], "inactive")
+                    session.transition("lease_stop_intent", "lease_stopped")
+                    self.assertEqual(session.read()["state"], "lease_stopped")
+            finally:
+                subprocess.run(
+                    [
+                        "/usr/bin/systemctl", "--system", "stop",
+                        lease["timer_unit"], lease["service_unit"],
+                    ],
+                    check=False, text=True, capture_output=True, timeout=15,
+                )
 
 if __name__ == "__main__":
     unittest.main()
