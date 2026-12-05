@@ -109,13 +109,10 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 helper.transition_journal(
                     state_dir, run_id, "loop_attached", "mount_intent"
                 )
-                mounted = helper.mount_image(
-                    image,
-                    target,
-                    {"image": image_identity, "workspace": workspace_identity},
-                    attachment,
+                mounted_journal = helper.mount_image_and_record(
+                    state_dir, run_id, image, target, attachment
                 )
-                helper.record_initial_mount(state_dir, run_id, mounted)
+                mounted = mounted_journal["identity"]["mount_history"][-1]
                 helper.transition_journal(
                     state_dir, run_id, "mounted", "lease_arm_intent",
                     {"lease": lease},
@@ -223,8 +220,12 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     except ValueError as error:
                         if str(error) != "mount target remains occupied after unmount":
                             raise
+                        mount_record = {
+                            key: mounted[key]
+                            for key in ("mount_id", "target", "filesystem", "source", "major", "minor")
+                        }
                         helper.unmount_exact(
-                            target, {"mount": mounted, "workspace": workspace_identity}
+                            target, {"mount": mount_record, "workspace": workspace_identity}
                         )
                 if attachment is not None:
                     helper.detach_loop_device(attachment, image_identity)
