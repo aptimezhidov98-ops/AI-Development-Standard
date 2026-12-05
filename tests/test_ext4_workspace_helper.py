@@ -77,15 +77,12 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(journal.read_bytes(), before)
         self.assertEqual(helper.read_journal(self.state_dir, "run-no-clobber"), original)
 
-    def test_schema_v1_unknown_keys_and_malformed_nested_identity_are_rejected(self):
-        legacy = self.initial_record()
-        legacy["schema_version"] = 1
-        with self.assertRaisesRegex(ValueError, "unsupported journal schema"):
-            helper._validate_journal(legacy)
-        boolean_version = self.initial_record()
-        boolean_version["schema_version"] = True
-        with self.assertRaisesRegex(ValueError, "unsupported journal schema"):
-            helper._validate_journal(boolean_version)
+    def test_unsupported_schema_versions_unknown_keys_and_malformed_identity_are_rejected(self):
+        for version in (1, 2, 3, True):
+            unsupported = self.initial_record()
+            unsupported["schema_version"] = version
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, "unsupported journal schema"):
+                helper._validate_journal(unsupported)
         unknown = self.initial_record()
         unknown["unexpected"] = True
         with self.assertRaisesRegex(ValueError, "invalid journal fields"):
@@ -94,6 +91,13 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         malformed["identity"]["workspace"]["extra"] = "not-allowed"
         with self.assertRaisesRegex(ValueError, "invalid workspace identity fields"):
             helper._validate_journal(malformed)
+
+    def test_journal_state_must_be_a_string_before_membership_validation(self):
+        for invalid_state in (None, [], {}):
+            record = self.initial_record()
+            record["state"] = invalid_state
+            with self.subTest(invalid_state=invalid_state), self.assertRaisesRegex(ValueError, "invalid journal lifecycle state"):
+                helper._validate_journal(record)
 
     def test_initial_journal_requires_exact_run_id_and_initial_state(self):
         with self.assertRaisesRegex(ValueError, "initial journal"):
@@ -421,6 +425,13 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             invalid_generation = json.loads(json.dumps(record))
             invalid_generation["identity"]["mount_history"][0][field] = invalid_value
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "invalid mount generation identity"):
+                helper._validate_journal(invalid_generation)
+
+        for invalid_mount_id in ("0", "00", "٤٢"):
+            invalid_generation = json.loads(json.dumps(record))
+            invalid_generation["identity"]["mount"]["mount_id"] = invalid_mount_id
+            invalid_generation["identity"]["mount_history"][0]["mount_id"] = invalid_mount_id
+            with self.subTest(mount_id=invalid_mount_id), self.assertRaisesRegex(ValueError, "invalid mount generation ID"):
                 helper._validate_journal(invalid_generation)
 
         invalid_container = json.loads(json.dumps(record))
