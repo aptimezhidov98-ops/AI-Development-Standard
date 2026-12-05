@@ -1,0 +1,35 @@
+"""Deterministic identity helpers for controller-owned candidate systemd scopes."""
+
+from __future__ import annotations
+
+import re
+
+
+_RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+_RUN_TOKEN = re.compile(r"^[0-9a-f]{64}$")
+_SCOPE_UNIT = re.compile(r"^[A-Za-z0-9:_.@-]+\.scope$")
+_SYSTEMD_UNIT_NAME_MAX_BYTES = 255
+
+
+def candidate_scope_unit(run_id: str, run_token: str) -> str:
+    """Derive the only permitted candidate scope unit from a journal identity.
+
+    The random 256-bit run token prevents cross-run name reuse. The function
+    deliberately accepts no caller-supplied unit name, PID, or workspace path.
+    """
+    if (
+        not isinstance(run_id, str)
+        or not _RUN_ID.fullmatch(run_id)
+        or run_id in {".", ".."}
+    ):
+        raise ValueError("invalid run identifier")
+    if not isinstance(run_token, str) or not _RUN_TOKEN.fullmatch(run_token):
+        raise ValueError("invalid run token")
+
+    unit = f"agent-candidate-{run_id}-{run_token}.scope"
+    if (
+        len(unit.encode("utf-8")) > _SYSTEMD_UNIT_NAME_MAX_BYTES
+        or not _SCOPE_UNIT.fullmatch(unit)
+    ):
+        raise ValueError("derived candidate scope unit name is invalid")
+    return unit
