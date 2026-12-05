@@ -155,7 +155,8 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "permits manual start"):
             systemd_lease.inspect_systemd_lease(
-                LEASE, RUN_ID, EXECUTABLE, ARGV, runner=manual_start_allowed
+                LEASE, RUN_ID, EXECUTABLE, ARGV,
+                runner=manual_start_allowed, require_timer_only_start=True,
             )
 
     def test_inspection_accepts_empty_control_group_only_for_inactive_service(self):
@@ -814,6 +815,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                         "--quiet",
                         f"--unit={unit_base}",
                         "--on-active=1h",
+                        "--property=RefuseManualStart=yes",
                         *expected_argv,
                     ],
                     check=True,
