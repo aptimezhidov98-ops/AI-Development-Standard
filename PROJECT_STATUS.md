@@ -511,3 +511,12 @@
 - Hosted Ubuntu 24.04 CI passed on commit `dc2b8aec6f1ca6d0e9b3ab4086710dfc0cd5036b`: 26 focused sandbox tests, 134 full repository tests, Windows finalization fail-closed validation, ext4 quota probe, and ext4 watchdog/recovery probe.
 - This remains a capability/security probe in the workflow; the benchmark runner does not yet create or own ext4 workspace images. Production lifecycle integration, root-owned helper installation, shared lock, journal, freeze/snapshot/restore, crash recovery and retention are still open.
 - Continue only on PR #13 / `feat/linux-bwrap-runner-integration`; PR #11/#12 remain frozen. macOS remains out of scope.
+
+
+## 45. Schema v4 validation hardening and continuous-verification rule — 2026-12-05
+
+- На commit `fe12b06073da9034945a81189bdc2c7999ccdf26` завершились успешно оба Linux sandbox workflow (push и pull request), включая полный repository unit-test suite и привилегированные ext4/loop/watchdog probes; `Validate standard` также завершился SUCCESS, включая documentation validation и Windows finalization locking.
+- Schema v4 journal validation ужесточена: mount ID теперь принимает только положительную ASCII decimal запись без ведущих нулей; lifecycle state проверяет строковый тип до проверки допустимого значения. Добавлены негативные тесты для schema v1/v2/v3, некорректных типов state и mount ID.
+- Устаревшее упоминание schema v3 в docstring создания журнала исправлено на schema v4.
+- Аудит инструкций показал, что проверка результата уже была обязательной, но не было достаточно явного антициклического протокола для каждого продолжения. В `AI-START-HERE.md`, `AGENTS.md`, `docs/DEVELOPMENT_WORKFLOW.md` и `docs/QUALITY_GATES.md` добавлено обязательное правило сверки текущего GitHub HEAD/PR/CI с контрольной точкой, запрета повторной работы без нового основания, проверки связанных изменений единым набором и обновления checkpoint.
+- Эти изменения относятся к процессу и документации стандарта; новые исполняемые функции не добавлялись. PR #13 остаётся единственным активным Draft PR, base `main`; `main` не изменялась. macOS остаётся вне объёма. Workspace quota не включена и не объявляется реализованной.
