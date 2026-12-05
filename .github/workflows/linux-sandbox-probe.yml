@@ -594,19 +594,32 @@ jobs:
           trap cleanup EXIT
 
           sudo python3 - "$image" <<'PY'
+          import subprocess
           import sys
           from pathlib import Path
 
           from scripts.ext4_workspace_helper import create_image
 
           image = Path(sys.argv[1])
-          identity = create_image(image, 64 * 1024 * 1024)
+          inode_limit = 1024
+          identity = create_image(image, 64 * 1024 * 1024, inode_limit=inode_limit)
           info = image.stat()
           assert info.st_dev == identity["device"], (info.st_dev, identity)
           assert info.st_ino == identity["inode"], (info.st_ino, identity)
           assert info.st_size == 64 * 1024 * 1024, info.st_size
-          print("PASS: helper created and formatted the pinned image inode")
-          print(f"device={info.st_dev}; inode={info.st_ino}; size={info.st_size}")
+
+          details = subprocess.run(
+              ["/usr/sbin/tune2fs", "-l", str(image)],
+              check=True, capture_output=True, text=True,
+          ).stdout
+          actual_inode_count = next(
+              int(line.split(":", 1)[1].strip())
+              for line in details.splitlines()
+              if line.startswith("Inode count:")
+          )
+          assert actual_inode_count == inode_limit, (actual_inode_count, inode_limit)
+          print("PASS: helper created the pinned ext4 image with the configured inode ceiling")
+          print(f"device={info.st_dev}; inode={info.st_ino}; size={info.st_size}; inodes={actual_inode_count}")
           PY
 
           filesystem_type=$(sudo /usr/sbin/blkid -p -s TYPE -o value "$image")
