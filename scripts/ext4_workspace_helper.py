@@ -884,11 +884,20 @@ def _run(command: list[str], runner=subprocess.run, pass_fds: tuple[int, ...] = 
     return runner(command, **kwargs)
 
 
-def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
+def create_image(
+    image: Path,
+    image_bytes: int,
+    runner=subprocess.run,
+    inode_limit: int | None = None,
+) -> dict:
     if os.geteuid() != 0:
         raise PermissionError("ext4 workspace operations require root")
     if not isinstance(image_bytes, int) or isinstance(image_bytes, bool) or not 16 * 1024 * 1024 <= image_bytes <= 16 * 1024 * 1024 * 1024:
         raise ValueError("image size must be between 16 MiB and 16 GiB")
+    if inode_limit is None:
+        inode_limit = max(128, image_bytes // (1024 * 1024))
+    if type(inode_limit) is not int or not 128 <= inode_limit <= 1_000_000:
+        raise ValueError("inode limit must be an integer from 128 to 1000000")
     image = Path(image)
     if ".." in image.parts:
         raise ValueError("backing image path must not contain parent traversal")
@@ -919,7 +928,7 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
         # Pass the already-open inode to mkfs. Re-resolving the pathname in
         # the child would permit a rename/replacement race to format another file.
         _run(
-            ["/usr/sbin/mkfs.ext4", "-F", "-N", str(max(128, image_bytes // (1024 * 1024))), "-m", "0", f"/proc/self/fd/{fd}"],
+            ["/usr/sbin/mkfs.ext4", "-F", "-N", str(inode_limit), "-m", "0", f"/proc/self/fd/{fd}"],
             runner,
             pass_fds=(fd,),
         )

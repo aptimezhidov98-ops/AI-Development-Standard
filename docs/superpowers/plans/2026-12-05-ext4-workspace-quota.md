@@ -260,3 +260,11 @@ This design checkpoint is superseded in part by the implementation checkpoints b
 - Existing durable ext4 watchdog and persistence probes passed.
 
 **Remaining limitation:** The mount/unmount primitives are still not orchestrated by prepare/finalizer/watchdog/recovery under the shared lifecycle lock. The pathname used for `umount2` is anchored to a pinned, root-controlled parent directory; this does not protect against a concurrent privileged root actor changing that directory. Full lifecycle intents, crash reconciliation, freeze/snapshot/restore, and rollout remain unfinished. No workspace quota is enabled.
+
+
+### Task 3 primitive checkpoint — explicit ext4 inode ceiling
+
+- `create_image()` now accepts an explicit `inode_limit` and passes it to `mkfs.ext4 -N`; reserved blocks remain zero via `-m 0`.
+- Explicit inode limits are validated as integers from 128 through 1,000,000. Existing callers that omit the parameter retain the previous size-derived default for compatibility.
+- Added tests proving the configured count reaches mkfs and invalid limits fail before image creation.
+- This is only a formatting primitive. The generic runner does not yet create or mount ext4 workspaces, and quota settings are not enabled in profiles. Prepare/handoff integration, shared lifecycle locking across actors, lease/watchdog, snapshot/restore, and crash recovery remain open.

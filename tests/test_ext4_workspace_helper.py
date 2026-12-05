@@ -339,6 +339,32 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(identity["device"], observed["device"])
         self.assertEqual(identity["inode"], observed["inode"])
 
+    def test_mkfs_uses_configured_inode_limit(self):
+        image = self.root / "configured-inodes.img"
+        observed = {}
+
+        def inspect_mkfs(command, check, text, capture_output, pass_fds):
+            self.assertIn("-N", command)
+            observed["inode_limit"] = command[command.index("-N") + 1]
+            self.assertIn("-m", command)
+            self.assertEqual(command[command.index("-m") + 1], "0")
+
+        with mock.patch.object(helper.os, "geteuid", side_effect=[0, os.getuid(), os.getuid()]):
+            helper.create_image(
+                image, 64 * 1024 * 1024, runner=inspect_mkfs, inode_limit=4096
+            )
+
+        self.assertEqual(observed["inode_limit"], "4096")
+
+    def test_mkfs_rejects_invalid_inode_limits(self):
+        for invalid in (True, 0, 127, 1_000_001, "4096"):
+            with self.subTest(invalid=invalid):
+                image = self.root / f"invalid-inodes-{str(invalid)}.img"
+                with mock.patch.object(helper.os, "geteuid", return_value=0):
+                    with self.assertRaisesRegex(ValueError, "inode limit"):
+                        helper.create_image(image, 16 * 1024 * 1024, inode_limit=invalid)
+                self.assertFalse(image.exists())
+
     def test_image_creation_rejects_parent_traversal(self):
         image_parent = self.root / "nested"
         image_parent.mkdir()
