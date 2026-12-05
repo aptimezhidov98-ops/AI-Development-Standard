@@ -638,7 +638,7 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             self.assertEqual(len(runner.systemd_run_commands), 1)
             command = runner.systemd_run_commands[0]
             self.assertIn(f"--unit=benchmark-watchdog-{self.run_id}-{self.run_token}", command)
-            self.assertIn("--on-active=3600s", command)
+            self.assertIn("--timer-property=OnActiveSec=3600s", command)
             self.assertIn("--property=User=root", command)
             self.assertIn("--property=Group=root", command)
             self.assertIn("--timer-property=RemainAfterElapse=yes", command)
