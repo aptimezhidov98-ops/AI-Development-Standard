@@ -307,6 +307,9 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
         raise PermissionError("ext4 workspace operations require root")
     if not isinstance(image_bytes, int) or isinstance(image_bytes, bool) or not 16 * 1024 * 1024 <= image_bytes <= 16 * 1024 * 1024 * 1024:
         raise ValueError("image size must be between 16 MiB and 16 GiB")
+    image = Path(image)
+    if ".." in image.parts:
+        raise ValueError("backing image path must not contain parent traversal")
     image = Path(os.path.abspath(os.fspath(image)))
     if image.name in {"", ".", ".."}:
         raise ValueError("invalid backing image name")
