@@ -29,7 +29,7 @@ For schema-v5-compatible identity derivation, the candidate scope unit name is d
 - The random run token makes names unique across runs; an already-loaded unit with the derived name is a collision and must fail closed, never be adopted.
 - The exact unit name and its expected cgroup path are derived independently by the controller and watchdog from the same journal identity. A PID, process name, workspace path, or generic runner scope name is not an acceptable substitute.
 
-This derivation avoids adding a redundant unit-name field to schema v5. It does **not** by itself prove the lifecycle state of a launch. Before implementation is complete, the journal state machine must durably distinguish launch intent, verified scope ownership/activation, and verified quiescence. If the existing append-only journal operations cannot represent those transitions without weakening current invariants, introduce an explicit schema-version bump; never add an unrecognized field or reinterpret schema v5 silently.
+The candidate unit is derived from the run ID/token and stored as a checked immutable binding in the schema-v6 candidate identity. Schema v5 cannot represent launch intent, verified activation, or verified quiescence and remains a separate legacy format. See docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md for the exact v6 fields, transitions, watchdog gate, crash interpretation, and v5 compatibility policy.
 
 ## 3. Controller-owned adapter boundary
 
@@ -94,3 +94,10 @@ The watchdog's own service scope and the candidate agent scope are two distinct 
 - a live Ubuntu 24.04 systemd integration probe proving the external child and detached descendants are contained and the exact scope can be quiesced.
 
 Do not enable workspace quota or claim end-to-end recovery until these tests, actor integration, and the full crash-injection matrix pass on the exact candidate HEAD.
+
+## 7. Implemented journal boundary (schema v6)
+
+The journal now has an explicit v6 format for candidate-enabled runs. It adds a write-once candidate identity (derived scope unit, canonical argv digest, adapter ID, and launch-intent revision) and explicit launch/start/stop/quiescence states. The watchdog path has separate candidate-stop intent and verified-stopped states; an existing candidate identity blocks direct watchdog unmount.
+
+Schema v5 remains strict and readable as a legacy format, but cannot enter candidate lifecycle states. New candidate-enabled runs must be created as schema v6. No automatic migration is performed. This journal implementation does not itself launch or stop a process: the controller adapter and independent candidate-scope observer must supply the external evidence before advancing these states.
+
