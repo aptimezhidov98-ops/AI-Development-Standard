@@ -494,10 +494,12 @@ class FakeLeaseArmRunner:
                     command, 0, stdout=load_state + "\n", stderr=""
                 )
             if "set-property" in command:
-                self.assertEqual(
-                    command[-2:],
-                    [self.session.read()["identity"]["lease"]["timer_unit"], "RemainAfterElapse=yes"],
-                )
+                expected = [
+                    self.session.read()["identity"]["lease"]["timer_unit"],
+                    "RemainAfterElapse=yes",
+                ]
+                if command[-2:] != expected:
+                    raise AssertionError("runtime timer-retention request is not journal-bound")
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             if "list-jobs" in command:
                 output = (
