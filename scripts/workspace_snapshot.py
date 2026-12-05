@@ -31,6 +31,7 @@ _WRITE_FLAGS = (
     | getattr(os, "O_CLOEXEC", 0)
     | getattr(os, "O_NOFOLLOW", 0)
 )
+_HAS_DIR_FD_OPEN = os.open in getattr(os, "supports_dir_fd", set())
 
 
 def _canonical_existing_directory(path: Path) -> Path:
@@ -53,7 +54,7 @@ def _open_directory(path: Path) -> int:
     if not (
         getattr(os, "O_DIRECTORY", 0)
         and getattr(os, "O_NOFOLLOW", 0)
-        and os.open in getattr(os, "supports_dir_fd", set())
+        and _HAS_DIR_FD_OPEN
     ):
         raise RuntimeError("no-follow descriptor-relative directory opens are unavailable")
 
