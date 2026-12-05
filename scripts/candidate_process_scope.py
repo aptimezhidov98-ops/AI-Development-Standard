@@ -188,7 +188,7 @@ def _validate_systemd_scope(
             active_state != "inactive"
             or sub_state != "dead"
             or control_group != ""
-            or properties["Description"] != ""
+            or properties["Description"] not in {"", unit}
             or properties["Type"] != ""
             or properties["Slice"] != ""
         ):
