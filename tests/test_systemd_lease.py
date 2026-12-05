@@ -495,9 +495,11 @@ class FakeLeaseArmRunner:
                 )
             if "edit" in command:
                 expected_unit = self.session.read()["identity"]["lease"]["timer_unit"]
+                editor = kwargs.get("env", {}).get("SYSTEMD_EDITOR", "")
                 if (
                     command[-1] != expected_unit
-                    or kwargs.get("input") != "[Timer]\nRemainAfterElapse=yes\n"
+                    or "--drop-in=retain-after-elapse.conf" not in command
+                    or not editor.startswith("/bin/cp /run/.watchdog-retain-timer-")
                 ):
                     raise AssertionError("runtime timer-retention drop-in is not journal-bound")
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -649,7 +651,7 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             self.assertIn("--timer-property=OnActiveSec=3600s", command)
             self.assertIn("--property=User=root", command)
             self.assertIn("--property=Group=root", command)
-            self.assertIn("--timer-property=RemainAfterElapse=yes", command)
+            self.assertTrue(any("edit" in item and item[-1] == LEASE["timer_unit"] for item in runner.systemctl_commands))
             self.assertEqual(inspect.call_count, 1)
 
     def test_preflight_collision_leaves_mounted_journal_unchanged(self):
@@ -865,14 +867,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     timeout=10,
                 )
                 print("systemd lease timer diagnostic:", timer_diagnostic.stdout.strip())
-                subprocess.run(
-                    [
-                        "/usr/bin/systemctl", "--system", "edit", "--runtime", "--stdin",
-                        timer_unit,
-                    ],
-                    input="[Timer]\nRemainAfterElapse=yes\n",
-                    check=True, text=True, capture_output=True, timeout=10,
-                )
+                systemd_lease._retain_elapsed_timer(lease)
                 diagnostic = subprocess.run(
                     [
                         "/usr/bin/systemctl", "--system", "show", "--no-pager",
