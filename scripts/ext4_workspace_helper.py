@@ -269,11 +269,11 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
         raise ValueError("backing image destination must be absent")
     image.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(image, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    created = os.fstat(fd)
+    created_identity = {"device": created.st_dev, "inode": created.st_ino}
     try:
         os.ftruncate(fd, image_bytes)
         os.fsync(fd)
-        created = os.fstat(fd)
-        created_identity = {"device": created.st_dev, "inode": created.st_ino}
         # Pass the already-open inode to mkfs. Re-resolving the pathname in
         # the child would permit a rename/replacement race to format another file.
         _run(
