@@ -128,11 +128,28 @@ A negative or unknown answer to any security-boundary question blocks production
 
 ## 8. Implementation sequence
 
-1. Implement and test the vendor-neutral controller adapter interface and immutable launch specification; no external process launch in this step.
-2. Select one CLI and document its supported non-interactive mode, tool execution mechanism, authentication model, and network requirements from current primary documentation.
-3. Implement its adapter only if the credential, tool-execution, network, and workspace gates can be proven.
-4. Add lifecycle actor integration with crash-window tests around every journal write and systemd side effect.
-5. Wire watchdog and recovery actors to independently inspect/quiesce the candidate scope.
+1. Implement and test the vendor-neutral immutable launch specification; completed in `scripts/candidate_adapter.py`.
+2. Implement the journal-first controller preparation step; now present in `scripts/candidate_lifecycle.py`.
+3. Select one CLI and document its supported non-interactive mode, tool execution mechanism, authentication model, and network requirements from current primary documentation.
+4. Implement its adapter only if the credential, tool-execution, network, and workspace gates can be proven.
+5. Add the actual process launcher, lifecycle stop/reconciliation actors, and watchdog/recovery integration with crash-window tests around every journal write and systemd side effect.
 6. Run live Ubuntu systemd integration and the complete crash-injection matrix on the exact candidate HEAD.
 
-No CLI has been selected in this checkpoint. No agent launcher, provider credential handling, unrestricted egress, workspace quota, recovery actor, or production readiness is claimed.
+### Journal-first preparation implementation
+
+`record_candidate_launch_intent(session, spec)` performs only the pre-launch control-plane step:
+
+- requires an active per-run session interface and a schema-v6 journal in `lease_armed`;
+- requires the immutable spec workspace to match the journal's recorded workspace;
+- rebuilds the launch spec, rechecking executable fingerprint, argv digest, paths and bounds;
+- derives the exact scope unit from journal run identity;
+- calls candidate-scope availability preflight before writing intent;
+- rereads the journal after preflight and refuses to proceed if its state, revision, or identity changed;
+- writes `candidate_launch_intent` with the exact argv digest, adapter ID and next journal revision;
+- reads the journal back and verifies the durable state and identity.
+
+This function does not launch a process or call `systemd-run`. A post-write verification failure is an ambiguous durable state and must be reconciled from the journal; it must never be treated as permission to launch or blindly retried. The caller must hold `lifecycle_session(state_dir, run_id)` for the whole critical section.
+
+The implementation and its focused tests are present, but CI for the new HEAD has not yet been observed. Do not mark this stage verified until the exact-HEAD validation workflows finish successfully.
+
+No CLI has been selected. No agent launcher, provider credential handling, unrestricted egress, workspace quota, recovery actor, or production readiness is claimed.
