@@ -254,6 +254,7 @@ def inspect_systemd_lease(
             "group": service["Group"],
             "fragment_path": service["FragmentPath"],
             "control_group": control_group,
+            "refuse_manual_start": service["RefuseManualStart"].lower(),
         },
         "pending_jobs": [],
     }
