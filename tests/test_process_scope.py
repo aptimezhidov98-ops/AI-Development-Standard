@@ -175,6 +175,7 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
         slice_path.rename(moved) if slice_path.exists() else None
         slice_path.mkdir()
         final = slice_path / SERVICE_UNIT
+        final.mkdir()
         final.rmdir()
         final.symlink_to(outside / SERVICE_UNIT, target_is_directory=True)
         with self.assertRaises((OSError, ValueError)):
