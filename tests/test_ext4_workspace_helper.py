@@ -167,5 +167,18 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             pass
 
 
+    def test_image_creation_removes_only_its_partial_image_when_formatting_fails(self):
+        image = self.root / "partial.img"
+
+        def fail_mkfs(command, check, text, capture_output):
+            raise RuntimeError("mkfs failed")
+
+        with mock.patch.object(helper.os, "geteuid", return_value=0):
+            with self.assertRaisesRegex(RuntimeError, "mkfs failed"):
+                helper.create_image(image, 16 * 1024 * 1024, runner=fail_mkfs)
+
+        self.assertFalse(image.exists(), "failed formatting must not leave an orphaned partial image")
+
+
 if __name__ == "__main__":
     unittest.main()
