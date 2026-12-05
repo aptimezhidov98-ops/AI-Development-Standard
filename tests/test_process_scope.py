@@ -154,6 +154,8 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
             self.observe()
 
     def test_missing_cgroup_is_empty_only_after_inactive_lease_and_no_jobs(self):
+        for child in self.group.iterdir():
+            child.unlink()
         self.group.rmdir()
         result = self.observe()
         self.assertTrue(result["empty"])
