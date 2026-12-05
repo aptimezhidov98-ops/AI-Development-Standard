@@ -190,7 +190,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
     def test_image_creation_removes_only_its_partial_image_when_formatting_fails(self):
         image = self.root / "partial.img"
 
-        def fail_mkfs(command, check, text, capture_output):
+        def fail_mkfs(command, check, text, capture_output, pass_fds):
             raise RuntimeError("mkfs failed")
 
         with mock.patch.object(helper.os, "geteuid", return_value=0):
