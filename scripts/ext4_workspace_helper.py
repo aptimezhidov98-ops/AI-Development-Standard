@@ -98,7 +98,15 @@ def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
             os.fsync(fd)
         finally:
             os.close(fd)
-        os.rename(temp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        # link() publishes the fully fsynced inode atomically and fails if
+        # another entry already occupies the journal name. rename() would
+        # silently replace that entry after the earlier absence check.
+        os.link(
+            temp_name, name,
+            src_dir_fd=dir_fd, dst_dir_fd=dir_fd,
+            follow_symlinks=False,
+        )
+        os.unlink(temp_name, dir_fd=dir_fd)
         os.fsync(dir_fd)
     except BaseException:
         try:
@@ -141,6 +149,12 @@ def read_journal(state_dir: Path, run_id: str) -> dict:
 
 def update_journal(state_dir: Path, run_id: str, changes: dict) -> dict:
     current = read_journal(state_dir, run_id)
+    if not isinstance(changes, dict):
+        raise TypeError("journal changes must be a mapping")
+    if "schema_version" in changes and changes["schema_version"] != current["schema_version"]:
+        raise ValueError("journal schema version is immutable")
+    if "run_token" in changes and changes["run_token"] != current["run_token"]:
+        raise ValueError("journal run token is immutable")
     updated = dict(current)
     updated.update(changes)
     _validate_journal(updated)
@@ -155,7 +169,12 @@ def update_journal(state_dir: Path, run_id: str, changes: dict) -> dict:
         fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
         try:
             payload = (json.dumps(updated, sort_keys=True, separators=(",", ":")) + "\n").encode()
-            os.write(fd, payload)
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                if written <= 0:
+                    raise OSError("short journal update write")
+                view = view[written:]
             os.fsync(fd)
         finally:
             os.close(fd)
