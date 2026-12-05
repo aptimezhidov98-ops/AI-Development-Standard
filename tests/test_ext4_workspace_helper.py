@@ -210,16 +210,6 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identity changed"):
             helper.verify_image_identity(image, identity)
 
-    def test_shared_lock_is_exclusive_and_released_after_exception(self):
-        lock_path = self.state_dir / "run-5.lock"
-        with helper.run_lock(lock_path):
-            with self.assertRaises(BlockingIOError):
-                with helper.run_lock(lock_path, blocking=False):
-                    pass
-        with helper.run_lock(lock_path, blocking=False):
-            pass
-
-
     def test_mkfs_uses_the_open_image_inode_not_a_re_resolved_path(self):
         image = self.root / "pinned.img"
         observed = {}

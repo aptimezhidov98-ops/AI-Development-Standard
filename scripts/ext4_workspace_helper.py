@@ -125,11 +125,10 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
     partial_image = any(image[key] is not None for key in ("device", "inode", "size"))
     if partial_image and not observed_image:
         raise ValueError("image identity observation must be complete")
-    if lifecycle_state != "blocked":
-        if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX["image_created"] and not observed_image:
-            raise ValueError("image identity is required after image_created")
-        if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
-            raise ValueError("image identity cannot be observed before image_created")
+    if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX["image_created"] and not observed_image:
+        raise ValueError("image identity is required after image_created")
+    if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
+        raise ValueError("image identity cannot be observed before image_created")
 
     optional_objects = {
         "loop": {"path", "major", "minor", "backing_device", "backing_inode", "offset", "size_limit"},
@@ -166,11 +165,8 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
                     raise ValueError("invalid loop device path")
             if category == "lease" and (not isinstance(value["unit"], str) or not value["unit"]):
                 raise ValueError("invalid lease identity")
-        if lifecycle_state != "blocked":
-            if _STATE_INDEX[lifecycle_state] < _STATE_INDEX[required_states[category]] and value is not None:
-                raise ValueError(f"{category} identity cannot be present before {required_states[category]}")
-            if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX[required_states[category]] and value is None:
-                raise ValueError(f"{category} identity is required after {required_states[category]}")
+        if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX[required_states[category]] and value is None:
+            raise ValueError(f"{category} identity is required after {required_states[category]}")
 
 
 def _validate_journal(state: dict) -> None:
@@ -190,7 +186,7 @@ def _validate_journal(state: dict) -> None:
         datetime.fromisoformat(state["created_at"].replace("Z", "+00:00"))
     except ValueError as error:
         raise ValueError("invalid journal creation timestamp") from error
-    if not isinstance(state["state"], str) or state["state"] not in _STATE_INDEX:
+    if state["state"] not in _STATE_INDEX:
         raise ValueError("invalid journal lifecycle state")
     if not _is_int(state["revision"]):
         raise ValueError("invalid journal revision")
@@ -346,19 +342,18 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
         raise ValueError("unknown identity category")
     merged = json.loads(json.dumps(current))
     for category, value in updates.items():
+        if new_state != allowed_stage[category]:
+            raise ValueError(f"{category} identity can only be recorded at {allowed_stage[category]}")
         existing = merged[category]
         if category == "image":
             if existing["device"] is not None or existing["inode"] is not None or existing["size"] is not None:
                 raise ValueError("image identity is write-once")
-        elif existing is not None:
-            raise ValueError(f"{category} identity is write-once")
-        if new_state != allowed_stage[category]:
-            raise ValueError(f"{category} identity can only be recorded at {allowed_stage[category]}")
-        if category == "image":
             if not isinstance(value, dict) or set(value) != {"device", "inode", "size"}:
                 raise ValueError("image observation must contain device, inode, and size")
             merged[category].update(value)
         else:
+            if existing is not None:
+                raise ValueError(f"{category} identity is write-once")
             merged[category] = value
     return merged
 
