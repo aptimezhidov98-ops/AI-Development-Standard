@@ -269,9 +269,31 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
     try:
         os.ftruncate(fd, image_bytes)
         os.fsync(fd)
+        created = os.fstat(fd)
+        created_identity = {"device": created.st_dev, "inode": created.st_ino}
     finally:
         os.close(fd)
-    _run(["/usr/sbin/mkfs.ext4", "-F", "-N", str(max(128, image_bytes // (1024 * 1024))), "-m", "0", str(image)], runner)
+    try:
+        _run(["/usr/sbin/mkfs.ext4", "-F", "-N", str(max(128, image_bytes // (1024 * 1024))), "-m", "0", str(image)], runner)
+    except BaseException:
+        # Formatting can fail after partially modifying the newly-created image.
+        # Remove it only if the pathname still identifies the inode we created.
+        try:
+            current = os.stat(image, follow_symlinks=False)
+            if (
+                stat.S_ISREG(current.st_mode)
+                and current.st_dev == created_identity["device"]
+                and current.st_ino == created_identity["inode"]
+            ):
+                os.unlink(image)
+                parent_fd = os.open(image.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(parent_fd)
+                finally:
+                    os.close(parent_fd)
+        except FileNotFoundError:
+            pass
+        raise
     return image_identity(image)
 
 
