@@ -199,18 +199,22 @@ def inspect_systemd_lease(
     if not timer["FragmentPath"].startswith("/") or not service["FragmentPath"].startswith("/"):
         raise ValueError("systemd lease unit fragment path is missing")
     control_group = service["ControlGroup"]
-    group_parts = control_group.split("/") if isinstance(control_group, str) else []
-    if (
-        not isinstance(control_group, str)
-        or not control_group.startswith("/")
-        or control_group == "/"
-        or control_group != os.path.normpath(control_group)
-        or any(character.isspace() for character in control_group)
-        or any(part in {"", ".", ".."} for part in group_parts[1:])
-        or not group_parts
-        or group_parts[-1] != service_unit
-    ):
-        raise ValueError("systemd service ControlGroup does not match the recorded unit")
+    if control_group == "":
+        if service["ActiveState"] != "inactive":
+            raise ValueError("active systemd service has no ControlGroup identity")
+    else:
+        group_parts = control_group.split("/") if isinstance(control_group, str) else []
+        if (
+            not isinstance(control_group, str)
+            or not control_group.startswith("/")
+            or control_group == "/"
+            or control_group != os.path.normpath(control_group)
+            or any(character.isspace() for character in control_group)
+            or any(part in {"", ".", ".."} for part in group_parts[1:])
+            or not group_parts
+            or group_parts[-1] != service_unit
+        ):
+            raise ValueError("systemd service ControlGroup does not match the recorded unit")
     if service["User"] not in {"", "root", "0"} or service["Group"] not in {"", "root", "0"}:
         raise ValueError("watchdog service is not configured to run as root")
 
