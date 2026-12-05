@@ -45,11 +45,11 @@
 - Snapshot supports directories, regular files, and symlinks only; rejects hard links, mount crossings, special files, and unsafe path changes.
 - Destination must be absent and on the same filesystem as its parent; writes and directories are fsynced before returning.
 
-- [ ] Write focused tests for nested/empty trees, executable mode preservation, timestamps, relative/absolute/dangling/outside-pointing symlinks, content verification, corruption detection, unsupported object rejection, hard-link rejection, mount crossing, and destination/path replacement.
-- [ ] Run the focused tests and verify they fail because the module/API is absent.
-- [ ] Implement only the snapshot/inventory API above using the standard library and no-follow descriptor-relative operations where available.
-- [ ] Run focused tests, then the full repository unit suite and documentation validator.
-- [ ] Inspect the diff and the CI run for the new HEAD; record exact results before starting Task 2.
+- [x] Add seven focused tests covering nested/empty trees, executable mode and timestamp preservation, relative/absolute/dangling/outside-pointing symlinks, corruption detection, special-file and hard-link rejection, existing-destination protection, and symlinked source/parent rejection.
+- [x] Verify RED: CI run #562 reported seven assertion failures because the snapshot API was absent.
+- [x] Implement the inventory/snapshot API using the standard library and no-follow descriptor-relative operations.
+- [x] Verify GREEN: Validate standard run #563 passed; 141 repository tests passed (3 skipped). Linux sandbox probe run #328 passed, including its full unit suite and ext4/watchdog probes.
+- [x] Inspect the test output and CI for commit `26edd156052d69641dee316f9598d878d6c43626`. Actual mount-crossing and concurrent destination-replacement adversarial tests remain assigned to Task 5; the implementation already rejects differing `st_dev` values.
 
 ### Task 2: Root-owned ext4 image and lifecycle journal
 
@@ -99,7 +99,7 @@
 **Interfaces:**
 - Watchdog and recovery use the same lock and journal; watchdog unmounts only the exact recorded mount and preserves image/journal.
 - Recovery is idempotent across every durable journal transition and both restore renames.
-- Exercise stale/replaced mount and image identities, loop reuse, duplicate attachments, concurrent mount/unmount, disk-full, inode exhaustion, corruption/truncation, timer races, lock contention, and process-crash injection.
+- Exercise stale/replaced mount and image identities, loop reuse, duplicate attachments, concurrent mount/unmount, disk-full, inode exhaustion, corruption/truncation, timer races, lock contention, process-crash injection, nested mount crossings, and destination/path replacement races.
 
 ### Task 6: Documentation and rollout gate
 
