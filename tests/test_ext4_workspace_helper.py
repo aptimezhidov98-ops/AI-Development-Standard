@@ -1417,7 +1417,7 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
             )
 
         self.mountinfo.write_text(
-            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\\n",
+            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\n",
             encoding="utf-8",
         )
         before = helper.read_journal(state_dir, run_id)
@@ -1430,8 +1430,10 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
                     pass
             raise OSError("simulated interruption after intent persistence")
 
-        with mock.patch.object(helper, "_require_root"), \\
-             mock.patch.object(helper, "unmount_exact", side_effect=fail_unmount_while_lock_is_held):
+        with (
+            mock.patch.object(helper, "_require_root"),
+            mock.patch.object(helper, "unmount_exact", side_effect=fail_unmount_while_lock_is_held),
+        ):
             with self.assertRaisesRegex(RuntimeError, "exact-generation unmount failed"):
                 helper.finalize_workspace_unmount(
                     state_dir, run_id, self.target,
@@ -1451,8 +1453,10 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
                     pass
             self.mountinfo.write_text("", encoding="utf-8")
 
-        with mock.patch.object(helper, "_require_root"), \\
-             mock.patch.object(helper, "unmount_exact", side_effect=succeed_unmount_while_lock_is_held):
+        with (
+            mock.patch.object(helper, "_require_root"),
+            mock.patch.object(helper, "unmount_exact", side_effect=succeed_unmount_while_lock_is_held),
+        ):
             result = helper.finalize_workspace_unmount(
                 state_dir, run_id, self.target,
                 mountinfo_path=self.mountinfo, namespace_path=self.namespace,
