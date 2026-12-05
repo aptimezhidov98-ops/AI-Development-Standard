@@ -211,20 +211,61 @@ def verify_mount_identity(mountinfo: str, record: dict) -> dict:
     return matches[0]
 
 
+def _open_directory_path(path: Path, create: bool = False) -> int:
+    """Open a directory by walking from / without following any symlink."""
+    raw_path = Path(path)
+    if ".." in raw_path.parts:
+        raise ValueError("directory path must not contain parent traversal")
+    absolute = Path(os.path.abspath(os.fspath(raw_path)))
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open("/", flags)
+    try:
+        for part in absolute.parts[1:]:
+            try:
+                next_fd = os.open(part, flags, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise ValueError("parent directory does not exist")
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                next_fd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        info = os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("parent directory is not a directory")
+        if os.geteuid() == 0:
+            mode = stat.S_IMODE(info.st_mode)
+            if info.st_uid != 0 or (mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+                raise ValueError("parent directory must be root-controlled")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def image_identity(image: Path) -> dict:
     path = Path(image)
-    if path.is_symlink():
-        raise ValueError("backing image must not be a symlink")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
+    parent_fd = _open_directory_path(path.parent)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError("backing image must be a regular file")
-        if os.geteuid() == 0 and info.st_uid != 0:
-            raise ValueError("backing image must be root-owned")
-        return {"device": info.st_dev, "inode": info.st_ino, "size": info.st_size}
+        fd = os.open(
+            path.name,
+            os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_fd,
+        )
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("backing image must be a regular file")
+            if os.geteuid() == 0 and info.st_uid != 0:
+                raise ValueError("backing image must be root-owned")
+            return {"device": info.st_dev, "inode": info.st_ino, "size": info.st_size}
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(parent_fd)
 
 
 def verify_image_identity(image: Path, expected: dict) -> None:
@@ -264,14 +305,28 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
         raise PermissionError("ext4 workspace operations require root")
     if not isinstance(image_bytes, int) or isinstance(image_bytes, bool) or not 16 * 1024 * 1024 <= image_bytes <= 16 * 1024 * 1024 * 1024:
         raise ValueError("image size must be between 16 MiB and 16 GiB")
-    image = Path(image)
-    if image.is_symlink() or image.exists():
-        raise ValueError("backing image destination must be absent")
-    image.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(image, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    created = os.fstat(fd)
-    created_identity = {"device": created.st_dev, "inode": created.st_ino}
+    image = Path(os.path.abspath(os.fspath(image)))
+    if image.name in {"", ".", ".."}:
+        raise ValueError("invalid backing image name")
+    parent_fd = _open_directory_path(image.parent, create=True)
+    parent_info = os.fstat(parent_fd)
+    fd = None
+    created_identity = None
     try:
+        try:
+            os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("backing image destination must be absent")
+        fd = os.open(
+            image.name,
+            os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            0o600,
+            dir_fd=parent_fd,
+        )
+        created = os.fstat(fd)
+        created_identity = {"device": created.st_dev, "inode": created.st_ino}
         os.ftruncate(fd, image_bytes)
         os.fsync(fd)
         # Pass the already-open inode to mkfs. Re-resolving the pathname in
@@ -281,34 +336,45 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
             runner,
             pass_fds=(fd,),
         )
-        current = os.stat(image, follow_symlinks=False)
+        current = os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
         if not stat.S_ISREG(current.st_mode) or (
             current.st_dev, current.st_ino
         ) != (created_identity["device"], created_identity["inode"]):
             raise ValueError("backing image path changed during formatting")
-        os.fsync(fd)
-    except BaseException:
-        # Remove only the path that still names the inode created above.
-        # If it was replaced, leave the replacement untouched for inspection.
+        # Re-open the configured parent path without following symlinks. This
+        # detects a renamed/replaced parent while all cleanup remains anchored
+        # to the original directory descriptor.
+        check_parent_fd = _open_directory_path(image.parent)
         try:
-            current = os.stat(image, follow_symlinks=False)
-            if (
-                stat.S_ISREG(current.st_mode)
-                and current.st_dev == created_identity["device"]
-                and current.st_ino == created_identity["inode"]
-            ):
-                os.unlink(image)
-                parent_fd = os.open(image.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
+            check_parent = os.fstat(check_parent_fd)
+            if (check_parent.st_dev, check_parent.st_ino) != (parent_info.st_dev, parent_info.st_ino):
+                raise ValueError("parent directory changed during formatting")
+        finally:
+            os.close(check_parent_fd)
+        os.fsync(fd)
+        result = os.fstat(fd)
+        return {"device": result.st_dev, "inode": result.st_ino, "size": result.st_size}
+    except BaseException:
+        # The pinned directory descriptor prevents cleanup from traversing a
+        # replaced parent path. A private/root-controlled parent prevents an
+        # untrusted process from swapping entries between identity check/unlink.
+        if created_identity is not None:
+            try:
+                current = os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+                if (
+                    stat.S_ISREG(current.st_mode)
+                    and current.st_dev == created_identity["device"]
+                    and current.st_ino == created_identity["inode"]
+                ):
+                    os.unlink(image.name, dir_fd=parent_fd)
                     os.fsync(parent_fd)
-                finally:
-                    os.close(parent_fd)
-        except FileNotFoundError:
-            pass
+            except FileNotFoundError:
+                pass
         raise
     finally:
-        os.close(fd)
-    return image_identity(image)
+        if fd is not None:
+            os.close(fd)
+        os.close(parent_fd)
 
 
 def inspect_mount(target: Path, record: dict) -> dict:
