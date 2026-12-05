@@ -24,7 +24,7 @@ _TIMER_PROPERTIES = (
 )
 _SERVICE_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "TriggeredBy",
-    "ExecStart", "User", "Group", "ControlGroup", "FragmentPath",
+    "ExecStart", "User", "Group", "ControlGroup", "FragmentPath", "RefuseManualStart",
 )
 
 
@@ -222,6 +222,8 @@ def inspect_systemd_lease(
     _validate_control_group(control_group, service_unit, service["ActiveState"])
     if service["User"] not in {"", "root", "0"} or service["Group"] not in {"", "root", "0"}:
         raise ValueError("watchdog service is not configured to run as root")
+    if service["RefuseManualStart"].lower() != "yes":
+        raise ValueError("watchdog service permits manual start outside its timer trigger")
 
     actual_executable, actual_argv = _parse_exec_start(service["ExecStart"])
     if actual_executable != expected_executable or actual_argv != " ".join(expected_argv):
@@ -314,7 +316,7 @@ def inspect_fired_watchdog_invocation(
         _invoke_systemctl(
             [
                 "show", "--no-pager",
-                "--property=Id,LoadState,ActiveState,SubState,TriggeredBy,ExecStart,User,Group,ControlGroup,FragmentPath,MainPID,InvocationID",
+                "--property=Id,LoadState,ActiveState,SubState,TriggeredBy,ExecStart,User,Group,ControlGroup,FragmentPath,RefuseManualStart,MainPID,InvocationID",
                 service_unit,
             ],
             runner,
@@ -322,7 +324,7 @@ def inspect_fired_watchdog_invocation(
         (
             "Id", "LoadState", "ActiveState", "SubState", "TriggeredBy",
             "ExecStart", "User", "Group", "ControlGroup", "FragmentPath",
-            "MainPID", "InvocationID",
+            "RefuseManualStart", "MainPID", "InvocationID",
         ),
         "watchdog service invocation",
     )
@@ -350,6 +352,7 @@ def inspect_fired_watchdog_invocation(
         or not service["FragmentPath"].startswith("/")
         or service["User"] not in {"", "root", "0"}
         or service["Group"] not in {"", "root", "0"}
+        or service["RefuseManualStart"].lower() != "yes"
     ):
         raise ValueError("watchdog service identity or runtime state is not active and exact")
     _validate_control_group(service["ControlGroup"], service_unit, service["ActiveState"])
@@ -743,6 +746,7 @@ def _invoke_systemd_run(
         f"--on-active={delay_seconds}s",
         "--property=User=root",
         "--property=Group=root",
+        "--property=RefuseManualStart=yes",
         *argv,
     ]
     result = runner(
