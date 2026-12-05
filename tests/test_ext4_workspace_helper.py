@@ -1239,7 +1239,8 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
             with mock.patch.object(helper, "_require_root"), \
                  mock.patch.object(helper, "lifecycle_session", return_value=context) as lock, \
                  mock.patch.object(helper, "mount_image", return_value=mounted) as mount, \
-                 mock.patch.object(helper, "observe_mount_namespace", return_value=observation) as observe:
+                 mock.patch.object(helper, "observe_mount_namespace", return_value=observation) as observe, \
+                 mock.patch.object(helper, "verify_loop_attachment", return_value=attachment.journal_identity()):
                 result = helper.mount_image_and_record(
                     self.root, "run-mount-actor", image, self.target, attachment,
                     mountinfo_path=self.mountinfo, namespace_path=self.namespace,
@@ -1261,7 +1262,8 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
             with mock.patch.object(helper, "_require_root"), \
                  mock.patch.object(helper, "lifecycle_session", return_value=context), \
                  mock.patch.object(helper, "mount_image", return_value={"mount_id": "42"}), \
-                 mock.patch.object(helper, "observe_mount_namespace", side_effect=ValueError("unavailable")):
+                 mock.patch.object(helper, "observe_mount_namespace", side_effect=ValueError("unavailable")), \
+                 mock.patch.object(helper, "verify_loop_attachment", return_value=attachment.journal_identity()):
                 with self.assertRaisesRegex(RuntimeError, "independent namespace verification failed"):
                     helper.mount_image_and_record(
                         self.root, "run-mount-actor", image, self.target, attachment,
@@ -1282,6 +1284,7 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
                  mock.patch.object(helper, "lifecycle_session", return_value=context), \
                  mock.patch.object(helper, "mount_image", return_value=mounted), \
                  mock.patch.object(helper, "observe_mount_namespace", return_value=observation), \
+                 mock.patch.object(helper, "verify_loop_attachment", return_value=attachment.journal_identity()), \
                  mock.patch.object(helper, "unmount_exact") as unmount:
                 with self.assertRaisesRegex(RuntimeError, "journal persistence failed"):
                     helper.mount_image_and_record(
