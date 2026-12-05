@@ -79,7 +79,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         stale = self.state_dir / (".run-update-stale.json.update-" + token[:12])
         stale.write_text("stale crash residue", encoding="utf-8")
 
-        updated = helper.update_journal(self.state_dir, "run-update-stale", {"state": "mounted"})
+        updated = helper.update_journal(self.state_dir, "run-update-stale", {"state": "filesystem_formatted"})
 
         self.assertEqual(updated["state"], "mounted")
         self.assertEqual(helper.read_journal(self.state_dir, "run-update-stale")["state"], "mounted")
