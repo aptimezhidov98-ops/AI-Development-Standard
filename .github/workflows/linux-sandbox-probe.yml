@@ -573,6 +573,210 @@ jobs:
           rm -f "$image"
           trap - EXIT
 
+      - name: Probe watchdog cleanup of a durable ext4 workspace image
+        shell: bash
+        run: |
+          set -euo pipefail
+          mountpoint="/run/benchmark-ext4-watchdog-${GITHUB_RUN_ID}"
+          state_dir="/var/lib/benchmark-ext4-watchdog-${GITHUB_RUN_ID}"
+          image="$state_dir/workspace.img"
+          marker="$state_dir/ownership.json"
+          good_marker="$state_dir/ownership.good.json"
+          helper="$state_dir/cleanup.py"
+          unit="benchmark-ext4-watchdog-${GITHUB_RUN_ID}"
+          mounted=0
+          cleanup() {
+            if mountpoint -q "$mountpoint"; then
+              sudo umount "$mountpoint"
+            fi
+            sudo rmdir "$mountpoint" 2>/dev/null || true
+            sudo rm -f "$helper" "$marker" "$good_marker" "$image"
+            sudo rmdir "$state_dir" 2>/dev/null || true
+          }
+          sudo install -d -m 0700 -o root -g root "$state_dir"
+          sudo mkdir -m 0700 "$mountpoint"
+          trap cleanup EXIT
+
+          sudo truncate -s 64M "$image"
+          sudo mkfs.ext4 -q -F -m 0 -N 1024 "$image"
+          sudo mount -o loop,nodev,nosuid "$image" "$mountpoint"
+          mounted=1
+          sudo chown "$(id -u):$(id -g)" "$mountpoint"
+          printf 'recoverable candidate data\n' > "$mountpoint/candidate-data.txt"
+
+          sudo tee "$helper" >/dev/null <<'PY'
+          import json
+          import os
+          import stat
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          state_path = Path(sys.argv[1])
+          if state_path.is_symlink():
+              raise SystemExit("refusing symlink ownership record")
+          state_stat = state_path.lstat()
+          if not stat.S_ISREG(state_stat.st_mode) or state_stat.st_uid != 0:
+              raise SystemExit("ownership record must be a root-owned regular file")
+          if state_stat.st_mode & 0o077:
+              raise SystemExit("ownership record permissions are too broad")
+          state = json.loads(state_path.read_text(encoding="utf-8"))
+
+          mountpoint = Path(state["mountpoint"])
+          image = Path(state["image"])
+          if mountpoint.is_symlink() or not stat.S_ISDIR(mountpoint.lstat().st_mode):
+              raise SystemExit("workspace mountpoint is not a real directory")
+          image_stat = image.lstat()
+          if not stat.S_ISREG(image_stat.st_mode) or image_stat.st_uid != 0:
+              raise SystemExit("backing image must be a root-owned regular file")
+          if (image_stat.st_dev, image_stat.st_ino) != (state["image_dev"], state["image_ino"]):
+              raise SystemExit("backing image identity changed")
+
+          matches = []
+          for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+              fields = line.split()
+              if len(fields) > 6 and fields[4] == str(mountpoint):
+                  separator = fields.index("-")
+                  matches.append((fields[0], fields[separator + 1], fields[separator + 2]))
+          expected = (state["mount_id"], "ext4", state["source"])
+          if len(matches) != 1 or matches[0] != expected:
+              raise SystemExit("workspace mount identity changed; refusing to unmount")
+
+          source_name = Path(state["source"]).name
+          if not source_name.startswith("loop"):
+              raise SystemExit("workspace source is not a loop device")
+          backing_file = Path("/sys/class/block") / source_name / "loop" / "backing_file"
+          actual_backing = backing_file.read_text(encoding="utf-8").strip()
+          if actual_backing != str(image):
+              raise SystemExit("loop device is attached to a different backing image")
+
+          subprocess.run(["/usr/bin/umount", str(mountpoint)], check=True)
+          if any(
+              len(fields := line.split()) > 6 and fields[4] == str(mountpoint)
+              for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
+          ):
+              raise SystemExit("workspace mount remained after unmount")
+          after = image.lstat()
+          if (after.st_dev, after.st_ino) != (state["image_dev"], state["image_ino"]):
+              raise SystemExit("backing image identity changed during cleanup")
+          print("PASS: watchdog unmounted the exact ext4 loop mount and preserved its backing image")
+          PY
+          sudo chmod 0700 "$helper"
+
+          sudo /usr/bin/python3 - "$mountpoint" "$image" "$marker" <<'PY'
+          import json
+          import os
+          import stat
+          import sys
+          from pathlib import Path
+
+          mountpoint, image, marker = map(Path, sys.argv[1:])
+          line = next(
+              line for line in Path("/proc/self/mountinfo").read_text().splitlines()
+              if line.split()[4] == str(mountpoint)
+          )
+          fields = line.split()
+          separator = fields.index("-")
+          source = fields[separator + 2]
+          source_name = Path(source).name
+          backing_file = Path("/sys/class/block") / source_name / "loop" / "backing_file"
+          assert backing_file.read_text().strip() == str(image)
+          image_stat = image.lstat()
+          state = {
+              "mountpoint": str(mountpoint),
+              "image": str(image),
+              "image_dev": image_stat.st_dev,
+              "image_ino": image_stat.st_ino,
+              "mount_id": fields[0],
+              "source": source,
+          }
+          marker.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+          os.chmod(marker, 0o600)
+          good = marker.with_name("ownership.good.json")
+          good.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+          os.chmod(good, 0o600)
+          PY
+
+          # Negative controls: stale mount ID, unsafe permissions, symlink,
+          # and backing-image replacement must never trigger an unmount.
+          sudo /usr/bin/python3 - "$marker" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          marker = Path(sys.argv[1])
+          state = json.loads(marker.read_text())
+          state["mount_id"] = "0"
+          marker.write_text(json.dumps(state, sort_keys=True))
+          PY
+          if sudo /usr/bin/python3 "$helper" "$marker"; then
+            echo "::error::Watchdog accepted a stale ext4 mount ID."
+            exit 1
+          fi
+          if ! mountpoint -q "$mountpoint"; then
+            echo "::error::Stale mount ID caused destructive cleanup."
+            exit 1
+          fi
+          sudo cp "$good_marker" "$marker"
+          sudo chmod 0644 "$marker"
+          if sudo /usr/bin/python3 "$helper" "$marker"; then
+            echo "::error::Watchdog accepted unsafe ownership-record permissions."
+            exit 1
+          fi
+          sudo chmod 0600 "$marker"
+          sudo mv "$marker" "${marker}.real"
+          sudo ln -s "${marker}.real" "$marker"
+          if sudo /usr/bin/python3 "$helper" "$marker"; then
+            echo "::error::Watchdog followed a symlink ownership record."
+            exit 1
+          fi
+          sudo rm "$marker"
+          sudo mv "${marker}.real" "$marker"
+          sudo chmod 0600 "$marker"
+
+          sudo mv "$image" "${image}.real"
+          sudo truncate -s 64M "$image"
+          if sudo /usr/bin/python3 "$helper" "$marker"; then
+            echo "::error::Watchdog accepted a replaced backing image."
+            exit 1
+          fi
+          sudo rm "$image"
+          sudo mv "${image}.real" "$image"
+
+          sudo systemd-run --quiet --unit="$unit" --on-active=5s /usr/bin/python3 "$helper" "$marker"
+          if ! sudo systemctl is-active --quiet "$unit.timer"; then
+            echo "::error::Ext4 workspace cleanup timer was not activated."
+            exit 1
+          fi
+
+          # The parent process deliberately does not unmount the filesystem.
+          for attempt in $(seq 1 20); do
+            if ! mountpoint -q "$mountpoint"; then
+              break
+            fi
+            sleep 1
+          done
+          if mountpoint -q "$mountpoint"; then
+            echo "::error::Watchdog did not unmount the ext4 workspace."
+            exit 1
+          fi
+          if ! sudo test -f "$image" || ! sudo test -f "$marker"; then
+            echo "::error::Watchdog deleted the recovery image or ownership record."
+            exit 1
+          fi
+
+          # The preserved image must be mountable and retain candidate data.
+          sudo mount -o loop,nodev,nosuid "$image" "$mountpoint"
+          mounted=1
+          sudo chown "$(id -u):$(id -g)" "$mountpoint"
+          test "$(cat "$mountpoint/candidate-data.txt")" = "recoverable candidate data"
+          echo "PASS: ext4 backing image remains recoverable after independent watchdog cleanup"
+          sudo umount "$mountpoint"
+          mounted=0
+          sudo rmdir "$mountpoint"
+          sudo rm -f "$helper" "$marker" "$good_marker" "$image"
+          sudo rmdir "$state_dir"
+          trap - EXIT
+
       - name: Probe systemd scope for bounded tmpfs workspace
         shell: bash
         run: |
