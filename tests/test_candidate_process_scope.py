@@ -1,0 +1,318 @@
+"""Tests for exact candidate-scope observation and quiescence."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts import candidate_process_scope
+from scripts.candidate_scope import candidate_scope_unit, candidate_scope_control_group
+
+
+RUN_ID = "run-1"
+RUN_TOKEN = "a" * 64
+UNIT = candidate_scope_unit(RUN_ID, RUN_TOKEN)
+CONTROL_GROUP = candidate_scope_control_group(RUN_ID, RUN_TOKEN)
+IDENTITY = {
+    "scope_unit": UNIT,
+    "argv_sha256": "b" * 64,
+    "adapter_id": "test.adapter",
+    "launch_intent_revision": 7,
+}
+
+
+class FakeSystemctl:
+    def __init__(self, *, stop_result=0, remove_after_stop=True):
+        self.load_state = "loaded"
+        self.active_state = "active"
+        self.sub_state = "running"
+        self.control_group = CONTROL_GROUP
+        self.unit_type = "scope"
+        self.slice = "system.slice"
+        self.kill_mode = "control-group"
+        self.send_sigkill = "yes"
+        self.delegate = "no"
+        self.pending_jobs = []
+        self.stop_result = stop_result
+        self.remove_after_stop = remove_after_stop
+        self.commands = []
+        self.on_stop = None
+
+    def __call__(self, command, **kwargs):
+        self.commands.append(command)
+        if "show" in command:
+            values = {
+                "Id": UNIT,
+                "LoadState": self.load_state,
+                "ActiveState": self.active_state,
+                "SubState": self.sub_state,
+                "ControlGroup": self.control_group,
+                "Type": self.unit_type,
+                "Slice": self.slice,
+                "KillMode": self.kill_mode,
+                "SendSIGKILL": self.send_sigkill,
+                "Delegate": self.delegate,
+            }
+            output = "\n".join(f"{key}={value}" for key, value in values.items())
+            return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+        if "list-jobs" in command:
+            output = "\n".join(
+                f"{job_id} {unit} {job_type} {state}"
+                for job_id, unit, job_type, state in self.pending_jobs
+            ) or "No jobs running.\n"
+            return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+        if "stop" in command:
+            if command[-1] != UNIT:
+                raise AssertionError("quiescer attempted to stop a non-candidate unit")
+            if self.stop_result:
+                return subprocess.CompletedProcess(command, self.stop_result, stdout="", stderr="stop failed")
+            self.active_state = "inactive"
+            self.sub_state = "dead"
+            if self.remove_after_stop:
+                self.load_state = "not-found"
+                self.control_group = ""
+                self.unit_type = ""
+                self.slice = ""
+                self.kill_mode = ""
+                self.send_sigkill = ""
+                self.delegate = ""
+            if self.on_stop is not None:
+                self.on_stop()
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        raise AssertionError("unexpected systemctl command")
+
+
+@unittest.skipUnless(
+    candidate_process_scope._HAS_SECURE_DIR_OPEN,
+    "requires POSIX descriptor-relative no-follow opens",
+)
+class CandidateScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name) / "cgroup"
+        self.root.mkdir()
+        (self.root / "cgroup.controllers").write_text("cpu memory pids\n", encoding="ascii")
+        self.group = self.root / "system.slice" / UNIT
+        self.group.mkdir(parents=True)
+        self.write_scope()
+        self.runner = FakeSystemctl()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def write_scope(self, *, events="populated 0\nfrozen 0\n", procs="", threads=""):
+        self.group.mkdir(parents=True, exist_ok=True)
+        (self.group / "cgroup.events").write_text(events, encoding="ascii")
+        (self.group / "cgroup.procs").write_text(procs, encoding="ascii")
+        (self.group / "cgroup.threads").write_text(threads, encoding="ascii")
+
+    def inspect(self, runner=None, identity=IDENTITY):
+        return candidate_process_scope.inspect_candidate_scope(
+            identity, RUN_ID, RUN_TOKEN,
+            cgroup_root=self.root,
+            runner=self.runner if runner is None else runner,
+        )
+
+    def test_exact_active_candidate_scope_is_observed(self):
+        result = self.inspect()
+        self.assertEqual(result["unit"], UNIT)
+        self.assertEqual(result["control_group"], CONTROL_GROUP)
+        self.assertFalse(result["empty"])
+        self.assertFalse(result["removed"])
+        self.assertEqual(result["process_count"], 0)
+
+    def test_populated_descendant_is_not_empty_without_direct_process_ids(self):
+        self.write_scope(events="populated 1\nfrozen 0\n")
+        result = self.inspect()
+        self.assertTrue(result["populated"])
+        self.assertFalse(result["empty"])
+
+    def test_direct_process_and_thread_are_counted(self):
+        self.write_scope(events="populated 1\nfrozen 0\n", procs="123\n", threads="456\n")
+        result = self.inspect()
+        self.assertEqual(result["process_count"], 1)
+        self.assertEqual(result["thread_count"], 1)
+        self.assertFalse(result["empty"])
+
+    def test_candidate_identity_requires_persisted_launch_intent_and_exact_derived_unit(self):
+        for identity in (
+            None,
+            {},
+            {**IDENTITY, "scope_unit": "other.scope"},
+            {**IDENTITY, "launch_intent_revision": 0},
+            {**IDENTITY, "argv_sha256": "B" * 64},
+            {**IDENTITY, "adapter_id": "../adapter"},
+        ):
+            with self.subTest(identity=identity):
+                runner = FakeSystemctl()
+                with self.assertRaises(ValueError):
+                    self.inspect(runner=runner, identity=identity)
+                self.assertEqual(runner.commands, [])
+
+    def test_mismatched_unit_type_slice_control_group_and_kill_policy_are_rejected(self):
+        cases = (
+            ("Id", "other.scope"),
+            ("Type", "service"),
+            ("Slice", "user.slice"),
+            ("ControlGroup", "/system.slice/other.scope"),
+            ("KillMode", "process"),
+            ("SendSIGKILL", "no"),
+            ("Delegate", "yes"),
+            ("ActiveState", "activating"),
+            ("SubState", "start"),
+        )
+        for field, value in cases:
+            with self.subTest(field=field, value=value):
+                runner = FakeSystemctl()
+                attribute = {
+                    "Id": None,
+                    "Type": "unit_type",
+                    "Slice": "slice",
+                    "ControlGroup": "control_group",
+                    "KillMode": "kill_mode",
+                    "SendSIGKILL": "send_sigkill",
+                    "Delegate": "delegate",
+                    "ActiveState": "active_state",
+                    "SubState": "sub_state",
+                }[field]
+                if field == "Id":
+                    original = runner.__call__
+                    def wrong_id(command, **kwargs):
+                        result = original(command, **kwargs)
+                        if "show" in command:
+                            result.stdout = result.stdout.replace(f"Id={UNIT}", "Id=other.scope")
+                        return result
+                    runner = wrong_id
+                else:
+                    setattr(runner, attribute, value)
+                with self.assertRaises(ValueError):
+                    self.inspect(runner=runner)
+
+    def test_pending_start_or_stop_job_for_exact_candidate_blocks_observation(self):
+        for job_type in ("start", "stop"):
+            runner = FakeSystemctl()
+            runner.pending_jobs = [(19, UNIT, job_type, "waiting")]
+            with self.subTest(job_type=job_type):
+                with self.assertRaisesRegex(ValueError, "pending"):
+                    self.inspect(runner=runner)
+
+    def test_unrelated_systemd_jobs_do_not_change_candidate_identity(self):
+        runner = FakeSystemctl()
+        runner.pending_jobs = [(20, "unrelated.service", "start", "waiting")]
+        self.assertFalse(self.inspect(runner=runner)["empty"])
+
+    def test_missing_cgroup_is_not_accepted_while_scope_is_active(self):
+        self.group.rmdir()
+        with self.assertRaises(ValueError):
+            self.inspect()
+
+    def test_garbage_collected_scope_is_empty_only_when_derived_cgroup_is_absent(self):
+        self.group.rmdir()
+        runner = FakeSystemctl()
+        runner.load_state = "not-found"
+        runner.active_state = "inactive"
+        runner.sub_state = "dead"
+        runner.control_group = ""
+        runner.unit_type = ""
+        runner.slice = ""
+        runner.kill_mode = ""
+        runner.send_sigkill = ""
+        runner.delegate = ""
+        result = self.inspect(runner=runner)
+        self.assertTrue(result["empty"])
+        self.assertTrue(result["removed"])
+        self.assertFalse(result["unit_loaded"])
+
+    def test_missing_ancestor_and_symlinked_candidate_cgroup_are_rejected(self):
+        self.group.rmdir()
+        (self.root / "system.slice").rmdir()
+        runner = FakeSystemctl()
+        runner.load_state = "not-found"
+        runner.active_state = "inactive"
+        runner.sub_state = "dead"
+        runner.control_group = ""
+        runner.unit_type = ""
+        runner.slice = ""
+        runner.kill_mode = ""
+        runner.send_sigkill = ""
+        runner.delegate = ""
+        with self.assertRaisesRegex(ValueError, "ancestor"):
+            self.inspect(runner=runner)
+
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        slice_path = self.root / "system.slice"
+        slice_path.mkdir()
+        (slice_path / UNIT).symlink_to(outside, target_is_directory=True)
+        with self.assertRaises((OSError, ValueError)):
+            self.inspect(runner=runner)
+
+    def test_quiescer_stops_only_exact_scope_and_verifies_post_stop_emptiness(self):
+        self.write_scope(events="populated 1\nfrozen 0\n", procs="123\n")
+        def empty_cgroup():
+            for child in self.group.iterdir():
+                child.unlink()
+            self.group.rmdir()
+        self.runner.on_stop = empty_cgroup
+        result = candidate_process_scope.quiesce_candidate_scope(
+            IDENTITY, RUN_ID, RUN_TOKEN,
+            cgroup_root=self.root, runner=self.runner,
+        )
+        self.assertTrue(result["empty"])
+        self.assertTrue(result["quiesced"])
+        stop_commands = [command for command in self.runner.commands if "stop" in command]
+        self.assertEqual(len(stop_commands), 1)
+        self.assertEqual(stop_commands[0][-1], UNIT)
+
+    def test_quiescer_does_not_stop_when_pre_stop_inspection_is_ambiguous(self):
+        self.runner.pending_jobs = [(21, UNIT, "start", "waiting")]
+        with self.assertRaises(ValueError):
+            candidate_process_scope.quiesce_candidate_scope(
+                IDENTITY, RUN_ID, RUN_TOKEN,
+                cgroup_root=self.root, runner=self.runner,
+            )
+        self.assertFalse(any("stop" in command for command in self.runner.commands))
+
+    def test_quiescer_does_not_report_success_when_stop_fails(self):
+        self.runner.stop_result = 1
+        self.write_scope(events="populated 1\nfrozen 0\n", procs="123\n")
+        with self.assertRaises(Exception):
+            candidate_process_scope.quiesce_candidate_scope(
+                IDENTITY, RUN_ID, RUN_TOKEN,
+                cgroup_root=self.root, runner=self.runner,
+            )
+
+    def test_quiescer_rechecks_population_and_pending_jobs_after_stop(self):
+        self.write_scope(events="populated 1\nfrozen 0\n", procs="123\n")
+        def keep_populated():
+            (self.group / "cgroup.events").write_text("populated 1\nfrozen 0\n", encoding="ascii")
+        self.runner.on_stop = keep_populated
+        with self.assertRaises(ValueError):
+            candidate_process_scope.quiesce_candidate_scope(
+                IDENTITY, RUN_ID, RUN_TOKEN,
+                cgroup_root=self.root, runner=self.runner,
+            )
+
+    def test_quiescer_is_idempotent_for_a_proven_garbage_collected_scope(self):
+        self.group.rmdir()
+        self.runner.load_state = "not-found"
+        self.runner.active_state = "inactive"
+        self.runner.sub_state = "dead"
+        self.runner.control_group = ""
+        self.runner.unit_type = ""
+        self.runner.slice = ""
+        self.runner.kill_mode = ""
+        self.runner.send_sigkill = ""
+        self.runner.delegate = ""
+        result = candidate_process_scope.quiesce_candidate_scope(
+            IDENTITY, RUN_ID, RUN_TOKEN,
+            cgroup_root=self.root, runner=self.runner,
+        )
+        self.assertTrue(result["empty"])
+        self.assertTrue(result["quiesced"])
+        self.assertFalse(any("stop" in command for command in self.runner.commands))
+
+
+if __name__ == "__main__":
+    unittest.main()
