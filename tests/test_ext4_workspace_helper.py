@@ -332,6 +332,31 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertFalse(image.exists(), "replacement parent must not receive the image")
         self.assertFalse((moved_parent / "workspace.img").exists(), "partial image in pinned parent must be cleaned")
 
+    def test_image_creation_fsyncs_parent_directory_after_publishing_image(self):
+        image = self.root / "durable.img"
+        fsynced_directories = []
+        real_fsync = os.fsync
+
+        def track_fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                fsynced_directories.append((os.fstat(fd).st_dev, os.fstat(fd).st_ino))
+            return real_fsync(fd)
+
+        def fake_mkfs(command, check, text, capture_output, pass_fds):
+            fd = int(command[-1].rsplit("/", 1)[1])
+            self.assertIn(fd, pass_fds)
+
+        with mock.patch.object(helper.os, "geteuid", side_effect=[0, os.getuid(), os.getuid()]):
+            with mock.patch.object(helper.os, "fsync", side_effect=track_fsync):
+                helper.create_image(image, 16 * 1024 * 1024, runner=fake_mkfs)
+
+        parent = image.parent.stat()
+        self.assertIn(
+            (parent.st_dev, parent.st_ino),
+            fsynced_directories,
+            "publishing a new backing-image directory entry must be followed by parent-directory fsync",
+        )
+
     def test_image_creation_removes_only_its_partial_image_when_formatting_fails(self):
         image = self.root / "partial.img"
 
