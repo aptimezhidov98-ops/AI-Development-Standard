@@ -1426,6 +1426,7 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
 
     def test_absence_verification_requires_same_namespace_and_empty_target(self):
         expected = self.namespace.stat()
+        self.mountinfo.write_text("", encoding="utf-8")
         result = helper.verify_mount_absent_in_namespace(
             self.target, expected.st_dev, expected.st_ino,
             self.mountinfo, self.namespace,
