@@ -8,8 +8,8 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний HEAD ветки: `95cd5ff883ea98810845b56bb148314fee379f29` (добавлена реализация immutable launch specification; CI этого HEAD ожидается).
-- Последний ранее проверенный code HEAD: `52e75e1779cb6fb2451ab0e64b6f15465beed6ef`; новый код adapter foundation ожидает отдельного подтверждения CI.
+- Последний проверенный code HEAD: `9df5e958d63b70e4a9ba286717e2a35b564dfd05`.
+- На точном HEAD `9df5e958d63b70e4a9ba286717e2a35b564dfd05` PR CI завершился SUCCESS: [Validate standard #47571050863](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47571050863), [Linux sandbox probe #47571050850](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47571050850). Validate standard: 307 tests, 7 skipped; Windows finalization lock SUCCESS. Linux live sandbox and candidate-scope probes SUCCESS.
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
 - На точном code HEAD `52e75e1779cb6fb2451ab0e64b6f15465beed6ef` все PR-проверки завершились SUCCESS:
@@ -34,9 +34,9 @@
 
 ## Candidate adapter foundation — 2026-12-06
 
-Добавлены `scripts/candidate_adapter.py` и `tests/test_candidate_adapter.py`.
+Добавлены `scripts/candidate_adapter.py` и `tests/test_candidate_adapter.py`. На точном HEAD `9df5e958d63b70e4a9ba286717e2a35b564dfd05` CI прошёл: 307 tests, 7 skipped; Linux live probe и Windows finalization lock SUCCESS.
 
-Подтверждённая область реализации (до CI):
+Подтверждённая область реализации:
 - frozen `CandidateLaunchSpec` и pure builder без запуска процессов, доступа к секретам, systemd или journal;
 - проверка абсолютного установленного executable, SHA-256 fingerprint через no-follow fd и контроль метаданных во время чтения;
 - канонический argv SHA-256, ограничения размера и credential-like argument guardrails;
