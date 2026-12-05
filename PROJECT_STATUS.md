@@ -479,3 +479,14 @@
 - История PR #11 интегрирована в рабочую ветку `feat/linux-bwrap-runner-integration` отдельным merge-коммитом; PR #12 уже является предком этой ветки.
 - Дальнейшая разработка ведётся только в `feat/linux-bwrap-runner-integration` / PR #13. Ветки PR #11 и #12 сохраняются как исторические резервные ссылки и больше не развиваются.
 - Интеграция считается проверенной только после прохождения CI на новом merge-коммите.
+
+
+## 42. Consolidated branch verification and workspace quota probe — 2026-12-05
+
+- PR #13 (`feat/linux-bwrap-runner-integration`) is now the sole active development PR and targets `main` directly. Its head contains the former PR #11 and PR #12 history; PR #11 and #12 remain unchanged, open, draft, and frozen as historical references.
+- Consolidation commit: `e4d6fa3a2068ebf33ddda540f71cece8301ec223`. Its parents are the previous PR #13 head and PR #11 head; PR #12 is included through the existing ancestry. No commit was made to `main`.
+- Hosted Ubuntu 24.04 verification passed: 26 focused Bubblewrap integration tests and 134 full repository unit tests. `Validate standard` passed, including documentation validation and the Windows finalization fail-closed check.
+- The Linux probe verified a privileged host tmpfs with 64 MiB/1024-inode limits and verified cleanup. A separate systemd timer successfully cleaned an orphaned tmpfs mount; negative controls confirmed that mismatched mount IDs, unsafe ownership-record permissions, and symlink substitution are rejected.
+- The optional systemd `TemporaryFileSystem` scope property probe was not supported by the hosted systemd manager (`Unknown assignment`). This probe is non-blocking and does not provide workspace quota enforcement. Direct privileged tmpfs mounting and watchdog cleanup are available, but runner integration is not implemented.
+- Total candidate workspace usage remains unbounded. No workspace quota setting is enabled in shipped profiles. The full prepare→handoff→freeze→snapshot→restore→crash-recovery protocol and adversarial test matrix remain mandatory before claiming a quota.
+- macOS remains explicitly out of scope. The supported target matrix is Linux and Windows only; do not add macOS jobs, code, or design work.
