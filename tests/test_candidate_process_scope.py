@@ -32,6 +32,7 @@ IDENTITY = {
 class FakeSystemctl:
     def __init__(self, *, stop_result=0, remove_after_stop=True):
         self.load_state = "loaded"
+        self.description = candidate_scope_description(RUN_ID, RUN_TOKEN)
         self.active_state = "active"
         self.sub_state = "running"
         self.control_group = CONTROL_GROUP
@@ -51,10 +52,7 @@ class FakeSystemctl:
         if "show" in command:
             values = {
                 "Id": UNIT,
-                "Description": (
-                    candidate_scope_description(RUN_ID, RUN_TOKEN)
-                    if self.load_state == "loaded" else ""
-                ),
+                "Description": self.description,
                 "LoadState": self.load_state,
                 "ActiveState": self.active_state,
                 "SubState": self.sub_state,
@@ -82,6 +80,7 @@ class FakeSystemctl:
             self.sub_state = "dead"
             if self.remove_after_stop:
                 self.load_state = "not-found"
+                self.description = ""
                 self.control_group = ""
                 self.unit_type = ""
                 self.slice = ""
@@ -195,6 +194,8 @@ class CandidateScopeTests(unittest.TestCase):
                     "ActiveState": "active_state",
                     "SubState": "sub_state",
                 }[field]
+                if field == "Description":
+                    runner.description = value
                 if field == "Id":
                     original = runner.__call__
                     def wrong_id(command, **kwargs):
