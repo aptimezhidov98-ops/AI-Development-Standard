@@ -189,6 +189,22 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(identity["device"], observed["device"])
         self.assertEqual(identity["inode"], observed["inode"])
 
+    def test_image_creation_rejects_symlinked_parent_components(self):
+        real_parent = self.root / "real-parent"
+        real_parent.mkdir()
+        linked_parent = self.root / "linked-parent"
+        linked_parent.symlink_to(real_parent, target_is_directory=True)
+        image = linked_parent / "workspace.img"
+
+        def fake_mkfs(command, check, text, capture_output, pass_fds):
+            pass
+
+        with mock.patch.object(helper.os, "geteuid", side_effect=[0, os.getuid()]):
+            with self.assertRaisesRegex(ValueError, "parent directory"):
+                helper.create_image(image, 16 * 1024 * 1024, runner=fake_mkfs)
+
+        self.assertFalse((real_parent / "workspace.img").exists())
+
     def test_image_creation_removes_only_its_partial_image_when_formatting_fails(self):
         image = self.root / "partial.img"
 
