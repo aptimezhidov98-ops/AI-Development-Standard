@@ -101,6 +101,22 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         self.assertEqual(result["pending_jobs"], [])
         self.assertEqual(sum("show" in command for command in runner.commands), 2)
 
+    def test_inspection_accepts_empty_systemd_job_listing_message(self):
+        runner = FakeSystemctl()
+        original = runner.__call__
+
+        def no_jobs_message(command, **kwargs):
+            if "list-jobs" in command:
+                return subprocess.CompletedProcess(
+                    command, 0, stdout="No jobs running.\\n", stderr=""
+                )
+            return original(command, **kwargs)
+
+        result = systemd_lease.inspect_systemd_lease(
+            LEASE, RUN_ID, EXECUTABLE, ARGV, runner=no_jobs_message
+        )
+        self.assertEqual(result["pending_jobs"], [])
+
     def test_inspection_rejects_pending_start_or_stop_jobs_for_either_unit(self):
         for unit in (TIMER_UNIT, SERVICE_UNIT):
             with self.subTest(unit=unit):
