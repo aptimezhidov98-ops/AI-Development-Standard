@@ -29,7 +29,7 @@ class WatchdogExpiryActorTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _create_mounted_journal(self):
+    def _create_mounted_journal(self, *, finish_arm=True):
         record = {
             "schema_version": 7,
             "run_id": RUN_ID,
@@ -76,7 +76,8 @@ class WatchdogExpiryActorTests(unittest.TestCase):
         journal.transition_journal(
             self.state_dir, RUN_ID, "mounted", "lease_arm_intent", {"lease": lease}
         )
-        journal.transition_journal(self.state_dir, RUN_ID, "lease_arm_intent", "lease_armed")
+        if finish_arm:
+            journal.transition_journal(self.state_dir, RUN_ID, "lease_arm_intent", "lease_armed")
 
     def _add_candidate(self):
         with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
@@ -136,16 +137,14 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             self.assertEqual(session.read()["identity"]["current_mount"], None)
 
     def test_arm_race_from_lease_arm_intent_is_handled_without_claiming_lease_armed(self):
+        (self.state_dir / f"{RUN_ID}.json").unlink()
+        self._create_mounted_journal(finish_arm=False)
         with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
-            session.transition("lease_armed", "lease_stop_intent")
-            session.transition("lease_stop_intent", "watchdog_expiry_intent")
-            # Exercise the durable intent continuation path: it must not write
-            # lease_armed or repeat a completed arm operation.
-            self.events.clear()
+            self.assertEqual(session.read()["state"], "lease_arm_intent")
             result = self._run(session)
             self.assertEqual(result["journal"]["state"], "watchdog_lease_stop_intent")
             self.assertEqual(self.events[0][0], "proof")
-            self.assertEqual(self.events[1][0], "stop_timer")
+            self.assertEqual(self.events[1], ("stop_timer", "watchdog_expiry_intent"))
 
     def test_candidate_is_quiesced_and_rechecked_before_exact_workspace_unmount(self):
         candidate = self._add_candidate()
