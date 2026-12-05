@@ -8,8 +8,8 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный code HEAD: `9df5e958d63b70e4a9ba286717e2a35b564dfd05`.
-- На точном HEAD `9df5e958d63b70e4a9ba286717e2a35b564dfd05` PR CI завершился SUCCESS: [Validate standard #47571050863](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47571050863), [Linux sandbox probe #47571050850](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47571050850). Validate standard: 307 tests, 7 skipped; Windows finalization lock SUCCESS. Linux live sandbox and candidate-scope probes SUCCESS.
+- Последний проверенный code HEAD: `2aecab9f6acf3b6950116a1727a5714a85355a0d`.
+- На точном HEAD `2aecab9f6acf3b6950116a1727a5714a85355a0d` обе PR-проверки завершились SUCCESS: [Validate standard #47572023578](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47572023578) и [Linux sandbox probe #47572023565](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47572023565). Validate standard: 316 tests, 7 skipped; Windows finalization lock SUCCESS. Linux live probes, включая candidate scope containment/quiescence, SUCCESS.
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
 - На точном code HEAD `52e75e1779cb6fb2451ab0e64b6f15465beed6ef` все PR-проверки завершились SUCCESS:
@@ -129,4 +129,6 @@
 
 Это не launcher: процесс не запускается, systemd-run не вызывается, секреты не читаются. Вызвавшая сторона обязана удерживать общий per-run lifecycle lock. Ошибка readback после записи означает неоднозначное, возможно уже durable состояние; запускать агент или повторять операцию вслепую запрещено.
 
-На момент этой записи CI для нового HEAD ещё не получен. Не отмечать этап проверенным до завершения Validate standard и Linux sandbox probe на точном HEAD.
+Проверено на точном HEAD `2aecab9f6acf3b6950116a1727a5714a85355a0d`: Validate standard SUCCESS (316 tests, 7 skipped; Windows finalization lock SUCCESS), Linux sandbox probe SUCCESS. Новый интеграционный тест подтвердил работу через настоящий `LifecycleSession` и schema-v6 journal. Этот этап подтверждён; внешний CLI launcher и последующие lifecycle actors остаются незавершёнными.
+
+- Интеграционный тест `test_real_lifecycle_session_persists_intent_through_schema_v6_journal` использует настоящий `lifecycle_session`, проходит полный путь создания schema-v6 журнала до `lease_armed`, записывает launch intent и повторно читает durable journal после выхода из lock. На HEAD `2aecab9f6acf3b6950116a1727a5714a85355a0d` тест прошёл в общем наборе: 316 tests, 7 skipped.
