@@ -210,7 +210,7 @@ def image_identity(image: Path) -> dict:
 
 def verify_image_identity(image: Path, expected: dict) -> None:
     actual = image_identity(image)
-    if any(actual.get(key) != expected.get(key) for key in ("device", "inode")):
+    if any(actual.get(key) != expected.get(key) for key in ("device", "inode", "size")):
         raise ValueError("backing image identity changed")
 
 
