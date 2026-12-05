@@ -43,12 +43,13 @@ The existing schema-v5 states and their transitions remain unchanged except for 
 | `candidate_started` | `candidate_stop_intent` | Normal exit, timeout, cancellation, or operator stop requested; no new candidate work may be accepted |
 | `candidate_stop_intent` | `candidate_stopped` | Exact scope has been independently inspected/quiesced and cgroup-v2 process/thread population is proven empty |
 | `candidate_stopped` | `lease_stop_intent` | Candidate quiescence is complete; normal watchdog lease shutdown may begin |
+| `lease_stop_intent` | `watchdog_expiry_intent` | Watchdog expiry raced with normal lease shutdown; candidate scope must be rechecked before unmount |
 
 All candidate states may fail closed to `blocked` under the existing terminal safety rule. There is no transition from a candidate state back to `candidate_started`, and recovery never restarts the agent.
 
 ### Watchdog expiry while a candidate may exist
 
-The watchdog branch must not unmount the workspace until it has independently quiesced the candidate scope:
+The watchdog branch must not unmount the workspace until it has independently quiesced the candidate scope. Expiry is also permitted to preempt the normal `lease_stop_intent` stage; this race takes the same watchdog candidate-stop path and does not trust the earlier normal-stop observation:
 
 | Current state | Next state | Required meaning |
 |---|---|---|

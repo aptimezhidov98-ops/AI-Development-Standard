@@ -311,6 +311,7 @@ _STATE_TRANSITIONS_V6["candidate_stopped"] = {
 _STATE_TRANSITIONS_V6["watchdog_expiry_intent"].add(
     "watchdog_candidate_stop_intent"
 )
+_STATE_TRANSITIONS_V6["lease_stop_intent"].add("watchdog_expiry_intent")
 _STATE_TRANSITIONS_V6["watchdog_candidate_stop_intent"] = {
     "watchdog_candidate_stopped"
 }

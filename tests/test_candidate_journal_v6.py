@@ -202,6 +202,31 @@ class CandidateJournalV6Tests(unittest.TestCase):
         )
         self.assertEqual(helper.read_journal(self.state_dir, run_id)["state"], "watchdog_unmount_intent")
 
+    def test_watchdog_expiry_racing_with_lease_stop_rechecks_candidate_scope(self):
+        run_id = self.mounted_with_lease()
+        helper.transition_journal(
+            self.state_dir, run_id, "lease_armed", "candidate_launch_intent",
+            {"candidate": self.candidate_identity(run_id, revision=9)},
+        )
+        helper.transition_journal(self.state_dir, run_id, "candidate_launch_intent", "candidate_started")
+        helper.transition_journal(self.state_dir, run_id, "candidate_started", "candidate_stop_intent")
+        helper.transition_journal(self.state_dir, run_id, "candidate_stop_intent", "candidate_stopped")
+        helper.transition_journal(self.state_dir, run_id, "candidate_stopped", "lease_stop_intent")
+        helper.transition_journal(
+            self.state_dir, run_id, "lease_stop_intent", "watchdog_expiry_intent"
+        )
+        helper.transition_journal(
+            self.state_dir, run_id, "watchdog_expiry_intent", "watchdog_candidate_stop_intent"
+        )
+        helper.transition_journal(
+            self.state_dir, run_id, "watchdog_candidate_stop_intent", "watchdog_candidate_stopped"
+        )
+        result = helper.transition_journal(
+            self.state_dir, run_id, "watchdog_candidate_stopped", "watchdog_unmount_intent"
+        )
+        self.assertEqual(result["state"], "watchdog_unmount_intent")
+        self.assertIsNotNone(result["identity"]["candidate"])
+
     def test_watchdog_without_candidate_keeps_existing_direct_unmount_path(self):
         run_id = self.mounted_with_lease()
         helper.transition_journal(self.state_dir, run_id, "lease_armed", "watchdog_expiry_intent")

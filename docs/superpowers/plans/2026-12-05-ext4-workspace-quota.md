@@ -415,3 +415,14 @@ The schema-v3 journal is advanced to schema v4 before changing its identity shap
 - Added tests/test_candidate_scope.py covering deterministic identity, token/run-ID separation, allowed run-ID characters, maximum length, and malformed IDs/tokens.
 - Added both new paths to push and pull_request filters in linux-sandbox-probe.yml so the focused helper and complete repository suite run in CI.
 - The helper is deliberately pure: it does not create, inspect, stop, or claim ownership of a systemd unit. Candidate process containment, observer/quiescer, adapter launch, schema-v6 journal states, and recovery integration remain unfinished.
+
+### Schema-v6 candidate journal implementation checkpoint — 2026-12-05
+
+- Implemented strict schema-v6 journal validation in scripts/ext4_workspace_helper.py while retaining the original schema-v5 validator unchanged. V6 reuses the full v5 validator through a compatibility projection for all pre-existing identity and mount invariants.
+- V6 adds one exact identity key, candidate: null until launch intent, then a write-once object containing deterministic scope_unit, argv_sha256, adapter_id, and launch_intent_revision. Scope identity validation reuses scripts/candidate_scope.py rather than duplicating the naming algorithm.
+- Added candidate_launch_intent -> candidate_started -> candidate_stop_intent -> candidate_stopped states. Candidate identity is required in these states and retained afterward.
+- Added watchdog_candidate_stop_intent -> watchdog_candidate_stopped. If candidate identity exists, watchdog_expiry_intent cannot proceed directly to watchdog_unmount_intent; the transition is rejected unless candidate quiescence is separately recorded. Runs without candidate identity retain the direct watchdog path.
+- Added schema-v6 compatibility tests for normal launch/stop, invalid identity, v5 strictness/no implicit promotion, watchdog quiescence, and the watchdog-without-candidate path. Added a race edge allowing watchdog expiry to preempt lease_stop_intent; the candidate scope is rechecked even if normal shutdown had already recorded candidate_stopped.
+- CI on baseline implementation HEAD c82b7f693403df39d63ab10195a6d05aaa40a5fd completed SUCCESS for Validate standard, Linux PR probe, and Linux push probe. The race-edge change and this checkpoint update require a fresh full CI run on their resulting HEAD.
+- Still not implemented: candidate systemd observer/quiescer, controller-owned agent launcher, watchdog/recovery actor wiring, crash-injection matrix, and live integration proving external agent descendants remain in the exact scope. Workspace quota remains disabled.
+
