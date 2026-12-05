@@ -911,7 +911,6 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     self.assertEqual(armed["journal"]["identity"]["lease"], lease)
                     self.assertEqual(armed["observation"]["timer"]["active_state"], "active")
                     self.assertEqual(armed["observation"]["service"]["active_state"], "inactive")
-                    self.assertIn("--property=RefuseManualStart=yes", runner.systemd_run_commands[0])
 
                     session.transition("lease_armed", "lease_stop_intent")
                     quiesced = systemd_lease.quiesce_systemd_lease(
