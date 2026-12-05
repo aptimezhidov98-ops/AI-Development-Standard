@@ -192,6 +192,23 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
         self.assertEqual(helper.read_journal(self.state_dir, "run-skip")["state"], "image_created")
 
+    def test_journal_transition_allows_next_state_and_blocks_terminal_reentry(self):
+        initial = {
+            "schema_version": 1,
+            "run_token": "e" * 64,
+            "state": "image_created",
+        }
+        helper.write_journal(self.state_dir, "run-terminal", initial)
+
+        updated = helper.update_journal(
+            self.state_dir, "run-terminal", {"state": "filesystem_formatted"}
+        )
+        self.assertEqual(updated["state"], "filesystem_formatted")
+
+        helper.update_journal(self.state_dir, "run-terminal", {"state": "blocked"})
+        with self.assertRaisesRegex(ValueError, "terminal state"):
+            helper.update_journal(self.state_dir, "run-terminal", {"state": "complete"})
+
     def test_mount_identity_parser_requires_exact_single_mount(self):
         record = {
             "mount_id": "42",
