@@ -240,3 +240,23 @@ This design checkpoint is superseded in part by the implementation checkpoints b
 - The explicit loop/mount functions are primitives; they are not yet orchestrated by a complete lifecycle API or persisted intent/observation flow.
 - Freeze, snapshot, restore, lease/watchdog integration, and end-to-end recovery remain unimplemented.
 - No workspace quota is enabled or claimed in shipped profiles.
+
+
+### Task 2C implementation checkpoint — 2026-12-05
+
+**Implemented on PR #13, commit `68c9069fe63e7d08d9b7cec87ba6adc9da4538ad`:**
+- Workspace parent traversal is opened component-by-component without following symlinks. The opened parent directory's device/inode must match the immutable workspace identity in the journal.
+- The workspace mountpoint is opened relative to that pinned parent with `O_PATH|O_DIRECTORY|O_NOFOLLOW`. Its recorded path must match exactly; the mountpoint must be a root-owned directory that is not group/world writable.
+- Mount creation uses Linux's file-descriptor-based new mount API: `fsopen`, `fsconfig`, `fsmount`, and `move_mount`. The detached ext4 mount is attached to the exact pinned target directory descriptor, not by resolving the target pathname again. `nodev,nosuid` are applied at mount creation.
+- The ext4 generic `source` parameter is supplied using `FSCONFIG_SET_STRING`; after attachment, mountinfo must contain exactly one entry for the requested target with ext4 source and the expected loop major/minor.
+- Unmount revalidates the recorded mount ID/source/device identity, pins and verifies the parent and mountpoint inode, then closes the mount-root descriptor before unmounting. Keeping that descriptor open causes the kernel to return `EBUSY`; the actual `umount2` path is therefore resolved through `/proc/self/fd/<pinned-parent-fd>/<target-name>`. The parent is required to remain root-controlled, and the recorded mount ID must disappear afterward.
+- Added a regression test that renames/replaces the parent pathname after opening it and proves the descriptor still references the original directory inode.
+
+**Validation on this exact commit:**
+- `Validate standard`: success.
+- `Probe Linux benchmark sandbox`: success on the pull-request event.
+- The complete repository unit-test suite passed.
+- The privileged Ubuntu 24.04 ext4 helper test passed against the real kernel, including explicit loop configure, fd-pinned mount, exact unmount, and loop detach.
+- Existing durable ext4 watchdog and persistence probes passed.
+
+**Remaining limitation:** The mount/unmount primitives are still not orchestrated by prepare/finalizer/watchdog/recovery under the shared lifecycle lock. The pathname used for `umount2` is anchored to a pinned, root-controlled parent directory; this does not protect against a concurrent privileged root actor changing that directory. Full lifecycle intents, crash reconciliation, freeze/snapshot/restore, and rollout remain unfinished. No workspace quota is enabled.
