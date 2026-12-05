@@ -742,7 +742,7 @@ def assert_systemd_lease_available(
 
 def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
     """Install an exact runtime drop-in so the elapsed transient timer stays queryable."""
-    fd, source_path = tempfile.mkstemp(prefix=".watchdog-retain-timer-", dir="/run")
+    fd, source_path = tempfile.mkstemp(prefix=".watchdog-retain-timer-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as source:
             source.write("[Timer]\nRemainAfterElapse=yes\n")
