@@ -401,6 +401,9 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
         finally:
             os.close(check_parent_fd)
         os.fsync(fd)
+        # Persist the directory entry as well as the image contents. Without
+        # this, a power loss can lose the newly-created name after mkfs/fsync.
+        os.fsync(parent_fd)
         result = os.fstat(fd)
         return {"device": result.st_dev, "inode": result.st_ino, "size": result.st_size}
     except BaseException:
