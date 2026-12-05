@@ -95,7 +95,7 @@ class CandidateScopeTests(unittest.TestCase):
         (self.root / "cgroup.controllers").write_text("cpu memory pids\n", encoding="ascii")
         self.group = self.root / "system.slice" / UNIT
         self.group.mkdir(parents=True)
-        self.write_scope(events="populated 1\\nfrozen 0\\n")
+        self.write_scope(events="populated 1\nfrozen 0\n")
         self.runner = FakeSystemctl()
 
     def tearDown(self):
