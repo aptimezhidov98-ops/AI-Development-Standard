@@ -70,8 +70,13 @@ def _parse_properties(output: str) -> dict[str, str]:
         if not separator or not key or key in properties:
             raise ValueError("candidate scope properties are malformed or duplicated")
         properties[key] = value
-    if set(properties) != set(_PROPERTIES):
-        raise ValueError("candidate scope inspection omitted or added properties")
+    required = {"Id", "LoadState", "ActiveState", "SubState", "ControlGroup"}
+    missing = required - properties.keys()
+    if missing:
+        raise ValueError(
+            "candidate scope inspection omitted required properties: "
+            + ", ".join(sorted(missing))
+        )
     return properties
 
 
@@ -168,6 +173,8 @@ def _validate_systemd_scope(
         raise ValueError("inactive candidate scope has an unexpected substate")
 
     if load_state == "loaded":
+        if set(_PROPERTIES) - properties.keys():
+            raise ValueError("loaded candidate scope omitted required ownership properties")
         if (
             properties["Description"] != expected_description
             or properties["Type"] != "scope"
@@ -188,9 +195,9 @@ def _validate_systemd_scope(
             active_state != "inactive"
             or sub_state != "dead"
             or control_group != ""
-            or properties["Description"] not in {"", unit}
-            or properties["Type"] != ""
-            or properties["Slice"] != ""
+            or properties.get("Description", "") not in {"", unit}
+            or properties.get("Type", "") != ""
+            or properties.get("Slice", "") != ""
         ):
             raise ValueError("garbage-collected candidate scope has contradictory unit state")
         return False, False
