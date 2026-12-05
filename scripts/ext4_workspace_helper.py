@@ -309,7 +309,7 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
             {"generation", "mount_id", "target", "filesystem", "source", "major", "minor"},
             "mount generation",
         )
-        if generation["generation"] != index:
+        if type(generation["generation"]) is not int or generation["generation"] != index:
             raise ValueError("mount generations must be contiguous and append-only")
         if not isinstance(generation["mount_id"], str) or not generation["mount_id"].isdigit():
             raise ValueError("invalid mount generation ID")

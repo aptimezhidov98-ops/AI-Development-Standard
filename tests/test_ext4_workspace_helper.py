@@ -384,6 +384,11 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         record["identity"]["mount_history"] = [{"generation": 1, **mount}]
         helper._validate_journal(record)
 
+        invalid_type = json.loads(json.dumps(record))
+        invalid_type["identity"]["mount_history"][0]["generation"] = True
+        with self.assertRaisesRegex(ValueError, "contiguous"):
+            helper._validate_journal(invalid_type)
+
         skipped = json.loads(json.dumps(record))
         skipped["identity"]["mount_history"][0]["generation"] = 2
         with self.assertRaisesRegex(ValueError, "contiguous"):
