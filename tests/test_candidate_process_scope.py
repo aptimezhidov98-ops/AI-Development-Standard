@@ -352,8 +352,7 @@ class CandidateScopeTests(unittest.TestCase):
             self.remove_scope()
         self.runner.on_stop = empty_cgroup
         result = candidate_process_scope.quiesce_candidate_scope(
-            IDENTITY, RUN_ID, RUN_TOKEN,
-            cgroup_root=self.root, runner=self.runner,
+            self.session, cgroup_root=self.root, runner=self.runner,
         )
         self.assertTrue(result["empty"])
         self.assertTrue(result["quiesced"])
@@ -410,6 +409,7 @@ class CandidateScopeTests(unittest.TestCase):
     def test_quiescer_is_idempotent_for_a_proven_garbage_collected_scope(self):
         self.remove_scope()
         self.runner.load_state = "not-found"
+        self.runner.description = ""
         self.runner.active_state = "inactive"
         self.runner.sub_state = "dead"
         self.runner.control_group = ""
@@ -419,8 +419,7 @@ class CandidateScopeTests(unittest.TestCase):
         self.runner.send_sigkill = ""
         self.runner.delegate = ""
         result = candidate_process_scope.quiesce_candidate_scope(
-            IDENTITY, RUN_ID, RUN_TOKEN,
-            cgroup_root=self.root, runner=self.runner,
+            self.session, cgroup_root=self.root, runner=self.runner,
         )
         self.assertTrue(result["empty"])
         self.assertTrue(result["quiesced"])
