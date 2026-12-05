@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Iterable
@@ -158,6 +159,13 @@ def build_candidate_launch_spec(
     executable_path = Path(executable)
     if not executable_path.is_absolute() or executable_path.name in {"", ".", ".."}:
         raise ValueError("executable must be an absolute file path")
+    try:
+        executable_path = executable_path.resolve(strict=True)
+    except (OSError, RuntimeError) as error:
+        raise ValueError("executable must resolve to an installed executable file") from error
+    if not executable_path.is_file() or not os.access(executable_path, os.X_OK):
+        raise ValueError("executable must resolve to an installed executable file")
+    executable = str(executable_path)
     executable_version = _validate_text(
         executable_version, "executable version", maximum=128
     )
