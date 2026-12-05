@@ -1,0 +1,161 @@
+# Generation-aware ext4 workspace recovery contract
+
+**Status:** design checkpoint; not an implementation or production-readiness claim.  
+**Scope:** Linux ext4 loop-backed benchmark workspace on the existing PR #13 branch. Windows backend, macOS, and production workspace quota enablement are outside this change.
+
+## 1. Purpose and safety boundary
+
+The current schema-v4 journal can validate an append-only-looking `mount_history`, but its write path records only generation one. Its singular `identity.mount` is write-once and is also treated as the initial mount. There is no actor that reconciles a crash, records a later mount generation, or proves that a workspace is safe to finalize after watchdog cleanup.
+
+This design closes that gap as one coordinated lifecycle change. A later mount must never be treated as the original mount, and a mount ID alone must never authorize an unmount, remount, detach, or cleanup.
+
+The recovery path is fail-closed. Any contradictory, incomplete, stale, or unavailable observation moves the run to `blocked` (or leaves it in a non-success recovery state); it must not guess, allocate a replacement loop device, detach an uncertain device, or publish a restored workspace.
+
+No workspace quota may be enabled until implementation, actor integration, and the complete crash-injection matrix described here pass on the exact candidate HEAD.
+
+## 2. Journal model and schema boundary
+
+The implementation must introduce a new journal schema version (proposed schema v5). Schema v4 is not silently upgraded. Existing v4 journals are not eligible for automatic recovery by the new actor; they remain fail-closed and require a separately designed/manual recovery procedure. No in-place reinterpretation of v4 fields is permitted.
+
+The v5 identity model must distinguish:
+
+- **Immutable loop identity:** the exact loop path, major/minor, backing image device/inode, offset, and size limit. It is fixed once attached and remains the only loop device the run may use.
+- **Append-only mount history:** one immutable record per successfully observed mount generation. Each record contains generation number, mount ID, target, filesystem, source, major/minor, and enough observation metadata to bind it to the host mount namespace and journal revision.
+- **Current mount identity:** a nullable pointer/value representing the one mount currently proven active for this run. It is set only when a mount has been independently observed and validated; it is cleared only after independent evidence proves that exact current mount is absent.
+- **Initial mount compatibility:** generation one remains preserved in history. No later generation may overwrite or masquerade as generation one.
+
+All writes to mount history must be append-only and performed only by a dedicated lifecycle operation under the existing per-run lock. Generic identity patching must not be able to append, replace, reorder, truncate, or clear history. Current mount identity is mutable only through explicit mount/unmount transitions and must always refer to the latest history generation when non-null.
+
+A mount ID is a kernel observation, not a durable global identity. The implementation must not rely on mount ID alone. Every live decision must also match mount namespace identity, target, ext4 filesystem, loop source, major/minor, and the pinned workspace parent/target identity. If the kernel reuses a mount ID after a previously verified unmount, the generation number and fresh before/after observations distinguish the new event; if those observations cannot distinguish it safely, recovery blocks.
+
+## 3. State machine additions
+
+The existing normal prepare/finalize path remains forward-only. Recovery is an explicit branch, not an unrestricted transition back to `mounted` or `lease_armed`.
+
+The implementation must add explicit states/transitions for:
+
+1. watchdog expiry intent;
+2. watchdog unmount intent;
+3. watchdog unmount independently verified;
+4. watchdog lease-stop intent;
+5. watchdog lease stop independently verified;
+6. recovery inspection intent;
+7. recovery inspection complete;
+8. recovery remount intent;
+9. recovery mount independently verified;
+10. handoff to the existing freeze/snapshot/finalize path.
+
+The exact state names may follow the codebase's naming conventions, but the transition graph must preserve these semantics:
+
+- A watchdog state cannot be declared unmounted merely because `umount2` returned success. The exact recorded mount must be absent from a fresh host mountinfo observation.
+- A watchdog lease is stopped only after the exact recorded service/timer relationship is inspected and inactivity/no pending execution is verified. Unit names or journal identity alone do not prove systemd runtime ownership.
+- `recovery_required` is not a success state. It may enter recovery inspection only through an explicit transition under the same run lock.
+- Recovery may proceed to a new mount generation only after the old generation is proven absent and the exact original loop attachment and backing image are proven unchanged.
+- Recovery remount is recorded as generation N+1, never by rewriting generation one.
+- After the recovery mount is verified, control passes to the existing freeze → snapshot → verified snapshot → unmount → loop detach → restore → cleanup path. No candidate process is restarted as part of recovery.
+- No transition from an ambiguous state may reach `complete`, loop detach, workspace publication, or destructive cleanup.
+
+If the final graph cannot represent these constraints without backward transitions or overloaded states, redesign the graph rather than adding permissive edges.
+
+## 4. Recovery actor contract
+
+The recovery actor must hold the same exclusive per-run flock for the entire inspect/reconcile/remount/journal critical section. It must use the held `LifecycleSession`; it must not reacquire the non-reentrant public lock from inside the session.
+
+Before any mount operation, the actor must establish all of the following from independent live observations:
+
+1. Journal is valid, supported, internally consistent, and belongs to the requested run/token.
+2. No candidate process or descendant remains active in the run's enforced process/cgroup scope; the scope is empty and cannot accept further candidate work.
+3. The exact watchdog service and timer are inactive, no timer-triggered service is pending/running, and their runtime properties match the journal's run token and expected unit relationship.
+4. The previous recorded mount generation is absent from a fresh mountinfo snapshot in the expected host mount namespace. A different mount at the workspace target is a conflict, not permission to unmount it.
+5. The original loop device is still attached to the same pinned image inode, with matching loop path, major/minor, backing device/inode, offset, and size limit. The actor must not allocate a new loop device or retarget an existing one.
+6. The backing image and its parent directory still match the recorded device/inode/size and safe ownership/mode requirements.
+7. The workspace parent and mountpoint are reopened without following symlinks and match the recorded device/inode identity. A replacement path is a hard failure.
+8. No other run owns or mounts the same workspace target or backing image.
+
+If any observation is missing, contradictory, times out, or cannot be tied to the same run, the actor records/retains a blocked recovery outcome and performs no remount, detach, restore, or cleanup.
+
+Once inspection passes, the actor mounts only the recorded loop device at the pinned target using the existing fd-pinned new mount API. It independently verifies mountinfo and loop identity after attachment, then appends exactly one new generation and sets current mount identity in the same journal transition. If journal persistence fails after the kernel mount succeeds, the actor must not guess or silently retry; the next recovery pass must identify the unjournaled mount as an orphan/conflict and block pending explicit reconciliation.
+
+## 5. Crash reconciliation rules
+
+The implementation must define and test each crash window, especially:
+
+- before writing an intent;
+- after intent is durable but before the kernel operation;
+- after the kernel operation but before observation;
+- after observation but before journal append;
+- after journal append but before the actor returns;
+- during lease stop and during mount/unmount;
+- during snapshot copy, snapshot verification, displacement, publication, and cleanup.
+
+For each window, recovery must compare the durable journal with fresh kernel/systemd/filesystem observations. It may advance only when one unique safe interpretation exists. It must not infer success from process exit status, an intent record, a stale mount ID, or the absence of an error message.
+
+Specific rules:
+
+- **Mount intent, no matching mount:** retry is allowed only if the exact loop/image/target identities remain valid and no conflicting mount exists.
+- **Mount intent, matching mount exists but no journal generation:** do not append blindly. Treat as an orphaned side effect and block unless a separately tested reconciliation proof uniquely binds it to this run.
+- **Unmount intent, exact mount still present:** a retry may target only the full recorded mount fingerprint while holding the lock; verify absence afterwards.
+- **Unmount intent, exact mount absent:** record unmounted only after a fresh observation also proves no conflicting mount occupies the target.
+- **Unexpected mount at target, changed loop identity, changed image inode, duplicate/conflicting owner, or unavailable mountinfo/systemd evidence:** block; never detach or remove anything.
+- **Loop absent or reassigned:** block. Never allocate a replacement loop device during recovery.
+- **Journal corrupt/unsupported or schema mismatch:** block without destructive actions.
+
+## 6. Required tests
+
+### Journal and state-machine unit tests
+
+- Schema v4 is rejected by the v5 reader; no implicit migration.
+- Initial mount remains generation one and immutable.
+- A second verified mount appends generation two and updates current mount identity atomically.
+- History cannot be edited, reordered, truncated, duplicated, or appended through generic identity updates.
+- Current mount cannot point to an older generation or disagree with history.
+- Current mount is cleared only by a verified unmount transition.
+- Invalid, skipped, duplicate, malformed, stale, and mismatched generations are rejected.
+- Mount records must match immutable loop identity, workspace target identity, and namespace binding.
+- Recovery cannot bypass inspection, skip lease/process checks, or reach success from an ambiguous state.
+- All terminal and blocked states reject unsafe transitions.
+
+### Actor tests with injected observers
+
+- Candidate process scope empty vs active vs unknown.
+- Timer/service inactive vs active vs pending vs mismatched token.
+- Exact prior mount present vs absent vs replaced by another filesystem/source.
+- Exact loop attached vs detached vs reassigned vs backing-image mismatch.
+- Image inode/size and parent path replacement.
+- Workspace parent/mountpoint symlink and inode replacement.
+- Concurrent actor lock contention and duplicate invocation.
+- Mount succeeds but journal write fails.
+- Journal write succeeds but actor crashes before returning.
+- Mount ID reuse with a new generation and safe before/after observation.
+- Conflicting mount at target and another run's ownership marker.
+
+### Privileged Linux integration and crash-injection matrix
+
+Run the real ext4/loop/mountinfo/systemd path on hosted Ubuntu 24.04 with fault injection at every durable boundary listed in section 5. Verify after every injected crash:
+
+- no unrelated mount is unmounted;
+- no loop device is detached unless its exact identity and absence of mount references are proven;
+- candidate processes are not left running;
+- the backing image and candidate data remain intact;
+- the journal is either safely reconciled or remains blocked;
+- workspace publication and cleanup never happen from an ambiguous state.
+
+The full repository CI, focused ext4 helper tests, Linux privileged probe, documentation validation, benchmark acceptance, consumer tests, and Windows finalization fail-closed checks must pass on the exact new HEAD.
+
+## 7. Implementation order and exit criteria
+
+1. Finalize the v5 schema and transition graph with explicit current-mount semantics.
+2. Add journal/state-machine tests first; no actor code yet.
+3. Implement narrowly scoped journal operations for append-generation and verified clear-current-mount.
+4. Implement independent read-only observers for mountinfo, loop attachment, systemd runtime state, process/cgroup emptiness, and pinned filesystem identities.
+5. Implement watchdog/finalizer/recovery actors using one shared lock and explicit intent/observation/persistence ordering.
+6. Add fault-injection tests for every crash window.
+7. Run the full CI and inspect the final diff and exact HEAD.
+
+The stage is complete only when all steps are verified. Until then:
+
+- no production workspace quota is enabled or claimed;
+- no automatic v4 migration is claimed;
+- no remount/recovery actor is claimed;
+- `recovery_required` cannot be treated as success;
+- no merge, release, or change to `main` is authorized by this design.
