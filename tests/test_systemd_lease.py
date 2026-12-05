@@ -69,6 +69,7 @@ class FakeSystemctl:
                     "SubState=waiting" if self.timer_state == "active" else "SubState=dead",
                     f"Triggers={SERVICE_UNIT}",
                     f"FragmentPath=/run/systemd/transient/{TIMER_UNIT}",
+                    "RemainAfterElapse=yes",
                     f"LastTriggerUSecMonotonic={self.last_trigger_monotonic}",
                 ))
             elif unit == SERVICE_UNIT:
@@ -157,6 +158,24 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
             systemd_lease.inspect_systemd_lease(
                 LEASE, RUN_ID, EXECUTABLE, ARGV,
                 runner=manual_start_allowed, require_timer_only_start=True,
+            )
+
+    def test_timer_must_remain_loaded_after_elapse_for_watchdog_only_inspection(self):
+        runner = FakeSystemctl()
+        original = runner.__call__
+
+        def timer_does_not_remain(command, **kwargs):
+            result = original(command, **kwargs)
+            if "show" in command and command[-1] == TIMER_UNIT:
+                result.stdout = result.stdout.replace(
+                    "RemainAfterElapse=yes", "RemainAfterElapse=no"
+                )
+            return result
+
+        with self.assertRaisesRegex(ValueError, "not retained after elapse"):
+            systemd_lease.inspect_systemd_lease(
+                LEASE, RUN_ID, EXECUTABLE, ARGV,
+                runner=timer_does_not_remain, require_timer_only_start=True,
             )
 
     def test_inspection_accepts_empty_control_group_only_for_inactive_service(self):
@@ -622,6 +641,7 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             self.assertIn("--on-active=3600s", command)
             self.assertIn("--property=User=root", command)
             self.assertIn("--property=Group=root", command)
+            self.assertIn("--timer-property=RemainAfterElapse=yes", command)
             self.assertEqual(inspect.call_count, 1)
 
     def test_preflight_collision_leaves_mounted_journal_unchanged(self):
@@ -815,6 +835,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                         "--quiet",
                         f"--unit={unit_base}",
                         "--on-active=1h",
+                        "--timer-property=RemainAfterElapse=yes",
                         "--property=RefuseManualStart=yes",
                         *expected_argv,
                     ],
@@ -839,6 +860,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     lease, run_id, "/usr/bin/python3", expected_argv
                 )
                 self.assertEqual(inspected["service"]["refuse_manual_start"], "yes")
+                self.assertEqual(inspected["timer"]["remain_after_elapse"], "yes")
                 manual_start = subprocess.run(
                     ["/usr/bin/systemctl", "--system", "start", service_unit],
                     check=False, text=True, capture_output=True, timeout=10,
@@ -910,6 +932,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     self.assertEqual(armed["journal"]["state"], "lease_armed")
                     self.assertEqual(armed["journal"]["identity"]["lease"], lease)
                     self.assertEqual(armed["observation"]["timer"]["active_state"], "active")
+                    self.assertEqual(armed["observation"]["timer"]["remain_after_elapse"], "yes")
                     self.assertEqual(armed["observation"]["service"]["active_state"], "inactive")
 
                     session.transition("lease_armed", "lease_stop_intent")
