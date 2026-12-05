@@ -123,6 +123,80 @@ def _parse_ids(output: str, label: str) -> list[int]:
     return identifiers
 
 
+def inspect_cgroup_v2_scope(
+    control_group: str,
+    expected_unit: str,
+    cgroup_root: Path = _DEFAULT_CGROUP_ROOT,
+    *,
+    allow_missing: bool = False,
+) -> dict:
+    """Read one exact cgroup-v2 unit path without mutating it.
+
+    A missing final cgroup directory is reported as removed only when the
+    caller has independently proved that the exact systemd unit is inactive
+    or garbage-collected and has no pending jobs. Missing ancestors always
+    fail closed. The expected unit binds the final path component.
+    """
+    if (
+        not isinstance(expected_unit, str)
+        or not expected_unit
+        or "/" in expected_unit
+        or control_group == ""
+    ):
+        raise ValueError("an exact cgroup path and unit identity are required")
+    group_parts = _canonical_absolute_path(control_group, "systemd ControlGroup")
+    if group_parts[-1] != expected_unit:
+        raise ValueError("cgroup path does not identify the expected systemd unit")
+
+    root_fd = _open_directory(Path(cgroup_root))
+    group_fd = None
+    try:
+        _read_file_at(root_fd, "cgroup.controllers")
+        group_fd = os.dup(root_fd)
+        for index, part in enumerate(group_parts):
+            try:
+                next_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=group_fd)
+            except FileNotFoundError as error:
+                if index != len(group_parts) - 1:
+                    raise ValueError("ancestor cgroup directory is missing") from error
+                if not allow_missing:
+                    raise ValueError("exact cgroup directory is missing") from error
+                return {
+                    "control_group": control_group,
+                    "empty": True,
+                    "removed": True,
+                    "populated": False,
+                    "process_count": 0,
+                    "thread_count": 0,
+                }
+            os.close(group_fd)
+            group_fd = next_fd
+
+        if not stat.S_ISDIR(os.fstat(group_fd).st_mode):
+            raise ValueError("recorded cgroup path is not a directory")
+        events_before = _parse_events(_read_file_at(group_fd, "cgroup.events"))
+        processes = _parse_ids(_read_file_at(group_fd, "cgroup.procs"), "cgroup.procs")
+        threads = _parse_ids(_read_file_at(group_fd, "cgroup.threads"), "cgroup.threads")
+        events_after = _parse_events(_read_file_at(group_fd, "cgroup.events"))
+        if events_before["populated"] != events_after["populated"]:
+            raise ValueError("cgroup population changed during observation")
+        populated = events_after["populated"] == 1
+        if not populated and (processes or threads):
+            raise ValueError("cgroup.events and process lists contain contradictory observations")
+        return {
+            "control_group": control_group,
+            "empty": not populated,
+            "removed": False,
+            "populated": populated,
+            "process_count": len(processes),
+            "thread_count": len(threads),
+        }
+    finally:
+        if group_fd is not None:
+            os.close(group_fd)
+        os.close(root_fd)
+
+
 def inspect_cgroup_v2_process_scope(
     lease_observation: dict,
     cgroup_root: Path = _DEFAULT_CGROUP_ROOT,
@@ -172,52 +246,6 @@ def inspect_cgroup_v2_process_scope(
             "process_count": 0,
             "thread_count": 0,
         }
-    group_parts = _canonical_absolute_path(control_group, "systemd ControlGroup")
-    if group_parts[-1] != service_unit:
-        raise ValueError("systemd ControlGroup does not identify the recorded service unit")
-
-    root_fd = _open_directory(Path(cgroup_root))
-    group_fd = None
-    try:
-        _read_file_at(root_fd, "cgroup.controllers")
-        group_fd = os.dup(root_fd)
-        for index, part in enumerate(group_parts):
-            try:
-                next_fd = os.open(part, _DIRECTORY_FLAGS, dir_fd=group_fd)
-            except FileNotFoundError as error:
-                if index != len(group_parts) - 1:
-                    raise ValueError("ancestor cgroup directory is missing") from error
-                return {
-                    "control_group": control_group,
-                    "empty": True,
-                    "removed": True,
-                    "populated": False,
-                    "process_count": 0,
-                    "thread_count": 0,
-                }
-            os.close(group_fd)
-            group_fd = next_fd
-
-        if not stat.S_ISDIR(os.fstat(group_fd).st_mode):
-            raise ValueError("recorded cgroup path is not a directory")
-        events_before = _parse_events(_read_file_at(group_fd, "cgroup.events"))
-        processes = _parse_ids(_read_file_at(group_fd, "cgroup.procs"), "cgroup.procs")
-        threads = _parse_ids(_read_file_at(group_fd, "cgroup.threads"), "cgroup.threads")
-        events_after = _parse_events(_read_file_at(group_fd, "cgroup.events"))
-        if events_before["populated"] != events_after["populated"]:
-            raise ValueError("cgroup population changed during observation")
-        populated = events_after["populated"] == 1
-        if not populated and (processes or threads):
-            raise ValueError("cgroup.events and process lists contain contradictory observations")
-        return {
-            "control_group": control_group,
-            "empty": not populated,
-            "removed": False,
-            "populated": populated,
-            "process_count": len(processes),
-            "thread_count": len(threads),
-        }
-    finally:
-        if group_fd is not None:
-            os.close(group_fd)
-        os.close(root_fd)
+    return inspect_cgroup_v2_scope(
+        control_group, service_unit, cgroup_root, allow_missing=True
+    )
