@@ -859,8 +859,10 @@ def open_recorded_loop_device(
             "inode": image_record["inode"],
             "size": image_record["size"],
         }
+        # Keep the canonical journal path in the attachment. dev_root may be
+        # redirected in tests, but must never leak into the observed identity.
         attachment = LoopDeviceAttachment(
-            loop_path, actual_major, actual_minor, loop_fd,
+            Path(loop_record["path"]), actual_major, actual_minor, loop_fd,
             image_path, image_identity_record,
         )
         observed = verify_loop_attachment(
