@@ -231,10 +231,11 @@ class CandidateJournalV6Tests(unittest.TestCase):
             "run_token": "a" * 64, "timer_trigger": "benchmark-run.service",
         }
         helper._validate_journal(legacy)
+        helper.write_journal(self.state_dir, "run-legacy", self.initial("run-legacy", version=5))
         with self.assertRaisesRegex(ValueError, "candidate lifecycle requires schema v6"):
             helper.transition_journal(
-                self.state_dir, "run-legacy", "lease_armed", "candidate_launch_intent",
-                {"candidate": self.candidate_identity("run-legacy", revision=8)},
+                self.state_dir, "run-legacy", "image_create_intent", "candidate_launch_intent",
+                {"candidate": self.candidate_identity("run-legacy", revision=1)},
             )
 
 
