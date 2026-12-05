@@ -8,12 +8,12 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный code/workflow HEAD: `fb76212cc48697baa76fce1fb95ea6227c553027`
+- Последний проверенный HEAD: `ddea07e77dd830a6ecf6e34d548b469e52cf21b8`
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
-- На точном HEAD `fb76212cc48697baa76fce1fb95ea6227c553027` все PR-проверки завершились SUCCESS:
-  - Linux sandbox probe (PR): [47560878666](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47560878666)
-  - Validate standard (PR): [47560878658](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47560878658)
+- На точном HEAD `ddea07e77dd830a6ecf6e34d548b469e52cf21b8` все PR-проверки завершились SUCCESS:
+  - Linux sandbox probe (PR): [47561047913](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47561047913)
+  - Validate standard (PR): [47561047886](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47561047886)
   - Windows finalization lock — SUCCESS в составе Validate standard.
 - На предыдущем HEAD `5f1ed4357657b2398a83a9c785e91d50953a4679` также успешно прошли Linux sandbox probe, Validate standard и Windows finalization lock.
 
@@ -32,10 +32,12 @@
 ## Подтверждённая реализация
 
 - Универсальный runner: `scripts/agent_benchmark_generic.py`.
-- Sandbox backend и process containment primitives: `scripts/sandbox_backend.py`, `scripts/process_scope.py`.
+- `scripts/agent_benchmark_generic.py` содержит действующий Linux Bubblewrap launcher; `scripts/sandbox_backend.py` пока только типизированный контракт и fake для тестов, не production backend.
+- `scripts/process_scope.py` — read-only cgroup-v2 observer для проверенной systemd service scope; он ещё не подключён к candidate lifecycle actor/quiescer.
 - Systemd lease inspection/quiescence: `scripts/systemd_lease.py`.
 - Ext4 image, journal, loop/mount primitives: `scripts/ext4_workspace_helper.py`.
-- Candidate scope identity helper: `scripts/candidate_scope.py`.
+- Candidate scope identity helper: `scripts/candidate_scope.py`; он уже используется при проверке candidate identity в journal schema v6.
+- `scripts/workspace_snapshot.py` реализует проверенные inventory/snapshot primitives из первого задания lifecycle plan, но пока не подключён к finalizer/watchdog/recovery. Это не означает, что snapshot/restore lifecycle реализован.
 - Schema v6 candidate lifecycle journal реализован в `scripts/ext4_workspace_helper.py`; строгая schema v5 сохранена отдельно, автоматической миграции v5 → v6 нет.
 - Контракты: [candidate execution](docs/benchmark-runs/CANDIDATE-AGENT-EXECUTION-CONTRACT.md), [schema v6](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md), [ext4 recovery](docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md).
 - Детальный план: [ext4 workspace lifecycle plan](docs/superpowers/plans/2026-12-05-ext4-workspace-quota.md).
@@ -66,9 +68,11 @@
 
 - Историческая контрольная точка до этого краткого формата: [PROJECT_STATUS_HISTORY.md](docs/archive/PROJECT_STATUS_HISTORY.md). Архив сохраняется, но не должен загружаться целиком при каждом продолжении.
 - Проверка дерева на контрольном HEAD: 119 файлов; все 52 пути, которые требует `scripts/validate_docs.py`, существуют.
-- Проверены основные runtime-модули `scripts/`: подтверждённых неиспользуемых импортов или безопасных кандидатов на удаление пока не найдено. Проверенные модули используют стандартную библиотеку Python; отдельный production dependency manifest в дереве не обнаружен.
+- Проверены основные runtime-модули `scripts/`, импорты и назначение тестов: подтверждённых неиспользуемых импортов или безопасных кандидатов на удаление пока не найдено. Проверенные модули используют стандартную библиотеку Python; отдельный production dependency manifest в дереве не обнаружен.
+- `sandbox_backend.py` и `workspace_snapshot.py` пока не имеют production caller, но оба прямо предусмотрены документацией/планом как незавершённые интеграционные примитивы; удалять их как мусор нельзя. `candidate_scope.py` используется валидацией schema v6; `fixture_manifest.py` остаётся отдельной CLI-утилитой и имеет собственные тесты.
+- Проверка `scripts/validate_docs.py` и успешный CI подтверждают обязательные документы и локальные Markdown-ссылки. Документы SANDBOX-BACKEND-DESIGN, CANDIDATE-JOURNAL-SCHEMA-V6 и EXT4-WORKSPACE-RECOVERY-CONTRACT согласуются в главном: контракт/fake не является production backend, schema v6 не является агентным launcher, snapshot/restore и recovery actors остаются незавершёнными.
 - Найдено и устранено дублирование привилегированных CI-прогонов ext4/systemd. Остальные крупные файлы содержат значимую логику или adversarial tests; сокращать их только по размеру нельзя.
-- Аудит не завершён: остаётся проверить связи модулей/call sites и согласованность пересекающихся документов. Код, тесты, fixtures и исторические доказательства в ходе этого аудита не удалялись.
+- Аудит не завершён: остаётся проверить оставшиеся cross-module call sites и точечные потенциальные дубли в тестах/документации. Код, тесты, fixtures и исторические доказательства в ходе этого аудита не удалялись.
 
 ## Правило продолжения
 
