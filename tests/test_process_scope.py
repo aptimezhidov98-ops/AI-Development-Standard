@@ -140,6 +140,21 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.observe(observation)
 
+    def test_empty_control_group_is_empty_only_after_lease_quiescence(self):
+        observation = self.lease_observation(path="")
+        result = self.observe(observation)
+        self.assertTrue(result["empty"])
+        self.assertTrue(result["removed"])
+
+        for changed in (
+            self.lease_observation(timer="active", path=""),
+            self.lease_observation(service="active", path=""),
+            self.lease_observation(jobs=[{"unit": SERVICE_UNIT, "type": "start"}], path=""),
+        ):
+            with self.subTest(observation=changed):
+                with self.assertRaises(ValueError):
+                    self.observe(changed)
+
     def test_control_group_path_must_be_canonical_and_bound_to_service_unit(self):
         for path in (
             "system.slice/" + SERVICE_UNIT,
