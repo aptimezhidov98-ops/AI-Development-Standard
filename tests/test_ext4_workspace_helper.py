@@ -126,6 +126,24 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             helper.transition_journal(self.state_dir, run_id, "image_created", "filesystem_format_intent", {"image": {"device": 8, "inode": 999, "size": 67108864}})
         self.assertEqual(helper.read_journal(self.state_dir, run_id)["identity"]["image"]["inode"], 123)
 
+    def test_identity_is_write_once_and_only_recorded_at_its_observation_stage(self):
+        run_id = "run-identity"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        with self.assertRaisesRegex(ValueError, "only be recorded"):
+            helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked", {"image": {"device": 8, "inode": 1, "size": 2}})
+        helper.transition_journal(self.state_dir, run_id, "image_create_intent", "image_created", {"image": {"device": 8, "inode": 123, "size": 67108864}})
+        with self.assertRaisesRegex(ValueError, "write-once"):
+            helper.transition_journal(self.state_dir, run_id, "image_created", "filesystem_format_intent", {"image": {"device": 8, "inode": 999, "size": 67108864}})
+        self.assertEqual(helper.read_journal(self.state_dir, run_id)["identity"]["image"]["inode"], 123)
+
+    def test_blocked_journal_can_preserve_partial_identity_without_inventing_later_stages(self):
+        run_id = "run-blocked-early"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        blocked = helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked")
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertIsNone(blocked["identity"]["loop"])
+        self.assertIsNone(blocked["identity"]["mount"])
+
     def test_run_lock_is_the_same_stable_inode_for_creation_and_transitions(self):
         run_id = "run-lock"
         helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
