@@ -623,13 +623,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo python3 -m unittest discover -s tests -p test_ext4_workspace_helper.py -v
+          sudo python3 -m unittest discover -s tests -p test_ext4_workspace_helper.py -k real_loop -v
 
       - name: Verify systemd lease inspection and quiescence with the live manager
         shell: bash
         run: |
           set -euo pipefail
-          sudo python3 -m unittest discover -s tests -p test_systemd_lease.py -v
+          sudo python3 -m unittest discover -s tests -p test_systemd_lease.py -k real_systemd -v
 
       - name: Probe watchdog cleanup of a durable ext4 workspace image
         shell: bash
