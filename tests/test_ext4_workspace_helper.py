@@ -372,3 +372,32 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_mount_image_captures_kernel_assigned_mount_identity(self):
+        image = self.root / "workspace.img"
+        image.write_bytes(b"image")
+        target = self.root / "workspace"
+        target.mkdir()
+        mountinfo = f"42 30 7:7 / {target} rw,relatime - ext4 /dev/loop7 rw\\n"
+        real_read_text = Path.read_text
+
+        def read_text(path, *args, **kwargs):
+            if str(path) == "/proc/self/mountinfo":
+                return mountinfo
+            return real_read_text(path, *args, **kwargs)
+
+        record = {"image": {"device": 1, "inode": 2, "size": 5}, "mount": {"target": str(target)}}
+        with mock.patch.object(helper.os, "geteuid", return_value=0):
+            with mock.patch.object(helper, "verify_image_identity"):
+                with mock.patch.object(helper, "_run") as run:
+                    with mock.patch.object(Path, "read_text", new=read_text):
+                        identity = helper.mount_image(image, target, record)
+
+        self.assertEqual(identity, {
+            "mount_id": "42",
+            "target": str(target),
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+        })
+        run.assert_called_once()
+
