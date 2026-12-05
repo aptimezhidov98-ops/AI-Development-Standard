@@ -857,7 +857,8 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                 )
                 print("systemd lease service diagnostic:", diagnostic.stdout.strip())
                 inspected = systemd_lease.inspect_systemd_lease(
-                    lease, run_id, "/usr/bin/python3", expected_argv
+                    lease, run_id, "/usr/bin/python3", expected_argv,
+                    require_timer_only_start=True,
                 )
                 self.assertEqual(inspected["service"]["refuse_manual_start"], "yes")
                 self.assertEqual(inspected["timer"]["remain_after_elapse"], "yes")
