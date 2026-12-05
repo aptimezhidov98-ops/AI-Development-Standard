@@ -139,6 +139,8 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
             ("TriggeredBy", "other.timer", "service"),
             ("User", "nobody", "service"),
             ("Group", "users", "service"),
+            ("ControlGroup", "/system.slice/other.service", "service"),
+            ("ControlGroup", "/system.slice/../" + SERVICE_UNIT, "service"),
         )
         for property_name, value, unit_kind in cases:
             with self.subTest(property_name=property_name):
