@@ -1,8 +1,8 @@
-"""Fail-closed inspection and quiescence for one systemd watchdog lease.
+"""Journal-first creation, fail-closed inspection, and quiescence for one systemd watchdog lease.
 
-These helpers deliberately do not create units or wire a watchdog actor. They
-inspect the exact timer/service pair recorded in the schema-v5 journal and
-stop only that pair after ownership has been revalidated.
+The v7 arm actor records the exact timer/service identity before invoking
+systemd-run. Runtime readback, not the command's exit status, confirms arming.
+Legacy inspection and quiescence remain available for existing v5/v6 leases.
 """
 from __future__ import annotations
 
@@ -371,3 +371,320 @@ def quiesce_systemd_lease(
     ):
         raise RuntimeError("recorded watchdog lease is not fully quiescent")
     return after_service_stop
+
+
+_SYSTEMD_RUN = "/usr/bin/systemd-run"
+_SYSTEMD_RUN_TIMEOUT_SECONDS = 15
+_MIN_LEASE_DELAY_SECONDS = 60
+_MAX_LEASE_DELAY_SECONDS = 7 * 24 * 60 * 60
+_SYSTEMD_RUN_ENV = {
+    "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+    "LC_ALL": "C",
+}
+
+
+def systemd_lease_identity(run_id: str, run_token: str) -> dict:
+    """Derive the only unit pair that a schema-v7 run may create."""
+    if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id) or run_id in {".", ".."}:
+        raise ValueError("invalid run identifier")
+    if not isinstance(run_token, str) or not _TOKEN.fullmatch(run_token):
+        raise ValueError("invalid run token")
+    base = f"benchmark-watchdog-{run_id}-{run_token}"
+    return {
+        "timer_unit": base + ".timer",
+        "service_unit": base + ".service",
+        "run_token": run_token,
+        "timer_trigger": base + ".service",
+    }
+
+
+def _validate_v7_session(session, expected_state: str) -> tuple[dict, str, str]:
+    if (
+        not isinstance(getattr(session, "_run_id", None), str)
+        or not isinstance(getattr(session, "_dir_fd", None), int)
+        or not callable(getattr(session, "read", None))
+        or not callable(getattr(session, "transition", None))
+    ):
+        raise ValueError("an active per-run LifecycleSession is required")
+    journal = session.read()
+    run_id = session._run_id
+    if (
+        not isinstance(journal, dict)
+        or journal.get("schema_version") != 7
+        or journal.get("run_id") != run_id
+        or journal.get("state") != expected_state
+        or not isinstance(journal.get("run_token"), str)
+        or not isinstance(journal.get("identity"), dict)
+    ):
+        raise ValueError(f"systemd lease operation requires a schema-v7 {expected_state} journal")
+    identity = journal["identity"]
+    if expected_state == "mounted":
+        if identity.get("lease") is not None or identity.get("current_mount") is None:
+            raise ValueError("lease arming requires a mounted workspace without a prior lease")
+        if identity.get("candidate") is not None:
+            raise ValueError("lease arming cannot begin after candidate identity exists")
+    elif identity.get("lease") != systemd_lease_identity(run_id, journal["run_token"]):
+        raise ValueError("lease-arm intent does not contain the exact derived unit-pair identity")
+    return journal, run_id, journal["run_token"]
+
+
+def _watchdog_command(
+    executable: str,
+    arguments: tuple[str, ...] | list[str],
+    run_id: str,
+    run_token: str,
+) -> tuple[str, list[str]]:
+    if (
+        not isinstance(executable, str)
+        or not executable.startswith("/")
+        or executable != os.path.normpath(executable)
+        or any(character.isspace() for character in executable)
+        or ";" in executable
+    ):
+        raise ValueError("watchdog executable must be a canonical absolute path")
+    resolved = os.path.realpath(executable)
+    if not os.path.isfile(resolved) or not os.access(resolved, os.X_OK):
+        raise ValueError("watchdog executable is not an installed executable")
+    if not isinstance(arguments, (tuple, list)):
+        raise ValueError("watchdog arguments must be a tuple or list")
+    if any(
+        not isinstance(argument, str)
+        or not argument
+        or any(character.isspace() for character in argument)
+        or ";" in argument
+        or "\\x00" in argument
+        for argument in arguments
+    ):
+        raise ValueError("watchdog arguments must be nonempty, single-token strings")
+    if "--run-id" in arguments or "--run-token" in arguments:
+        raise ValueError("watchdog run identity arguments are controller-owned")
+    argv = [
+        resolved, *arguments,
+        "--run-id", run_id,
+        "--run-token", run_token,
+    ]
+    return resolved, argv
+
+
+def _unit_load_state(unit: str, runner=subprocess.run) -> str:
+    output = _invoke_systemctl(
+        ["show", "--no-pager", "--property=LoadState", "--value", unit],
+        runner,
+    )
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    if len(lines) != 1 or lines[0] not in {"not-found", "loaded"}:
+        raise ValueError("systemd unit load state is missing, ambiguous, or unsupported")
+    return lines[0]
+
+
+def _observe_lease_unit_pair(lease: dict, runner=subprocess.run) -> dict:
+    timer_unit = lease["timer_unit"]
+    service_unit = lease["service_unit"]
+    timer_load = _unit_load_state(timer_unit, runner)
+    service_load = _unit_load_state(service_unit, runner)
+    jobs = _parse_jobs(_invoke_systemctl(
+        ["list-jobs", "--no-legend", "--no-pager"], runner
+    ))
+    pending = [job for job in jobs if job["unit"] in {timer_unit, service_unit}]
+    if pending:
+        raise ValueError("pending systemd jobs exist for the recorded lease units")
+    return {
+        "timer_load_state": timer_load,
+        "service_load_state": service_load,
+        "pending_jobs": [],
+    }
+
+
+def assert_systemd_lease_available(
+    lease: dict,
+    run_id: str,
+    runner=subprocess.run,
+) -> dict:
+    """Require both deterministic v7 unit names to be absent before intent."""
+    if not isinstance(lease, dict):
+        raise ValueError("lease identity must be an object")
+    expected = systemd_lease_identity(run_id, lease.get("run_token"))
+    if lease != expected:
+        raise ValueError("lease unit pair is not derived from this run identity")
+    observed = _observe_lease_unit_pair(lease, runner=runner)
+    if (
+        observed["timer_load_state"] != "not-found"
+        or observed["service_load_state"] != "not-found"
+    ):
+        raise ValueError("a deterministic watchdog timer or service unit already exists")
+    return {"available": True, **observed}
+
+
+def _invoke_systemd_run(
+    lease: dict,
+    executable: str,
+    argv: list[str],
+    delay_seconds: int,
+    runner=subprocess.run,
+) -> list[str]:
+    base = lease["service_unit"][:-len(".service")]
+    command = [
+        _SYSTEMD_RUN,
+        "--system",
+        "--quiet",
+        f"--unit={base}",
+        f"--on-active={delay_seconds}s",
+        "--property=User=root",
+        "--property=Group=root",
+        "--",
+        *argv,
+    ]
+    result = runner(
+        command,
+        check=True,
+        text=True,
+        capture_output=True,
+        timeout=_SYSTEMD_RUN_TIMEOUT_SECONDS,
+        env=dict(_SYSTEMD_RUN_ENV),
+    )
+    if getattr(result, "returncode", 0) != 0:
+        raise subprocess.CalledProcessError(
+            result.returncode, command,
+            output=getattr(result, "stdout", None),
+            stderr=getattr(result, "stderr", None),
+        )
+    output = getattr(result, "stdout", "")
+    if not isinstance(output, str) or len(output) > _MAX_OUTPUT:
+        raise ValueError("systemd-run returned invalid or excessive output")
+    return command
+
+
+def _validate_lease_delay(delay_seconds: int) -> None:
+    if (
+        type(delay_seconds) is not int
+        or delay_seconds < _MIN_LEASE_DELAY_SECONDS
+        or delay_seconds > _MAX_LEASE_DELAY_SECONDS
+    ):
+        raise ValueError("watchdog delay must be an integer from 60 seconds to 7 days")
+
+
+def reconcile_systemd_lease_arm(
+    session,
+    watchdog_executable: str,
+    watchdog_arguments: tuple[str, ...] | list[str] = (),
+    *,
+    delay_seconds: int = 3600,
+    runner=subprocess.run,
+) -> dict:
+    """Reconcile a durable v7 lease-arm intent without changing its unit identity.
+
+    If both units are absent, the exact recorded pair is created. If both are
+    loaded, only a fully matching active-timer/inactive-service observation can
+    confirm the arm. Partial, pending, fired, failed, or ambiguous states remain
+    in lease_arm_intent for explicit recovery.
+    """
+    _validate_lease_delay(delay_seconds)
+    journal, run_id, run_token = _validate_v7_session(session, "lease_arm_intent")
+    lease = journal["identity"]["lease"]
+    executable, argv = _watchdog_command(
+        watchdog_executable, watchdog_arguments, run_id, run_token
+    )
+    observed_units = _observe_lease_unit_pair(lease, runner=runner)
+    timer_load = observed_units["timer_load_state"]
+    service_load = observed_units["service_load_state"]
+    if timer_load == "not-found" and service_load == "not-found":
+        _invoke_systemd_run(
+            lease, executable, argv, delay_seconds, runner=runner
+        )
+    elif timer_load == "loaded" and service_load == "loaded":
+        pass
+    else:
+        raise ValueError("watchdog lease is only partially present; leaving durable arm intent")
+
+    observation = inspect_systemd_lease(
+        lease, run_id, executable, argv, runner=runner
+    )
+    if (
+        observation.get("timer", {}).get("active_state") != "active"
+        or observation.get("service", {}).get("active_state") != "inactive"
+        or observation.get("pending_jobs")
+    ):
+        raise RuntimeError("watchdog lease did not reach the exact armed state")
+
+    current = session.read()
+    if (
+        current.get("schema_version") != 7
+        or current.get("run_id") != run_id
+        or current.get("run_token") != run_token
+        or current.get("state") != "lease_arm_intent"
+        or current.get("revision") != journal["revision"]
+        or current.get("identity") != journal["identity"]
+    ):
+        raise RuntimeError("lease-arm journal changed during systemd reconciliation")
+
+    recorded = session.transition("lease_arm_intent", "lease_armed")
+    verified = session.read()
+    if (
+        not isinstance(recorded, dict)
+        or not isinstance(verified, dict)
+        or verified.get("state") != "lease_armed"
+        or verified.get("revision") != journal["revision"] + 1
+        or verified.get("identity", {}).get("lease") != lease
+        or recorded != verified
+    ):
+        raise RuntimeError("lease_armed transition could not be verified after persistence")
+    return {"journal": verified, "observation": observation, "argv": argv}
+
+
+def arm_systemd_lease(
+    session,
+    watchdog_executable: str,
+    watchdog_arguments: tuple[str, ...] | list[str] = (),
+    *,
+    delay_seconds: int = 3600,
+    runner=subprocess.run,
+) -> dict:
+    """Persist schema-v7 lease intent, create the exact systemd pair, then verify it.
+
+    The caller must hold lifecycle_session(state_dir, run_id) for the complete
+    operation. Any failure after intent persistence leaves lease_arm_intent
+    durable; callers must reconcile it rather than silently retrying or cleaning
+    up by broad unit-name matching.
+    """
+    _validate_lease_delay(delay_seconds)
+    journal, run_id, run_token = _validate_v7_session(session, "mounted")
+    executable, argv = _watchdog_command(
+        watchdog_executable, watchdog_arguments, run_id, run_token
+    )
+    lease = systemd_lease_identity(run_id, run_token)
+    assert_systemd_lease_available(lease, run_id, runner=runner)
+
+    current = session.read()
+    if (
+        current.get("schema_version") != 7
+        or current.get("run_id") != run_id
+        or current.get("run_token") != run_token
+        or current.get("state") != "mounted"
+        or current.get("revision") != journal["revision"]
+        or current.get("identity") != journal["identity"]
+    ):
+        raise RuntimeError("lease-arm journal changed during systemd preflight")
+
+    recorded_intent = session.transition(
+        "mounted", "lease_arm_intent", {"lease": lease}
+    )
+    intent = session.read()
+    if (
+        not isinstance(recorded_intent, dict)
+        or not isinstance(intent, dict)
+        or intent.get("state") != "lease_arm_intent"
+        or intent.get("revision") != journal["revision"] + 1
+        or intent.get("identity", {}).get("lease") != lease
+        or recorded_intent != intent
+    ):
+        raise RuntimeError("lease-arm intent could not be verified after persistence")
+
+    # The reconciler rechecks exact unit load states after the durable write.
+    # This closes the preflight-to-create race without changing the unit pair.
+    return reconcile_systemd_lease_arm(
+        session,
+        executable,
+        tuple(argv[1:-4]),
+        delay_seconds=delay_seconds,
+        runner=runner,
+    )
