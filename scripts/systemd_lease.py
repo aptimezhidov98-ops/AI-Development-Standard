@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import tempfile
 
 
 _SYSTEMCTL = "/usr/bin/systemctl"
@@ -741,27 +742,39 @@ def assert_systemd_lease_available(
 
 def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
     """Install an exact runtime drop-in so the elapsed transient timer stays queryable."""
-    command = [
-        _SYSTEMCTL, "--system", "edit", "--runtime", "--stdin", lease["timer_unit"],
-    ]
-    result = runner(
-        command,
-        input="[Timer]\nRemainAfterElapse=yes\n",
-        check=True,
-        text=True,
-        capture_output=True,
-        timeout=_COMMAND_TIMEOUT_SECONDS,
-        env={**os.environ, "LC_ALL": "C"},
-    )
-    if getattr(result, "returncode", 0) != 0:
-        raise subprocess.CalledProcessError(
-            result.returncode, command,
-            output=getattr(result, "stdout", None),
-            stderr=getattr(result, "stderr", None),
+    fd, source_path = tempfile.mkstemp(prefix=".watchdog-retain-timer-", dir="/run")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as source:
+            source.write("[Timer]\\nRemainAfterElapse=yes\\n")
+            source.flush()
+            os.fsync(source.fileno())
+        command = [
+            _SYSTEMCTL, "--system", "edit", "--runtime",
+            "--drop-in=retain-after-elapse.conf", lease["timer_unit"],
+        ]
+        editor = f"/bin/cp {source_path}"
+        result = runner(
+            command,
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=_COMMAND_TIMEOUT_SECONDS,
+            env={**os.environ, "LC_ALL": "C", "SYSTEMD_EDITOR": editor},
         )
-    output = getattr(result, "stdout", "")
-    if not isinstance(output, str) or len(output) > _MAX_OUTPUT:
-        raise ValueError("systemctl edit returned invalid or excessive output")
+        if getattr(result, "returncode", 0) != 0:
+            raise subprocess.CalledProcessError(
+                result.returncode, command,
+                output=getattr(result, "stdout", None),
+                stderr=getattr(result, "stderr", None),
+            )
+        output = getattr(result, "stdout", "")
+        if not isinstance(output, str) or len(output) > _MAX_OUTPUT:
+            raise ValueError("systemctl edit returned invalid or excessive output")
+    finally:
+        try:
+            os.unlink(source_path)
+        except FileNotFoundError:
+            pass
 
 
 def _invoke_systemd_run(
