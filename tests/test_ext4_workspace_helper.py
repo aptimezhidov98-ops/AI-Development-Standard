@@ -34,6 +34,46 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(helper.read_journal(self.state_dir, "run-1"), state)
         self.assertFalse(list(self.state_dir.glob("*.tmp")))
 
+    def test_journal_creation_never_replaces_an_existing_record(self):
+        original = {
+            "schema_version": 1,
+            "run_token": "d" * 64,
+            "state": "image_created",
+        }
+        helper.write_journal(self.state_dir, "run-no-clobber", original)
+        journal = self.state_dir / "run-no-clobber.json"
+        before = journal.read_bytes()
+
+        replacement = {
+            "schema_version": 1,
+            "run_token": "e" * 64,
+            "state": "mounted",
+        }
+        with self.assertRaises(FileExistsError):
+            helper.write_journal(self.state_dir, "run-no-clobber", replacement)
+
+        self.assertEqual(journal.read_bytes(), before)
+        self.assertEqual(helper.read_journal(self.state_dir, "run-no-clobber"), original)
+
+    def test_journal_update_cannot_change_run_token_or_schema(self):
+        initial = {
+            "schema_version": 1,
+            "run_token": "f" * 64,
+            "state": "image_created",
+        }
+        helper.write_journal(self.state_dir, "run-immutable", initial)
+
+        with self.assertRaisesRegex(ValueError, "run token is immutable"):
+            helper.update_journal(
+                self.state_dir, "run-immutable", {"run_token": "0" * 64}
+            )
+        with self.assertRaisesRegex(ValueError, "schema version is immutable"):
+            helper.update_journal(
+                self.state_dir, "run-immutable", {"schema_version": 2}
+            )
+
+        self.assertEqual(helper.read_journal(self.state_dir, "run-immutable"), initial)
+
     def test_journal_rejects_symlink_state_directory_and_journal_file(self):
         state = {"schema_version": 1, "run_token": "b" * 64, "state": "image_created"}
         link_dir = self.root / "state-link"
