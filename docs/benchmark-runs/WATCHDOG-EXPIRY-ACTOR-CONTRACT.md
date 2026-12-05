@@ -29,7 +29,7 @@ Before recording expiry intent or performing cleanup, the actor must independent
 The inspection must establish all of the following:
 
 1. The timer and service IDs equal the immutable lease identity derived from the journal run ID/token.
-2. The reciprocal `Triggers` / `TriggeredBy` relationship, service executable, complete argv, root User/Group, and service ControlGroup match the journal-bound watchdog command.
+2. The reciprocal `Triggers` / `TriggeredBy` relationship, service executable, complete argv, root User/Group, and service ControlGroup match the journal-bound watchdog command. The service must also expose `RefuseManualStart=yes`; the v7 lease creator sets and independently reads back this property so the service cannot be started explicitly outside its timer-triggered activation path.
 3. The timer exposes a valid, non-zero last-trigger observation (prefer a monotonic systemd timestamp such as `LastTriggerUSecMonotonic`; parse strictly and reject missing, malformed, zero, or ambiguous values).
 4. The service is active and its `MainPID` equals the watchdog process PID. The service invocation identity must also match the systemd-provided invocation identity where available; a direct invocation of the script is not sufficient proof.
 5. No pending start/stop job exists for either exact unit.
@@ -74,6 +74,7 @@ At every stage, unexpected pending jobs, partial unit pairs, changed invocation 
 ### Unit tests
 
 - Timer last-trigger property absent, zero, malformed, duplicate, or valid.
+- Service `RefuseManualStart` absent/false; explicit `systemctl start` of the service must be rejected while timer activation remains valid.
 - Exact timer/service IDs, reciprocal trigger relationship, ExecStart argv, root identity, MainPID, invocation identity, and ControlGroup mismatch.
 - Service active but timer never fired; timer inactive with no trigger proof; stale/ambiguous trigger; pending start/stop jobs.
 - Actor refuses direct script invocation when MainPID/invocation identity does not match.
@@ -92,3 +93,6 @@ Use a real transient systemd timer/service pair and a real ext4 loop mount. Prov
 ## 6. Completion gate
 
 The actor is not complete until focused tests, the full repository suite, the privileged live integration, and both PR workflows pass on the same exact new HEAD. Until then, controller recovery, crash-safe snapshot/restore, end-to-end recovery, and workspace quota remain unimplemented/disabled.
+
+
+Implementation note: `RefuseManualStart=yes` is a systemd unit safety property. It denies explicit manual activation while allowing indirect activation through a dependency/trigger. See the [systemd.unit documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#RefuseManualStart=).
