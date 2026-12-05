@@ -21,8 +21,8 @@ _COMMAND_TIMEOUT_SECONDS = 10
 
 _TIMER_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "Triggers", "FragmentPath",
-    "RemainAfterElapse",
 )
+_V7_TIMER_PROPERTIES = _TIMER_PROPERTIES + ("RemainAfterElapse",)
 _SERVICE_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "TriggeredBy",
     "ExecStart", "User", "Group", "ControlGroup", "FragmentPath", "RefuseManualStart",
@@ -185,9 +185,12 @@ def inspect_systemd_lease(
     timer_unit, service_unit, _run_token = _validate_request(
         lease, run_id, expected_executable, expected_argv
     )
+    timer_properties = (
+        _V7_TIMER_PROPERTIES if require_timer_only_start else _TIMER_PROPERTIES
+    )
     timer_output = _invoke_systemctl(
         [
-            "show", "--no-pager", "--property=" + ",".join(_TIMER_PROPERTIES),
+            "show", "--no-pager", "--property=" + ",".join(timer_properties),
             timer_unit,
         ],
         runner,
@@ -203,7 +206,7 @@ def inspect_systemd_lease(
         ["list-jobs", "--no-legend", "--no-pager"],
         runner,
     )
-    timer = _parse_properties(timer_output, _TIMER_PROPERTIES, "timer")
+    timer = _parse_properties(timer_output, timer_properties, "timer")
     service = _parse_properties(service_output, _SERVICE_PROPERTIES, "service")
     jobs = _parse_jobs(jobs_output)
 
@@ -246,7 +249,7 @@ def inspect_systemd_lease(
             "sub_state": timer["SubState"],
             "triggers": timer["Triggers"],
             "fragment_path": timer["FragmentPath"],
-            "remain_after_elapse": timer["RemainAfterElapse"].lower(),
+            "remain_after_elapse": timer.get("RemainAfterElapse", "not-inspected").lower(),
         },
         "service": {
             "unit": service_unit,
