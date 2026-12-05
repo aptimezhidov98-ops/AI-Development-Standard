@@ -434,8 +434,8 @@ def transition_journal(
 # required: this implementation does not fall back to a racy SET_FD sequence.
 _LOOP_CTL_GET_FREE = 0x4C82
 _LOOP_CLR_FD = 0x4C01
-_LOOP_GET_STATUS64 = 0x80E84C05
-_LOOP_CONFIGURE = 0x41304C0A
+_LOOP_GET_STATUS64 = 0x4C05
+_LOOP_CONFIGURE = 0x4C0A
 _LOOP_INFO64 = struct.Struct("<QQQQQIIII64s64s32sQQ")
 _LOOP_CONFIG_SIZE = 8 + _LOOP_INFO64.size + 64
 

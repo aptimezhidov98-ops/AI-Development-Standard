@@ -213,6 +213,9 @@ This design checkpoint is superseded in part by the implementation checkpoint be
 - `Probe Linux benchmark sandbox`: passed on both push and pull-request events, including privileged ext4 image and watchdog probes.
 - `Verify finalization locking on Windows`: passed.
 
+
+**Kernel ABI correction:** Linux `<linux/loop.h>` defines `LOOP_CONFIGURE` and `LOOP_GET_STATUS64` as raw command values `0x4C0A` and `0x4C05`, not size-encoded `_IOW/_IOR` values. The first real Ubuntu probe caught the incorrect encoded constants with `EINVAL`; the implementation and regression assertions now use the UAPI values.
+
 **Still not implemented or not yet proven:**
 - The lifecycle-wide lock is infrastructure only. Prepare/finalizer/watchdog/recovery actors are not yet integrated to hold it across their external side effects.
 - Intent reconciliation, crash-injection boundaries, and the complete recovery matrix remain open.

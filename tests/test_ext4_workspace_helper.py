@@ -436,7 +436,8 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(block_size, 0)
         self.assertEqual(info[4], size_limit)
         self.assertEqual(info[8], 0)
-        self.assertEqual(helper._LOOP_CONFIGURE, 0x41304C0A)
+        self.assertEqual(helper._LOOP_CONFIGURE, 0x4C0A)
+        self.assertEqual(helper._LOOP_GET_STATUS64, 0x4C05)
 
     def test_loop_status_parser_rejects_truncation_and_extracts_kernel_identity(self):
         payload = helper._LOOP_INFO64.pack(
