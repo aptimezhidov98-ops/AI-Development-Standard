@@ -95,6 +95,7 @@ class FakeSystemctl:
                     "User=",
                     "Group=",
                     f"ControlGroup={self.control_group}",
+                    "RefuseManualStart=yes",
                     f"FragmentPath=/run/systemd/transient/{SERVICE_UNIT}",
                     f"MainPID={self.main_pid}",
                     f"InvocationID={self.invocation_id}",
@@ -141,6 +142,21 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         self.assertEqual(result["service"]["control_group"], "/system.slice/" + SERVICE_UNIT)
         self.assertEqual(result["pending_jobs"], [])
         self.assertEqual(sum("show" in command for command in runner.commands), 2)
+
+    def test_inspection_rejects_service_that_allows_manual_start(self):
+        runner = FakeSystemctl()
+        original = runner.__call__
+
+        def manual_start_allowed(command, **kwargs):
+            result = original(command, **kwargs)
+            if "show" in command and command[-1] == SERVICE_UNIT:
+                result.stdout = result.stdout.replace("RefuseManualStart=yes", "RefuseManualStart=no")
+            return result
+
+        with self.assertRaisesRegex(ValueError, "permits manual start"):
+            systemd_lease.inspect_systemd_lease(
+                LEASE, RUN_ID, EXECUTABLE, ARGV, runner=manual_start_allowed
+            )
 
     def test_inspection_accepts_empty_control_group_only_for_inactive_service(self):
         runner = FakeSystemctl()
@@ -820,6 +836,12 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                 inspected = systemd_lease.inspect_systemd_lease(
                     lease, run_id, "/usr/bin/python3", expected_argv
                 )
+                self.assertEqual(inspected["service"]["refuse_manual_start"], "yes")
+                manual_start = subprocess.run(
+                    ["/usr/bin/systemctl", "--system", "start", service_unit],
+                    check=False, text=True, capture_output=True, timeout=10,
+                )
+                self.assertNotEqual(manual_start.returncode, 0, "watchdog service must reject manual start")
                 self.assertEqual(inspected["timer"]["active_state"], "active")
                 self.assertEqual(inspected["service"]["active_state"], "inactive")
 
@@ -887,6 +909,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     self.assertEqual(armed["journal"]["identity"]["lease"], lease)
                     self.assertEqual(armed["observation"]["timer"]["active_state"], "active")
                     self.assertEqual(armed["observation"]["service"]["active_state"], "inactive")
+                    self.assertIn("--property=RefuseManualStart=yes", runner.systemd_run_commands[0])
 
                     session.transition("lease_armed", "lease_stop_intent")
                     quiesced = systemd_lease.quiesce_systemd_lease(
