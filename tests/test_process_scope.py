@@ -112,6 +112,7 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
             ("procs", "0\n"),
             ("procs", "12x\n"),
             ("procs", "123\n123\n"),
+            ("procs", "0123\n"),
             ("threads", "-1\n"),
             ("threads", "1\n1\n"),
         ):
@@ -119,6 +120,25 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
                 self.write_scope(events="populated 1\nfrozen 0\n", **{field: value})
                 with self.assertRaises(ValueError):
                     self.observe()
+
+    def test_observer_requires_exact_loaded_timer_service_pair(self):
+        observations = []
+        bad_timer_load = self.lease_observation()
+        bad_timer_load["timer"]["load_state"] = "not-found"
+        observations.append(bad_timer_load)
+        bad_trigger = self.lease_observation()
+        bad_trigger["timer"]["triggers"] = "other.service"
+        observations.append(bad_trigger)
+        bad_service_load = self.lease_observation()
+        bad_service_load["service"]["load_state"] = "not-found"
+        observations.append(bad_service_load)
+        bad_reverse_trigger = self.lease_observation()
+        bad_reverse_trigger["service"]["triggered_by"] = "other.timer"
+        observations.append(bad_reverse_trigger)
+        for observation in observations:
+            with self.subTest(observation=observation):
+                with self.assertRaises(ValueError):
+                    self.observe(observation)
 
     def test_control_group_path_must_be_canonical_and_bound_to_service_unit(self):
         for path in (
