@@ -286,3 +286,12 @@ The following bounded implementation is now present and tested:
 - `recover_image(...)` remains an operator-controlled identity-validation stub. There is no end-to-end recovery actor that performs recovery inspection, proves candidate-scope emptiness, coordinates lease quiescence, and safely appends the next mount generation.
 
 Next implementation stage: define and test the durable candidate-scope identity contract from the generic runner through the lifecycle journal and watchdog lease; add an exact read-only observer/quiescence path for that candidate scope; then integrate those proofs into the recovery actor. Preserve the existing lock, generation, and crash-reconciliation invariants. The full crash-injection matrix remains mandatory. Workspace quota remains disabled.
+
+
+## 12. Candidate-agent journal v6 overlay
+
+The schema-v5 mount, loop, image, lease, and recovery invariants in this document remain the base lifecycle contract. Candidate-enabled runs use schema v6, which preserves those fields and invariants while adding the immutable candidate scope binding and explicit launch/start/stop/quiescence states defined in `CANDIDATE-JOURNAL-SCHEMA-V6.md`.
+
+A candidate scope is a separate containment domain from the watchdog service ControlGroup. The watchdog must independently prove the candidate scope empty before unmounting the workspace. A schema-v5 journal remains a valid legacy journal for its existing non-candidate lifecycle, but it cannot be used to launch a candidate agent and is never silently upgraded. No recovery actor may infer candidate quiescence from the watchdog service cgroup or from a terminal-looking journal state alone.
+
+Schema v6 journal validation and transitions are implemented, but candidate-specific systemd inspection/quiescence and controller-owned agent launch are not yet implemented. Until those components and the crash matrix pass, this document does not authorize workspace quota enablement or claim end-to-end recovery.

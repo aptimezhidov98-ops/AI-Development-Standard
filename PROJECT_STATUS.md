@@ -587,3 +587,16 @@
 - Linux workflow path filters включают новый helper и тесты для push и pull_request. Проверки helper и полный набор тестов должны быть подтверждены CI на точном финальном HEAD.
 - Реализован только identity helper. Он не создаёт и не проверяет systemd unit. Candidate observer/quiescer, controller-owned agent adapter, schema-v6 transitions, watchdog integration, recovery actor и crash matrix остаются незавершёнными. Workspace quota не включена.
 - Следующий этап: получить окончательный CI на актуальном HEAD, затем проектировать schema-v6 transitions с явным fail-closed поведением для v5. После этого реализовать candidate-scope inspection/quiescence и adapter integration.
+
+
+## 52. Schema-v6 candidate-agent lifecycle journal — 2026-12-05
+
+- Проверено фактическое состояние PR #13: `feat/linux-bwrap-runner-integration`, base `main`, PR открыт и остаётся Draft. Реализация schema v6 зафиксирована на HEAD `c70f5751262b67574e61f1d56b5b0e684e420f28`; `main` не изменялась.
+- Реализован явный schema-v6 journal в `scripts/ext4_workspace_helper.py`. Строгий schema-v5 validator сохранён отдельно и без расширения; v5 читается/валидируется как legacy, но candidate lifecycle transitions для него запрещены. Автоматической миграции v5 → v6 нет.
+- V6 добавляет строгое поле `identity.candidate`: null до запуска, затем write-once identity с детерминированным scope unit, argv SHA-256, adapter ID и launch-intent revision. Scope name проверяется общей функцией `scripts/candidate_scope.py`.
+- Добавлены обычные переходы `candidate_launch_intent → candidate_started → candidate_stop_intent → candidate_stopped`. Добавлены отдельные watchdog candidate-stop states. При наличии candidate identity watchdog не может перейти к unmount, пока не пройдёт `watchdog_candidate_stop_intent → watchdog_candidate_stopped`.
+- Учтена гонка watchdog expiry с обычной остановкой lease: v6 разрешает watchdog expiry из `lease_stop_intent`, но требует повторно пройти candidate-scope verification. Для run без candidate identity прежний прямой watchdog unmount path сохранён.
+- Добавлено 10 тестов `tests/test_candidate_journal_v6.py`: strict v5 compatibility/no migration, v6 identity, normal lifecycle, invalid data, watchdog stop gate и race с lease shutdown.
+- Полный CI на точном HEAD `c70f5751262b67574e61f1d56b5b0e684e420f28` завершился SUCCESS: Validate standard run `47543179470`, Linux PR probe `47543179461`, Linux push probe `47543173280`. В Linux PR suite прошли 257 repository unit tests (6 skipped), 26 sandbox tests, 58 ext4 tests и 14 systemd lease tests; privileged loop/ext4/systemd/watchdog probes также прошли.
+- Это завершает только journal/schema подэтап. Не реализованы candidate-specific systemd observer/quiescer, controller-owned agent launcher, live proof containment для detached descendants, watchdog/recovery actor wiring и crash-injection matrix. Workspace quota не включена; end-to-end recovery и production readiness не объявляются.
+- Следующий этап: реализовать отдельный read-only candidate-scope observer и exact-scope quiescer с race/GC/pending-job tests; только затем подключать их к agent adapter и watchdog/recovery actor.
