@@ -292,19 +292,46 @@ def inspect_candidate_scope(
 
 
 def quiesce_candidate_scope(
-    candidate_identity: dict,
-    run_id: str,
-    run_token: str,
+    session,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
     runner=subprocess.run,
 ) -> dict:
-    """Stop only the exact candidate scope and independently prove it empty.
+    """Stop only the journal-bound candidate scope and independently prove it empty.
 
-    The scope's KillMode=control-group, SendSIGKILL=yes, and Delegate=no
-    properties are verified before the stop operation. A successful systemctl
+    The caller MUST hold the existing per-run lifecycle_session lock for the
+    entire operation. The session must show schema v6, the immutable candidate
+    identity, and a durable candidate-stop intent before this function may
+    mutate systemd. The scope's KillMode=control-group, SendSIGKILL=yes, and
+    Delegate=no properties are verified before stop. A successful systemctl
     exit is not accepted as proof: a fresh systemd/job/cgroup observation must
     confirm inactivity and an empty or safely garbage-collected cgroup.
     """
+    run_id = getattr(session, "_run_id", None)
+    if not isinstance(run_id, str) or not callable(getattr(session, "read", None)):
+        raise ValueError("an active per-run LifecycleSession is required")
+    journal = session.read()
+    if (
+        not isinstance(journal, dict)
+        or journal.get("schema_version") != 6
+        or journal.get("run_id") != run_id
+        or journal.get("state") not in {
+            "candidate_stop_intent",
+            "candidate_stopped",
+            "watchdog_candidate_stop_intent",
+            "watchdog_candidate_stopped",
+        }
+    ):
+        raise ValueError("candidate quiescence requires a schema-v6 durable stop state")
+    identity = journal.get("identity")
+    if not isinstance(identity, dict):
+        raise ValueError("candidate journal identity is missing")
+    candidate_identity = identity.get("candidate")
+    if not isinstance(candidate_identity, dict):
+        raise ValueError("candidate journal identity is missing")
+    run_token = journal.get("run_token")
+    if not isinstance(run_token, str):
+        raise ValueError("candidate journal run token is invalid")
+
     observed = inspect_candidate_scope(
         candidate_identity, run_id, run_token, cgroup_root, runner
     )
