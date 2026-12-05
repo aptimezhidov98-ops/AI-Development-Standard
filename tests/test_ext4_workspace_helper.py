@@ -167,6 +167,26 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             pass
 
 
+    def test_mkfs_uses_the_open_image_inode_not_a_re_resolved_path(self):
+        image = self.root / "pinned.img"
+        observed = {}
+
+        def inspect_mkfs(command, check, text, capture_output, pass_fds):
+            fd = int(command[-1].rsplit("/", 1)[1])
+            self.assertIn(fd, pass_fds)
+            info = os.fstat(fd)
+            path_info = os.stat(command[-1])
+            observed["device"] = info.st_dev
+            observed["inode"] = info.st_ino
+            self.assertEqual((path_info.st_dev, path_info.st_ino), (info.st_dev, info.st_ino))
+            self.assertTrue(command[-1].startswith("/proc/self/fd/"))
+
+        with mock.patch.object(helper.os, "geteuid", return_value=0):
+            identity = helper.create_image(image, 16 * 1024 * 1024, runner=inspect_mkfs)
+
+        self.assertEqual(identity["device"], observed["device"])
+        self.assertEqual(identity["inode"], observed["inode"])
+
     def test_image_creation_removes_only_its_partial_image_when_formatting_fails(self):
         image = self.root / "partial.img"
 
