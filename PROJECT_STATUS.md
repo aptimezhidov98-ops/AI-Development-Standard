@@ -8,8 +8,8 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный code HEAD: `52e75e1779cb6fb2451ab0e64b6f15465beed6ef`
-- Последний HEAD с документацией adapter protocol: `cf687456ba3b1ee727c7a7bccc6e3e7a58a894d6` (CI для него ещё ожидается).
+- Последний HEAD ветки: `4f89bc8ffd40fd0423c4e051796a3b3c068d71f9`.
+- Последний code HEAD: `52e75e1779cb6fb2451ab0e64b6f15465beed6ef` (последующие коммиты этого этапа меняли только документацию).
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
 - На точном code HEAD `52e75e1779cb6fb2451ab0e64b6f15465beed6ef` все PR-проверки завершились SUCCESS:
@@ -17,6 +17,7 @@
   - Validate standard (PR): [47568796568](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47568796568)
   - Validate standard: 287 тестов, 7 пропущены; Windows finalization lock — SUCCESS.
   - Privileged live candidate-scope probe: detached descendant remained in the exact cgroup after parent exit; exact scope stop and empty-cgroup verification passed.
+- На последнем HEAD ветки `4f89bc8ffd40fd0423c4e051796a3b3c068d71f9` после добавления adapter protocol документации повторно прошли обе проверки: [Validate standard #47570056964](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47570056964) и [Linux sandbox probe #47570056965](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47570056965). В Validate standard прошли компиляция, проверка структуры документации, полный набор тестов проекта, consumer acceptance/unit tests и Windows finalization lock. Linux live probes, включая candidate-scope containment/quiescence, завершились SUCCESS; отдельный полный unit-test шаг в Linux workflow штатно пропущен, поскольку он уже выполняется в Validate standard.
 - На предыдущем HEAD `5f1ed4357657b2398a83a9c785e91d50953a4679` также успешно прошли Linux sandbox probe, Validate standard и Windows finalization lock.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Эти SHA и статусы — контрольная точка, а не замена новой проверке.
