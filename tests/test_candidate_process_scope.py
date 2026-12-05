@@ -520,11 +520,12 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="candidate-scope-probe-") as directory:
             child_pid_file = Path(directory) / "child.pid"
             script = (
-                "import subprocess,sys,time; "
+                "import os,subprocess,sys\n"
                 "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)'], "
-                "start_new_session=True); "
-                "with open(sys.argv[1],'w',encoding='ascii') as marker: marker.write(str(child.pid)); "
-                "os._exit(0)"
+                "start_new_session=True)\n"
+                "with open(sys.argv[1],'w',encoding='ascii') as marker:\n"
+                "    marker.write(str(child.pid))\n"
+                "os._exit(0)\n"
             )
             argv = ["/usr/bin/python3", "-c", script, str(child_pid_file)]
             identity = {
