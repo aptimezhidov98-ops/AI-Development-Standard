@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 import tempfile
@@ -74,11 +75,24 @@ def _validate_journal(state: dict) -> None:
         raise ValueError("invalid journal lifecycle state")
 
 
+
+def _create_unique_temp(dir_fd: int, prefix: str) -> tuple[str, int]:
+    """Create a private temporary file without reusing stale names."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    for _ in range(32):
+        name = prefix + secrets.token_hex(16)
+        try:
+            fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+        except FileExistsError:
+            continue
+        return name, fd
+    raise FileExistsError("could not allocate a unique journal temporary file")
+
 def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
     _validate_journal(state)
     name = journal_path(state_dir, run_id).name
     dir_fd = _open_state_dir(state_dir)
-    temp_name = "." + name + ".tmp-" + state["run_token"][:12]
+    temp_name = None
     try:
         try:
             os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
@@ -86,7 +100,7 @@ def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
             pass
         else:
             raise FileExistsError("journal already exists")
-        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        temp_name, fd = _create_unique_temp(dir_fd, "." + name + ".tmp-")
         try:
             payload = (json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n").encode()
             view = memoryview(payload)
@@ -164,9 +178,9 @@ def update_journal(state_dir: Path, run_id: str, changes: dict) -> dict:
         raise ValueError("journal state regression is not allowed")
     path = journal_path(state_dir, run_id)
     dir_fd = _open_state_dir(state_dir)
-    temp_name = "." + path.name + ".update-" + current["run_token"][:12]
+    temp_name = None
     try:
-        fd = os.open(temp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        temp_name, fd = _create_unique_temp(dir_fd, "." + path.name + ".update-")
         try:
             payload = (json.dumps(updated, sort_keys=True, separators=(",", ":")) + "\n").encode()
             view = memoryview(payload)
