@@ -117,3 +117,16 @@
 ## Правило продолжения
 
 Сначала сверить реальный GitHub state и найти первый незавершённый пункт выше. Не повторять уже подтверждённые этапы без нового основания. Кратко сообщать: подтверждено / осталось / следующий шаг.
+
+
+## Journal-first candidate launch intent — 2026-12-06
+
+Добавлены:
+- `scripts/candidate_lifecycle.py` — controller-owned pre-launch preparation;
+- `tests/test_candidate_lifecycle.py` — проверки порядка preflight, schema-v6 state, workspace binding, executable revalidation, journal race и readback failure.
+
+Функция требует schema-v6 `lease_armed`, сверяет workspace с journal, повторно строит immutable launch spec и перепроверяет fingerprint executable, выводит scope unit из run identity, вызывает availability preflight до записи, затем сохраняет `candidate_launch_intent` с точной revision и проверяет readback.
+
+Это не launcher: процесс не запускается, systemd-run не вызывается, секреты не читаются. Вызвавшая сторона обязана удерживать общий per-run lifecycle lock. Ошибка readback после записи означает неоднозначное, возможно уже durable состояние; запускать агент или повторять операцию вслепую запрещено.
+
+На момент этой записи CI для нового HEAD ещё не получен. Не отмечать этап проверенным до завершения Validate standard и Linux sandbox probe на точном HEAD.
