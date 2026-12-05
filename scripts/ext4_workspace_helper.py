@@ -1,11 +1,13 @@
-"""Partial privileged ext4 workspace primitives; not a complete lifecycle.
+"""Privileged ext4 workspace primitives and journal lifecycle contract.
 
 This module provides image creation, schema-v5/v6/v7 lifecycle journals and a
 shared per-run lock, explicit loop-device allocation/verification, and
-explicit-device mount/unmount primitives. It does not yet implement lifecycle
-actor integration, a watchdog, freeze/snapshot/restore, or crash-safe end-to-end
-recovery. Do not enable a workspace quota or treat these helpers as
-production-ready until those stages and their adversarial tests are implemented.
+explicit-device mount/unmount primitives. Schema-v7 systemd lease creation and
+reconciliation live in systemd_lease.py; the watchdog expiry actor is not yet
+wired to candidate quiescence and exact workspace unmount. Freeze/snapshot/restore,
+controller recovery orchestration, and crash-safe end-to-end recovery remain
+incomplete. Do not enable workspace quota or treat these helpers as
+production-ready until those stages and adversarial tests are implemented.
 """
 from __future__ import annotations
 
