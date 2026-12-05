@@ -136,6 +136,43 @@ def validate_fixture_tree(fixture: Path) -> None:
                 )
 
 
+_SANDBOX_LIMITS = {
+    "cpu_seconds": (1, 3600, 60),
+    "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
+    "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024, 64 * 1024 * 1024),
+    "open_files": (16, 1024, 128),
+    "processes": (16, 1024, 128),
+    "cpu_quota_percent": (1, 800, 100),
+    "tmpfs_bytes": (1024 * 1024, 1024 * 1024 * 1024, 64 * 1024 * 1024),
+    "max_output_bytes": (1024, 64 * 1024 * 1024, 8 * 1024 * 1024),
+}
+
+
+def _validate_sandbox_settings(sandbox: object) -> tuple[bool, str, dict[str, int]]:
+    if not isinstance(sandbox, dict):
+        raise ValueError("sandbox must be an object")
+    sandbox_mode = sandbox.get("mode", "disabled")
+    if not isinstance(sandbox_mode, str) or sandbox_mode not in {"disabled", "required"}:
+        raise ValueError("sandbox.mode must be 'disabled' or 'required'")
+    cgroup_mode = sandbox.get("cgroup_mode", "disabled")
+    if not isinstance(cgroup_mode, str) or cgroup_mode not in {"disabled", "required"}:
+        raise ValueError("sandbox.cgroup_mode must be 'disabled' or 'required'")
+    if cgroup_mode == "required" and sandbox_mode != "required":
+        raise ValueError("sandbox.cgroup_mode='required' requires sandbox.mode='required'")
+
+    unknown = set(sandbox) - {"mode", "cgroup_mode"} - set(_SANDBOX_LIMITS)
+    if unknown:
+        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unknown)))
+
+    limits = {}
+    for field, (minimum, maximum, default) in _SANDBOX_LIMITS.items():
+        value = sandbox.get(field, default)
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
+        limits[field] = value
+    return sandbox_mode == "required", cgroup_mode, limits
+
+
 def load_config(path: Path) -> tuple[dict, Path, str]:
     config_path = path.expanduser().resolve(strict=True)
     raw = config_path.read_bytes()
@@ -206,35 +243,7 @@ def load_config(path: Path) -> tuple[dict, Path, str]:
         if not candidate.is_file():
             raise ValueError(f"missing protected file: {relative}")
         candidate.resolve().relative_to(fixture)
-    sandbox = config.get("sandbox", {"mode": "disabled"})
-    if not isinstance(sandbox, dict):
-        raise ValueError("sandbox must be an object")
-    sandbox_mode = sandbox.get("mode", "disabled")
-    if not isinstance(sandbox_mode, str) or sandbox_mode not in {"disabled", "required"}:
-        raise ValueError("sandbox.mode must be 'disabled' or 'required'")
-    cgroup_mode = sandbox.get("cgroup_mode", "disabled")
-    if not isinstance(cgroup_mode, str) or cgroup_mode not in {"disabled", "required"}:
-        raise ValueError("sandbox.cgroup_mode must be 'disabled' or 'required'")
-    if cgroup_mode == "required" and sandbox_mode != "required":
-        raise ValueError("sandbox.cgroup_mode='required' requires sandbox.mode='required'")
-    allowed_limits = {
-        "cpu_seconds": (1, 3600),
-        "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024),
-        "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024),
-        "open_files": (16, 1024),
-        "processes": (16, 1024),
-        "cpu_quota_percent": (1, 800),
-        "tmpfs_bytes": (1024 * 1024, 1024 * 1024 * 1024),
-        "max_output_bytes": (1024, 64 * 1024 * 1024),
-    }
-    unknown_limits = set(sandbox) - {"mode", "cgroup_mode"} - set(allowed_limits)
-    if unknown_limits:
-        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unknown_limits)))
-    for field, (minimum, maximum) in allowed_limits.items():
-        if field in sandbox:
-            value = sandbox[field]
-            if type(value) is not int or not minimum <= value <= maximum:
-                raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
+    _validate_sandbox_settings(config.get("sandbox", {"mode": "disabled"}))
     return config, fixture, hashlib.sha256(raw).hexdigest()
 
 
@@ -354,38 +363,9 @@ def final_status_errors(config: dict, output: str) -> list[str]:
     return errors
 
 def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
-    sandbox = config.get("sandbox", {"mode": "disabled"})
-    if not isinstance(sandbox, dict):
-        raise ValueError("sandbox must be an object")
-    sandbox_mode = sandbox.get("mode", "disabled")
-    if not isinstance(sandbox_mode, str) or sandbox_mode not in {"disabled", "required"}:
-        raise ValueError("sandbox.mode must be 'disabled' or 'required'")
-    sandbox_required = sandbox_mode == "required"
-    cgroup_mode = sandbox.get("cgroup_mode", "disabled")
-    if not isinstance(cgroup_mode, str) or cgroup_mode not in {"disabled", "required"}:
-        raise ValueError("sandbox.cgroup_mode must be 'disabled' or 'required'")
-    if cgroup_mode == "required" and not sandbox_required:
-        raise ValueError("sandbox.cgroup_mode='required' requires sandbox.mode='required'")
-    allowed_limits = {
-        "cpu_seconds": (1, 3600, 60),
-        "memory_bytes": (64 * 1024 * 1024, 8 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
-        "file_size_bytes": (1024 * 1024, 1024 * 1024 * 1024, 64 * 1024 * 1024),
-        "open_files": (16, 1024, 128),
-        "processes": (16, 1024, 128),
-        "cpu_quota_percent": (1, 800, 100),
-        "tmpfs_bytes": (1024 * 1024, 1024 * 1024 * 1024, 64 * 1024 * 1024),
-        "max_output_bytes": (1024, 64 * 1024 * 1024, 8 * 1024 * 1024),
-    }
-    allowed_sandbox_keys = {"mode", "cgroup_mode"} | set(allowed_limits)
-    unsupported = set(sandbox) - allowed_sandbox_keys
-    if unsupported:
-        raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unsupported)))
-    limits = {}
-    for field, (minimum, maximum, default) in allowed_limits.items():
-        value = sandbox.get(field, default)
-        if type(value) is not int or not minimum <= value <= maximum:
-            raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
-        limits[field] = value
+    sandbox_required, cgroup_mode, limits = _validate_sandbox_settings(
+        config.get("sandbox", {"mode": "disabled"})
+    )
 
     if sandbox_required:
         if not sys.platform.startswith("linux"):
