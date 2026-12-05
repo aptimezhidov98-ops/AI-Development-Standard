@@ -1296,6 +1296,159 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
         finally:
             attachment.close()
 
+    def _unmount_actor_fixture(self, state="unmount_intent"):
+        _image, attachment, journal, session, context, observation = self._mount_actor_fixture(
+            run_id="run-unmount-actor", state=state
+        )
+        observation["mount_namespace_device"] = self.namespace.stat().st_dev
+        observation["mount_namespace_inode"] = self.namespace.stat().st_ino
+        generation = {
+            "generation": 1,
+            **observation,
+            "observed_revision": 5,
+        }
+        journal["identity"]["mount_history"] = [generation]
+        journal["identity"]["current_mount"] = 1
+        session.record_verified_unmount.return_value = {"state": "unmounted"}
+        return attachment, journal, session, context, observation
+
+    def test_unmount_actor_verifies_exact_generation_and_records_only_after_absence(self):
+        attachment, journal, session, context, observation = self._unmount_actor_fixture()
+        try:
+            with mock.patch.object(helper, "_require_root"), \
+                 mock.patch.object(helper, "lifecycle_session", return_value=context) as lock, \
+                 mock.patch.object(helper, "observe_mount_namespace", return_value=observation) as observe, \
+                 mock.patch.object(helper, "unmount_exact") as unmount, \
+                 mock.patch.object(helper, "verify_mount_absent_in_namespace", return_value={
+                     "mount_namespace_device": observation["mount_namespace_device"],
+                     "mount_namespace_inode": observation["mount_namespace_inode"],
+                 }) as absent:
+                result = helper.unmount_image_and_record(
+                    self.root, "run-unmount-actor", self.target,
+                    mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                )
+            self.assertEqual(result, {"state": "unmounted"})
+            lock.assert_called_once_with(self.root, "run-unmount-actor")
+            observe.assert_called_once_with(
+                self.target, journal["identity"]["loop"],
+                mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+            )
+            unmount.assert_called_once_with(
+                self.target,
+                {"mount": {key: observation[key] for key in (
+                    "mount_id", "target", "filesystem", "source", "major", "minor"
+                )}, "workspace": journal["identity"]["workspace"]},
+                mountinfo_path=self.mountinfo,
+            )
+            absent.assert_called_once_with(
+                self.target, observation["mount_namespace_device"],
+                observation["mount_namespace_inode"],
+                mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+            )
+            session.record_verified_unmount.assert_called_once_with("unmount_intent", "unmounted")
+        finally:
+            attachment.close()
+
+    def test_unmount_actor_refuses_a_different_live_mount_generation(self):
+        attachment, journal, session, context, observation = self._unmount_actor_fixture()
+        changed = dict(observation, mount_id="99")
+        try:
+            with mock.patch.object(helper, "_require_root"), \
+                 mock.patch.object(helper, "lifecycle_session", return_value=context), \
+                 mock.patch.object(helper, "observe_mount_namespace", return_value=changed), \
+                 mock.patch.object(helper, "unmount_exact") as unmount:
+                with self.assertRaisesRegex(ValueError, "does not match"):
+                    helper.unmount_image_and_record(
+                        self.root, "run-unmount-actor", self.target,
+                        mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                    )
+            unmount.assert_not_called()
+            session.record_verified_unmount.assert_not_called()
+        finally:
+            attachment.close()
+
+    def test_unmount_actor_keeps_current_pointer_when_absence_is_not_proven(self):
+        attachment, journal, session, context, observation = self._unmount_actor_fixture()
+        try:
+            with mock.patch.object(helper, "_require_root"), \
+                 mock.patch.object(helper, "lifecycle_session", return_value=context), \
+                 mock.patch.object(helper, "observe_mount_namespace", return_value=observation), \
+                 mock.patch.object(helper, "unmount_exact"), \
+                 mock.patch.object(helper, "verify_mount_absent_in_namespace", side_effect=ValueError("occupied")):
+                with self.assertRaisesRegex(RuntimeError, "absence or target vacancy"):
+                    helper.unmount_image_and_record(
+                        self.root, "run-unmount-actor", self.target,
+                        mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                    )
+            session.record_verified_unmount.assert_not_called()
+        finally:
+            attachment.close()
+
+    def test_unmount_actor_keeps_current_pointer_when_journal_write_fails(self):
+        attachment, journal, session, context, observation = self._unmount_actor_fixture()
+        session.record_verified_unmount.side_effect = OSError("disk full")
+        try:
+            with mock.patch.object(helper, "_require_root"), \
+                 mock.patch.object(helper, "lifecycle_session", return_value=context), \
+                 mock.patch.object(helper, "observe_mount_namespace", return_value=observation), \
+                 mock.patch.object(helper, "unmount_exact"), \
+                 mock.patch.object(helper, "verify_mount_absent_in_namespace", return_value={}):
+                with self.assertRaisesRegex(RuntimeError, "journal persistence failed"):
+                    helper.unmount_image_and_record(
+                        self.root, "run-unmount-actor", self.target,
+                        mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                    )
+            session.record_verified_unmount.assert_called_once_with("unmount_intent", "unmounted")
+        finally:
+            attachment.close()
+
+    def test_watchdog_unmount_actor_records_watchdog_terminal_state(self):
+        attachment, journal, session, context, observation = self._unmount_actor_fixture(
+            state="watchdog_unmount_intent"
+        )
+        session.record_verified_unmount.return_value = {"state": "watchdog_unmounted"}
+        try:
+            with mock.patch.object(helper, "_require_root"), \
+                 mock.patch.object(helper, "lifecycle_session", return_value=context), \
+                 mock.patch.object(helper, "observe_mount_namespace", return_value=observation), \
+                 mock.patch.object(helper, "unmount_exact"), \
+                 mock.patch.object(helper, "verify_mount_absent_in_namespace", return_value={}):
+                result = helper.unmount_image_and_record(
+                    self.root, "run-unmount-actor", self.target,
+                    mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                )
+            self.assertEqual(result, {"state": "watchdog_unmounted"})
+            session.record_verified_unmount.assert_called_once_with(
+                "watchdog_unmount_intent", "watchdog_unmounted"
+            )
+        finally:
+            attachment.close()
+
+    def test_absence_verification_requires_same_namespace_and_empty_target(self):
+        expected = self.namespace.stat()
+        result = helper.verify_mount_absent_in_namespace(
+            self.target, expected.st_dev, expected.st_ino,
+            self.mountinfo, self.namespace,
+        )
+        self.assertEqual(result, {
+            "mount_namespace_device": expected.st_dev,
+            "mount_namespace_inode": expected.st_ino,
+        })
+        self.mountinfo.write_text(
+            f"43 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\n",
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "remains occupied"):
+            helper.verify_mount_absent_in_namespace(
+                self.target, expected.st_dev, expected.st_ino,
+                self.mountinfo, self.namespace,
+            )
+        with self.assertRaisesRegex(ValueError, "not in the recorded"):
+            helper.verify_mount_absent_in_namespace(
+                self.target, expected.st_dev, expected.st_ino + 1,
+                self.mountinfo, self.namespace,
+            )
+
     def test_observation_rejects_calling_thread_namespace_change_after_mountinfo_read(self):
         expected = self.namespace.stat()
         real_stat = os.stat

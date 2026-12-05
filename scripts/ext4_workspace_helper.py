@@ -1290,6 +1290,59 @@ def observe_mount_namespace(
             os.close(namespace_fd)
 
 
+def verify_mount_absent_in_namespace(
+    target: Path,
+    expected_namespace_device: int,
+    expected_namespace_inode: int,
+    mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
+    namespace_path: Path = Path("/proc/thread-self/ns/mnt"),
+) -> dict:
+    """Prove the target is unmounted in the same calling-thread namespace."""
+    target = Path(target)
+    target_text = str(target)
+    if (
+        not target.is_absolute()
+        or target_text != os.path.abspath(os.fspath(target))
+        or target.name in {"", ".", ".."}
+    ):
+        raise ValueError("mount absence target must be a canonical absolute path")
+    if (
+        type(expected_namespace_device) is not int or expected_namespace_device < 0
+        or type(expected_namespace_inode) is not int or expected_namespace_inode < 0
+    ):
+        raise ValueError("expected mount namespace identity is invalid")
+
+    namespace_fd = None
+    mountinfo_fd = None
+    try:
+        flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+        namespace_fd = os.open(namespace_path, flags)
+        before = os.fstat(namespace_fd)
+        namespace_identity = (before.st_dev, before.st_ino)
+        if namespace_identity != (expected_namespace_device, expected_namespace_inode):
+            raise ValueError("calling thread is not in the recorded mount namespace")
+
+        mountinfo_fd = os.open(mountinfo_path, flags)
+        with os.fdopen(mountinfo_fd, "r", encoding="utf-8") as stream:
+            mountinfo_fd = None
+            contents = stream.read()
+
+        after = os.stat(namespace_path)
+        if (after.st_dev, after.st_ino) != namespace_identity:
+            raise ValueError("calling thread mount namespace changed during absence verification")
+        if _mountinfo_records_for_target(contents, target_text):
+            raise ValueError("mount target remains occupied after unmount")
+        return {
+            "mount_namespace_device": namespace_identity[0],
+            "mount_namespace_inode": namespace_identity[1],
+        }
+    finally:
+        if mountinfo_fd is not None:
+            os.close(mountinfo_fd)
+        if namespace_fd is not None:
+            os.close(namespace_fd)
+
+
 def _open_directory_path(path: Path, create: bool = False) -> int:
     """Open a directory by walking from / without following any symlink."""
     raw_path = Path(path)
@@ -1695,6 +1748,106 @@ def mount_image_and_record(
             raise RuntimeError(
                 "mount was observed but journal persistence failed; the mount was "
                 "left untouched and requires explicit orphan reconciliation"
+            ) from error
+
+
+def unmount_image_and_record(
+    state_dir: Path,
+    run_id: str,
+    target: Path,
+    mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
+    namespace_path: Path = Path("/proc/thread-self/ns/mnt"),
+) -> dict:
+    """Unmount only the journal's current generation and clear it after proof.
+
+    The per-run lock spans journal inspection, exact-generation observation,
+    low-level unmount, independent same-namespace absence verification, and
+    the journal transition. If absence or persistence cannot be proved, the
+    current generation remains recorded for explicit reconciliation.
+    """
+    _require_root()
+    target = Path(target)
+    target_text = str(target)
+    if (
+        not target.is_absolute()
+        or target_text != os.path.abspath(os.fspath(target))
+        or target.name in {"", ".", ".."}
+    ):
+        raise ValueError("unmount target must be a canonical absolute path")
+    mountinfo_path = Path(mountinfo_path)
+    namespace_path = Path(namespace_path)
+
+    with lifecycle_session(state_dir, run_id) as session:
+        journal = session.read()
+        expected_state = journal.get("state")
+        if expected_state not in {"unmount_intent", "watchdog_unmount_intent"}:
+            raise ValueError("journal is not in a supported unmount-intent state")
+        identity = journal["identity"]
+        workspace = identity.get("workspace")
+        if not isinstance(workspace, dict) or workspace.get("path") != target_text:
+            raise ValueError("unmount target does not match the journal workspace")
+        history = identity.get("mount_history")
+        current_generation = identity.get("current_mount")
+        if (
+            not isinstance(history, list) or not history
+            or type(current_generation) is not int
+            or current_generation != len(history)
+        ):
+            raise ValueError("journal does not identify a current latest mount generation")
+        generation = history[-1]
+        if generation.get("generation") != current_generation:
+            raise ValueError("current mount generation does not match append-only history")
+
+        loop_identity = identity.get("loop")
+        observed = observe_mount_namespace(
+            target,
+            loop_identity,
+            mountinfo_path=mountinfo_path,
+            namespace_path=namespace_path,
+        )
+        expected_fields = (
+            "mount_id", "target", "filesystem", "source", "major", "minor",
+            "mount_namespace_device", "mount_namespace_inode",
+        )
+        if any(generation.get(key) != observed.get(key) for key in expected_fields):
+            raise ValueError("live mount observation does not match the journal's current generation")
+
+        mount_record = {
+            key: generation[key]
+            for key in ("mount_id", "target", "filesystem", "source", "major", "minor")
+        }
+        try:
+            unmount_exact(
+                target,
+                {"mount": mount_record, "workspace": workspace},
+                mountinfo_path=mountinfo_path,
+            )
+        except Exception as error:
+            raise RuntimeError(
+                "exact-generation unmount failed; the journal current mount was not cleared"
+            ) from error
+
+        try:
+            verify_mount_absent_in_namespace(
+                target,
+                generation["mount_namespace_device"],
+                generation["mount_namespace_inode"],
+                mountinfo_path=mountinfo_path,
+                namespace_path=namespace_path,
+            )
+        except Exception as error:
+            raise RuntimeError(
+                "unmount returned but same-namespace absence or target vacancy "
+                "could not be independently verified; journal current mount remains recorded"
+            ) from error
+
+        new_state = "unmounted" if expected_state == "unmount_intent" else "watchdog_unmounted"
+        try:
+            return session.record_verified_unmount(expected_state, new_state)
+        except Exception as error:
+            raise RuntimeError(
+                "mount absence was verified but journal persistence failed; "
+                "the current mount pointer remains recorded for reconciliation"
             ) from error
 
 
