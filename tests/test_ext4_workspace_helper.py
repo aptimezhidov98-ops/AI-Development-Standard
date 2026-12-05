@@ -415,6 +415,23 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "preserved"):
             helper._validate_journal(replaced)
 
+        second_generation = {"generation": 2, **{**mount, "mount_id": "43"}}
+        valid_history = json.loads(json.dumps(record))
+        valid_history["identity"]["mount_history"].append(second_generation)
+        helper._validate_journal(valid_history)
+
+        for field, invalid_value in (
+            ("source", "/dev/loop8"),
+            ("major", 7),
+            ("minor", 8),
+        ):
+            mismatched_binding = json.loads(json.dumps(valid_history))
+            mismatched_binding["identity"]["mount_history"][1][field] = invalid_value
+            with self.subTest(generation_field=field), self.assertRaisesRegex(
+                ValueError, "mount generation does not match the recorded loop identity"
+            ):
+                helper._validate_journal(mismatched_binding)
+
         for field, invalid_value in (
             ("major", True),
             ("minor", False),
