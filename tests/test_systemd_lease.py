@@ -297,6 +297,7 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         self.assertEqual([command[-1] for command in stop_commands], [TIMER_UNIT])
         self.assertEqual(result["service"]["active_state"], "inactive")
         self.assertEqual(result["service"]["control_group"], "")
+        self.assertEqual(result["timer"]["load_state"], "not-rechecked")
         self.assertEqual(result["service"]["load_state"], "not-rechecked")
         self.assertTrue(result["identity_verified_before_stop"])
 
