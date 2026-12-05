@@ -370,9 +370,6 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertFalse(image.exists(), "failed formatting must not leave an orphaned partial image")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_mount_image_captures_kernel_assigned_mount_identity(self):
         image = self.root / "workspace.img"
         image.write_bytes(b"image")
@@ -401,3 +398,5 @@ if __name__ == "__main__":
         })
         run.assert_called_once()
 
+if __name__ == "__main__":
+    unittest.main()
