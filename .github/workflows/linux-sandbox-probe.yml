@@ -24,8 +24,10 @@ on:
       - "examples/benchmark-profiles/*.json"
       - "scripts/agent_benchmark_generic.py"
       - "scripts/workspace_snapshot.py"
+      - "scripts/ext4_workspace_helper.py"
       - "tests/test_benchmark_sandbox.py"
       - "tests/test_workspace_snapshot.py"
+      - "tests/test_ext4_workspace_helper.py"
   workflow_dispatch:
 
 permissions:
