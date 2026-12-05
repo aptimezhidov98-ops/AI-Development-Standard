@@ -806,6 +806,75 @@ def attach_loop_device(
         os.close(parent_fd)
 
 
+
+def open_recorded_loop_device(
+    record: dict,
+    dev_root: Path = Path("/dev"),
+    sysfs_root: Path = Path("/sys"),
+    open_fn=None,
+    fstat_fn=None,
+    ioctl_fn=None,
+) -> LoopDeviceAttachment:
+    """Reopen and verify the exact loop device recorded by a lifecycle journal.
+
+    Unlike attach_loop_device(), this never allocates or configures a device.
+    It is intended for independent actors such as a watchdog or recovery
+    process that must prove the existing image-to-loop binding before acting.
+    """
+    _require_root()
+    _validate_journal(record)
+    identity = record["identity"]
+    image_record = identity["image"]
+    loop_record = identity["loop"]
+    if loop_record is None:
+        raise ValueError("journal has no recorded loop attachment")
+    image_path = Path(image_record["path"])
+    verify_image_identity(image_path, image_record)
+    loop_name = Path(loop_record["path"]).name
+    if not re.fullmatch(r"loop[0-9]+", loop_name):
+        raise ValueError("journal contains an invalid loop device path")
+    if loop_record["path"] != f"/dev/{loop_name}":
+        raise ValueError("journal loop device path is not canonical")
+    open_fn = open_fn or os.open
+    fstat_fn = fstat_fn or os.fstat
+    ioctl_fn = ioctl_fn or fcntl.ioctl
+    loop_path = Path(dev_root) / loop_name
+    loop_fd = None
+    try:
+        loop_fd = open_fn(
+            str(loop_path),
+            os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+        )
+        loop_stat = fstat_fn(loop_fd)
+        if not stat.S_ISBLK(loop_stat.st_mode):
+            raise ValueError("recorded loop path is not a block device")
+        actual_major = os.major(loop_stat.st_rdev)
+        actual_minor = os.minor(loop_stat.st_rdev)
+        if (actual_major, actual_minor) != (
+            loop_record["major"], loop_record["minor"]
+        ):
+            raise ValueError("recorded loop device major/minor identity changed")
+        image_identity_record = {
+            "device": image_record["device"],
+            "inode": image_record["inode"],
+            "size": image_record["size"],
+        }
+        attachment = LoopDeviceAttachment(
+            loop_path, actual_major, actual_minor, loop_fd,
+            image_path, image_identity_record,
+        )
+        observed = verify_loop_attachment(
+            attachment, image_identity_record, sysfs_root,
+            ioctl_fn=ioctl_fn, fstat_fn=fstat_fn,
+        )
+        if observed != loop_record:
+            raise ValueError("observed loop identity differs from the journal")
+        loop_fd = None  # Ownership transfers to the returned attachment.
+        return attachment
+    finally:
+        if loop_fd is not None:
+            os.close(loop_fd)
+
 def detach_loop_device(
     attachment: LoopDeviceAttachment,
     expected_image: dict,

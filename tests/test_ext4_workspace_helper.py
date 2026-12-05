@@ -513,6 +513,172 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing, ambiguous, or changed"):
             helper.verify_mount_identity(mountinfo, mismatched)
 
+
+    def test_open_recorded_loop_device_reopens_only_the_journaled_binding(self):
+        image = self.root / "workspace.img"
+        image.write_bytes(b"x" * (16 * 1024 * 1024))
+        image_info = helper.image_identity(image)
+        dev_root = self.root / "dev"
+        dev_root.mkdir()
+        loop_node = dev_root / "loop7"
+        loop_node.write_bytes(b"")
+        sysfs_loop = self.root / "sys" / "block" / "loop7" / "loop"
+        sysfs_loop.mkdir(parents=True)
+        (sysfs_loop / "backing_file").write_text(str(image), encoding="utf-8")
+        (sysfs_loop / "offset").write_text("0", encoding="ascii")
+        (sysfs_loop / "sizelimit").write_text(str(image_info["size"]), encoding="ascii")
+        (sysfs_loop.parent / "dev").write_text("7:7", encoding="ascii")
+        record = {
+            "schema_version": 2,
+            "run_id": "run-reopen",
+            "run_token": "b" * 64,
+            "created_at": "2026-12-05T00:00:00+00:00",
+            "state": "loop_attached",
+            "revision": 5,
+            "identity": {
+                "workspace": {
+                    "path": "/var/lib/benchmark/workspace",
+                    "parent_device": 8,
+                    "parent_inode": 100,
+                },
+                "image": {
+                    "path": str(image),
+                    "parent_device": image.parent.stat().st_dev,
+                    "parent_inode": image.parent.stat().st_ino,
+                    **image_info,
+                    "byte_limit": image_info["size"],
+                    "inode_limit": 1024,
+                },
+                "loop": {
+                    "path": "/dev/loop7",
+                    "major": 7,
+                    "minor": 7,
+                    "backing_device": image_info["device"],
+                    "backing_inode": image_info["inode"],
+                    "offset": 0,
+                    "size_limit": image_info["size"],
+                },
+                "mount": None,
+                "lease": None,
+                "snapshot": None,
+                "displaced": None,
+            },
+        }
+        real_open, real_fstat = os.open, os.fstat
+        opened = {}
+
+        def fake_open(path, flags, mode=0o777, dir_fd=None):
+            fd = real_open(path, flags, mode, dir_fd=dir_fd)
+            if str(path).endswith("loop7"):
+                opened["loop"] = fd
+            return fd
+
+        def fake_fstat(fd):
+            actual = real_fstat(fd)
+            if fd == opened.get("loop"):
+                return type("Stat", (), {
+                    "st_mode": stat.S_IFBLK | 0o600,
+                    "st_uid": os.getuid(),
+                    "st_dev": actual.st_dev,
+                    "st_ino": actual.st_ino,
+                    "st_rdev": os.makedev(7, 7),
+                })()
+            return actual
+
+        payload = helper._LOOP_INFO64.pack(
+            image_info["device"], image_info["inode"], 0, 0,
+            image_info["size"], 7, 0, 0, 0, b"", b"", b"", 0, 0,
+        )
+
+        def fake_ioctl(fd, command, argument=None, mutate_flag=True):
+            if command == helper._LOOP_GET_STATUS64:
+                argument[:] = payload
+                return 0
+            raise AssertionError(f"unexpected ioctl {command:#x}")
+
+        with mock.patch.object(helper.os, "geteuid", return_value=0):
+            attachment = helper.open_recorded_loop_device(
+                record, dev_root, self.root / "sys",
+                open_fn=fake_open, fstat_fn=fake_fstat, ioctl_fn=fake_ioctl,
+            )
+        try:
+            self.assertEqual(attachment.path, str(loop_node))
+            self.assertEqual(attachment.journal_identity(), record["identity"]["loop"])
+            self.assertIsNotNone(os.fstat(attachment.fd))
+        finally:
+            attachment.close()
+
+    def test_open_recorded_loop_device_rejects_replaced_major_minor(self):
+        image = self.root / "workspace.img"
+        image.write_bytes(b"x" * (16 * 1024 * 1024))
+        image_info = helper.image_identity(image)
+        dev_root = self.root / "dev"
+        dev_root.mkdir()
+        (dev_root / "loop7").write_bytes(b"")
+        record = {
+            "schema_version": 2,
+            "run_id": "run-reopen-mismatch",
+            "run_token": "c" * 64,
+            "created_at": "2026-12-05T00:00:00+00:00",
+            "state": "loop_attached",
+            "revision": 5,
+            "identity": {
+                "workspace": {
+                    "path": "/var/lib/benchmark/workspace",
+                    "parent_device": 8,
+                    "parent_inode": 100,
+                },
+                "image": {
+                    "path": str(image),
+                    "parent_device": image.parent.stat().st_dev,
+                    "parent_inode": image.parent.stat().st_ino,
+                    **image_info,
+                    "byte_limit": image_info["size"],
+                    "inode_limit": 1024,
+                },
+                "loop": {
+                    "path": "/dev/loop7",
+                    "major": 7,
+                    "minor": 7,
+                    "backing_device": image_info["device"],
+                    "backing_inode": image_info["inode"],
+                    "offset": 0,
+                    "size_limit": image_info["size"],
+                },
+                "mount": None,
+                "lease": None,
+                "snapshot": None,
+                "displaced": None,
+            },
+        }
+        real_open = os.open
+        opened = {}
+
+        def fake_open(path, flags, mode=0o777, dir_fd=None):
+            fd = real_open(path, flags, mode, dir_fd=dir_fd)
+            opened["loop"] = fd
+            return fd
+
+        def fake_fstat(fd):
+            actual = os.fstat(fd)
+            if fd == opened.get("loop"):
+                return type("Stat", (), {
+                    "st_mode": stat.S_IFBLK | 0o600,
+                    "st_uid": os.getuid(),
+                    "st_dev": actual.st_dev,
+                    "st_ino": actual.st_ino,
+                    "st_rdev": os.makedev(7, 8),
+                })()
+            return actual
+
+        with mock.patch.object(helper.os, "geteuid", return_value=0):
+            with self.assertRaisesRegex(ValueError, "major/minor"):
+                helper.open_recorded_loop_device(
+                    record, dev_root, self.root / "sys",
+                    open_fn=fake_open, fstat_fn=fake_fstat,
+                )
+        self.assertIsNotNone(opened.get("loop"))
+
     def test_attach_loop_device_configures_and_verifies_pinned_image(self):
         image = self.root / "workspace.img"
         image.write_bytes(b"x" * (16 * 1024 * 1024))
