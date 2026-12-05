@@ -177,8 +177,44 @@ _STATES = (
     "recovery_required",
     "blocked",
 )
-_STATE_INDEX = {name: index for index, name in enumerate(_STATES)}
 _STATES_SET = set(_STATES)
+# Identity requirements are explicit state sets.  State tuple position is not
+# a lifecycle invariant: watchdog/recovery branches are intentionally not
+# ordered relative to the normal prepare/finalize path.
+_IMAGE_REQUIRED_STATES = _STATES_SET - {"image_create_intent", "blocked"}
+_CATEGORY_REQUIRED_STATES = {
+    "loop": {
+        "loop_attached", "mount_intent", "mounted", "lease_armed",
+        "lease_stop_intent", "lease_stopped", "freeze_intent", "frozen",
+        "snapshot_copying", "snapshot_verified", "unmount_intent", "unmounted",
+        "loop_detach_intent", "loop_detached", "restore_displace_intent",
+        "workspace_displaced", "restore_publish_intent", "workspace_restored",
+        "cleanup_intent", "complete",
+    },
+    "mount": {
+        "mounted", "lease_armed", "lease_stop_intent", "lease_stopped",
+        "freeze_intent", "frozen", "snapshot_copying", "snapshot_verified",
+        "unmount_intent",
+    },
+    "lease": {
+        "lease_armed", "lease_stop_intent", "lease_stopped", "freeze_intent",
+        "frozen", "snapshot_copying", "snapshot_verified", "unmount_intent",
+        "unmounted", "loop_detach_intent", "loop_detached",
+        "restore_displace_intent", "workspace_displaced",
+        "restore_publish_intent", "workspace_restored", "cleanup_intent",
+        "complete",
+    },
+    "snapshot": {
+        "snapshot_verified", "unmount_intent", "unmounted", "loop_detach_intent",
+        "loop_detached", "restore_displace_intent", "workspace_displaced",
+        "restore_publish_intent", "workspace_restored", "cleanup_intent",
+        "complete",
+    },
+    "displaced": {
+        "workspace_displaced", "restore_publish_intent", "workspace_restored",
+        "cleanup_intent", "complete",
+    },
+}
 _STATE_TRANSITIONS = {
     "image_create_intent": {"image_created"},
     "image_created": {"filesystem_format_intent"},
@@ -294,9 +330,9 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
     if observed_image and image["size"] != image["byte_limit"]:
         raise ValueError("observed image size must equal the configured byte ceiling")
     if lifecycle_state != "blocked":
-        if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX["image_created"] and not observed_image:
+        if lifecycle_state in _IMAGE_REQUIRED_STATES and not observed_image:
             raise ValueError("image identity is required after image_created")
-        if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
+        if lifecycle_state == "image_create_intent" and observed_image:
             raise ValueError("image identity cannot be observed before image_created")
 
     mount_history = identity["mount_history"]
@@ -341,13 +377,7 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
         "snapshot": {"path", "device", "inode"},
         "displaced": {"path", "device", "inode"},
     }
-    required_states = {
-        "loop": "loop_attached",
-        "mount": "mounted",
-        "lease": "lease_armed",
-        "snapshot": "snapshot_verified",
-        "displaced": "workspace_displaced",
-    }
+
     for category, keys in optional_objects.items():
         value = identity[category]
         if value is not None:
@@ -403,10 +433,11 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
                 ):
                     raise ValueError("invalid or mismatched lease unit-pair identity")
         if lifecycle_state != "blocked":
-            if _STATE_INDEX[lifecycle_state] < _STATE_INDEX[required_states[category]] and value is not None:
-                raise ValueError(f"{category} identity cannot be present before {required_states[category]}")
-            if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX[required_states[category]] and value is None:
-                raise ValueError(f"{category} identity is required after {required_states[category]}")
+            required_states = _CATEGORY_REQUIRED_STATES[category]
+            if lifecycle_state not in required_states and value is not None:
+                raise ValueError(f"{category} identity cannot be present before its observation state")
+            if lifecycle_state in required_states and value is None:
+                raise ValueError(f"{category} identity is required in this lifecycle state")
 
 
 def _validate_journal(state: dict) -> None:
@@ -617,9 +648,9 @@ def _transition_journal_at(
 ) -> dict:
     if (
         not isinstance(expected_state, str)
-        or expected_state not in _STATE_INDEX
+        or expected_state not in _STATES_SET
         or not isinstance(new_state, str)
-        or new_state not in _STATE_INDEX
+        or new_state not in _STATES_SET
     ):
         raise ValueError("unknown lifecycle state")
     current = _read_journal_at(dir_fd, run_id)
