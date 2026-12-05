@@ -138,6 +138,15 @@ def inspect_cgroup_v2_process_scope(
     if jobs != []:
         raise ValueError("systemd lease has pending jobs")
     control_group = service.get("control_group")
+    if control_group == "":
+        return {
+            "control_group": "",
+            "empty": True,
+            "removed": True,
+            "populated": False,
+            "process_count": 0,
+            "thread_count": 0,
+        }
     group_parts = _canonical_absolute_path(control_group, "systemd ControlGroup")
     if group_parts[-1] != service_unit:
         raise ValueError("systemd ControlGroup does not identify the recorded service unit")
