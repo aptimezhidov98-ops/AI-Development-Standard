@@ -34,10 +34,17 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
 
     def lease_observation(self, *, timer="inactive", service="inactive", jobs=None, path=CONTROL_GROUP):
         return {
-            "timer": {"unit": TIMER_UNIT, "active_state": timer},
+            "timer": {
+                "unit": TIMER_UNIT,
+                "load_state": "loaded",
+                "active_state": timer,
+                "triggers": SERVICE_UNIT,
+            },
             "service": {
                 "unit": SERVICE_UNIT,
+                "load_state": "loaded",
                 "active_state": service,
+                "triggered_by": TIMER_UNIT,
                 "control_group": path,
             },
             "pending_jobs": [] if jobs is None else jobs,
