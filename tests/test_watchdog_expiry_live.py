@@ -153,10 +153,30 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                         break
                     time.sleep(0.1)
                 self.assertIsNotNone(observed)
-                self.assertEqual(
-                    observed["state"], "watchdog_lease_stop_intent",
-                    f"watchdog actor did not reach service-exit intent; journal={observed}",
-                )
+                if observed["state"] != "watchdog_lease_stop_intent":
+                    properties = (
+                        "Id,LoadState,ActiveState,SubState,Triggers,TriggeredBy,"
+                        "LastTriggerUSecMonotonic,Result,MainPID,InvocationID,"
+                        "RefuseManualStart,User,Group,ControlGroup,FragmentPath"
+                    )
+                    diagnostics = {}
+                    for unit in (lease["timer_unit"], lease["service_unit"]):
+                        shown = subprocess.run(
+                            ["/usr/bin/systemctl", "--system", "show", "--no-pager",
+                             f"--property={properties}", unit],
+                            check=False, text=True, capture_output=True, timeout=5,
+                        )
+                        diagnostics[unit.rsplit(".", 1)[-1]] = shown.stdout.strip() or shown.stderr.strip()
+                    logs = subprocess.run(
+                        ["/usr/bin/journalctl", "--system", "-u", lease["service_unit"],
+                         "--no-pager", "-n", "40"],
+                        check=False, text=True, capture_output=True, timeout=5,
+                    )
+                    self.fail(
+                        "watchdog actor did not reach service-exit intent; "
+                        f"journal_state={observed['state']}; units={diagnostics}; "
+                        f"service_log={logs.stdout[-8000:]}"
+                    )
                 self.assertIsNone(observed["identity"]["current_mount"])
 
                 # The actor must return normally. The test process, acting as
