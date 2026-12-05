@@ -472,6 +472,107 @@ jobs:
           sudo rm -f "$cleanup_script"
           echo "PASS: systemd timer cleaned an orphaned workspace mount without parent-process cleanup"
 
+      - name: Probe bounded durable ext4 loopback workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          mountpoint="/run/benchmark-ext4-${GITHUB_RUN_ID}"
+          image="/var/tmp/benchmark-ext4-${GITHUB_RUN_ID}.img"
+          mounted=0
+          cleanup() {
+            if [[ "$mounted" -eq 1 ]]; then
+              sudo umount "$mountpoint"
+            fi
+            sudo rmdir "$mountpoint" 2>/dev/null || true
+            rm -f "$image"
+          }
+          sudo mkdir -m 0700 "$mountpoint"
+          trap cleanup EXIT
+
+          # A fixed-size filesystem image gives the workspace a hard upper
+          # bound while keeping its contents on durable runner storage.
+          truncate -s 64M "$image"
+          sudo mkfs.ext4 -q -F -m 0 -N 1024 "$image"
+          sudo mount -o loop,nodev,nosuid "$image" "$mountpoint"
+          mounted=1
+          sudo chown "$(id -u):$(id -g)" "$mountpoint"
+
+          python3 - "$mountpoint" <<'PY'
+          import errno
+          import os
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          stats = os.statvfs(root)
+          total_bytes = stats.f_blocks * stats.f_frsize
+          assert 0 < total_bytes <= 64 * 1024 * 1024, total_bytes
+          assert 0 < stats.f_files <= 1024, stats.f_files
+          mount = next(
+              line for line in Path("/proc/self/mountinfo").read_text().splitlines()
+              if line.split()[4] == str(root)
+          )
+          assert " - ext4 " in mount, mount
+
+          # Verify the inode ceiling is enforced, not merely reported.
+          created = []
+          inode_limit_hit = False
+          for index in range(2048):
+              path = root / f"inode-{index}"
+              try:
+                  descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+              except OSError as error:
+                  if error.errno != errno.ENOSPC:
+                      raise
+                  inode_limit_hit = True
+                  break
+              else:
+                  os.close(descriptor)
+                  created.append(path)
+          assert inode_limit_hit, "filesystem did not enforce its inode ceiling"
+          for path in created:
+              path.unlink()
+
+          # Verify the byte ceiling is enforced by an actual write.
+          payload = root / "bounded-payload.bin"
+          descriptor = os.open(payload, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+          written = 0
+          chunk = b"x" * (1024 * 1024)
+          try:
+              while True:
+                  try:
+                      written += os.write(descriptor, chunk)
+                  except OSError as error:
+                      if error.errno != errno.ENOSPC:
+                          raise
+                      break
+              assert written > 0, "filesystem refused all data writes"
+              assert written <= total_bytes, (written, total_bytes)
+              os.fsync(descriptor)
+          finally:
+              os.close(descriptor)
+          payload.unlink()
+
+          # The backing image must retain workspace contents after unmount.
+          marker = root / "durable-marker.txt"
+          marker.write_text("survives unmount and remount", encoding="utf-8")
+          print("PASS: ext4 loopback workspace enforces byte and inode ceilings")
+          print(f"workspace_bytes={total_bytes}; workspace_inodes={stats.f_files}; data_written={written}")
+          PY
+
+          sudo umount "$mountpoint"
+          mounted=0
+          sudo mount -o loop,nodev,nosuid "$image" "$mountpoint"
+          mounted=1
+          sudo chown "$(id -u):$(id -g)" "$mountpoint"
+          test "$(cat "$mountpoint/durable-marker.txt")" = "survives unmount and remount"
+          echo "PASS: bounded ext4 workspace contents survive unmount/remount"
+          sudo umount "$mountpoint"
+          mounted=0
+          sudo rmdir "$mountpoint"
+          rm -f "$image"
+          trap - EXIT
+
       - name: Probe systemd scope for bounded tmpfs workspace
         shell: bash
         run: |
