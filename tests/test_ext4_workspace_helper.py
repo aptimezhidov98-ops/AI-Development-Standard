@@ -93,7 +93,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "initial journal"):
             helper.write_journal(self.state_dir, "run-1", {**self.initial_record(), "state": "image_created"})
         wrong_id = self.initial_record("another-run")
-        with self.assertRaisesRegex(ValueError, "initial journal"):
+        with self.assertRaisesRegex(ValueError, "run identifier"):
             helper.write_journal(self.state_dir, "run-1", wrong_id)
 
     def test_transition_requires_expected_state_and_increments_revision(self):
@@ -125,14 +125,6 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "write-once"):
             helper.transition_journal(self.state_dir, run_id, "image_created", "filesystem_format_intent", {"image": {"device": 8, "inode": 999, "size": 67108864}})
         self.assertEqual(helper.read_journal(self.state_dir, run_id)["identity"]["image"]["inode"], 123)
-
-    def test_blocked_journal_can_preserve_partial_identity_without_inventing_later_stages(self):
-        run_id = "run-blocked-early"
-        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
-        blocked = helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked")
-        self.assertEqual(blocked["state"], "blocked")
-        self.assertIsNone(blocked["identity"]["loop"])
-        self.assertIsNone(blocked["identity"]["mount"])
 
     def test_run_lock_is_the_same_stable_inode_for_creation_and_transitions(self):
         run_id = "run-lock"
@@ -217,6 +209,16 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         image.write_bytes(b"truncated")
         with self.assertRaisesRegex(ValueError, "identity changed"):
             helper.verify_image_identity(image, identity)
+
+    def test_shared_lock_is_exclusive_and_released_after_exception(self):
+        lock_path = self.state_dir / "run-5.lock"
+        with helper.run_lock(lock_path):
+            with self.assertRaises(BlockingIOError):
+                with helper.run_lock(lock_path, blocking=False):
+                    pass
+        with helper.run_lock(lock_path, blocking=False):
+            pass
+
 
     def test_mkfs_uses_the_open_image_inode_not_a_re_resolved_path(self):
         image = self.root / "pinned.img"

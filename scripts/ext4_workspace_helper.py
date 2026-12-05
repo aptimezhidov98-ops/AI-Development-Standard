@@ -166,8 +166,11 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
                     raise ValueError("invalid loop device path")
             if category == "lease" and (not isinstance(value["unit"], str) or not value["unit"]):
                 raise ValueError("invalid lease identity")
-        if lifecycle_state != "blocked" and _STATE_INDEX[lifecycle_state] >= _STATE_INDEX[required_states[category]] and value is None:
-            raise ValueError(f"{category} identity is required after {required_states[category]}")
+        if lifecycle_state != "blocked":
+            if _STATE_INDEX[lifecycle_state] < _STATE_INDEX[required_states[category]] and value is not None:
+                raise ValueError(f"{category} identity cannot be present before {required_states[category]}")
+            if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX[required_states[category]] and value is None:
+                raise ValueError(f"{category} identity is required after {required_states[category]}")
 
 
 def _validate_journal(state: dict) -> None:
