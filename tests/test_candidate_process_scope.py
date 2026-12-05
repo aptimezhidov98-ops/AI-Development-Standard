@@ -10,7 +10,11 @@ import unittest
 from pathlib import Path
 
 from scripts import candidate_process_scope
-from scripts.candidate_scope import candidate_scope_unit, candidate_scope_control_group
+from scripts.candidate_scope import (
+    candidate_scope_control_group,
+    candidate_scope_description,
+    candidate_scope_unit,
+)
 
 
 RUN_ID = "run-1"
@@ -47,6 +51,10 @@ class FakeSystemctl:
         if "show" in command:
             values = {
                 "Id": UNIT,
+                "Description": (
+                    candidate_scope_description(RUN_ID, RUN_TOKEN)
+                    if self.load_state == "loaded" else ""
+                ),
                 "LoadState": self.load_state,
                 "ActiveState": self.active_state,
                 "SubState": self.sub_state,
@@ -162,6 +170,7 @@ class CandidateScopeTests(unittest.TestCase):
     def test_mismatched_unit_type_slice_control_group_and_kill_policy_are_rejected(self):
         cases = (
             ("Id", "other.scope"),
+            ("Description", "foreign transient unit"),
             ("Type", "service"),
             ("Slice", "user.slice"),
             ("ControlGroup", "/system.slice/other.scope"),
@@ -176,6 +185,7 @@ class CandidateScopeTests(unittest.TestCase):
                 runner = FakeSystemctl()
                 attribute = {
                     "Id": None,
+                    "Description": "description",
                     "Type": "unit_type",
                     "Slice": "slice",
                     "ControlGroup": "control_group",
@@ -376,6 +386,7 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                 "--property=KillMode=control-group",
                 "--property=SendSIGKILL=yes",
                 "--property=Delegate=no",
+                "--property=Description=" + candidate_scope_description(run_id, run_token),
                 "--property=TimeoutStopSec=2s",
                 "--",
                 *argv,
