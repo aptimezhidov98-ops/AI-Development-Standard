@@ -581,6 +581,39 @@ jobs:
           rm -f "$image"
           trap - EXIT
 
+      - name: Smoke-test ext4 image creation helper with real mkfs.ext4
+        shell: bash
+        run: |
+          set -euo pipefail
+          directory="/run/ext4-helper-smoke-${GITHUB_RUN_ID}"
+          image="${directory}/workspace.img"
+          sudo install -d -m 0700 -o root -g root "$directory"
+          cleanup() {
+            sudo rm -f -- "$image"
+            sudo rmdir -- "$directory"
+          }
+          trap cleanup EXIT
+
+          sudo python3 - "$image" <<'PY'
+          import sys
+          from pathlib import Path
+
+          from scripts.ext4_workspace_helper import create_image
+
+          image = Path(sys.argv[1])
+          identity = create_image(image, 64 * 1024 * 1024)
+          info = image.stat()
+          assert info.st_dev == identity["device"], (info.st_dev, identity)
+          assert info.st_ino == identity["inode"], (info.st_ino, identity)
+          assert info.st_size == 64 * 1024 * 1024, info.st_size
+          print("PASS: helper created and formatted the pinned image inode")
+          print(f"device={info.st_dev}; inode={info.st_ino}; size={info.st_size}")
+          PY
+
+          filesystem_type=$(sudo /usr/sbin/blkid -p -s TYPE -o value "$image")
+          test "$filesystem_type" = "ext4"
+          echo "PASS: helper output is recognized as ext4 by blkid"
+
       - name: Probe watchdog cleanup of a durable ext4 workspace image
         shell: bash
         run: |
