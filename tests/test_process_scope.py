@@ -149,6 +149,13 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
         self.assertTrue(result["empty"])
         self.assertTrue(result["removed"])
 
+    def test_unloaded_unit_observation_requires_pre_stop_identity_proof(self):
+        observation = self.lease_observation(path="")
+        observation["timer"]["load_state"] = "not-rechecked"
+        observation["service"]["load_state"] = "not-rechecked"
+        with self.assertRaises(ValueError):
+            self.observe(observation)
+
     def test_empty_control_group_is_empty_only_after_lease_quiescence(self):
         observation = self.lease_observation(path="")
         result = self.observe(observation)
