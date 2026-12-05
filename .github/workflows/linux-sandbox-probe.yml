@@ -617,7 +617,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo python3 -m unittest tests.test_ext4_workspace_helper.Ext4LoopDeviceIntegrationTests -v
+          sudo python3 -m unittest discover -s tests -p test_ext4_workspace_helper.py -v
 
       - name: Probe watchdog cleanup of a durable ext4 workspace image
         shell: bash

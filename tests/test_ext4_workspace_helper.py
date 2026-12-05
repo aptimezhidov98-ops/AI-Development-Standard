@@ -520,7 +520,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 return 0
             raise AssertionError(f"unexpected ioctl {command:#x}")
 
-        with mock.patch.object(helper.os, "geteuid", return_value=0):
+        with mock.patch.object(helper.os, "geteuid", side_effect=[0, os.getuid(), os.getuid()]):
             attachment = helper.attach_loop_device(
                 image, expected, dev_root, self.root / "sys",
                 ioctl_fn=fake_ioctl, open_fn=fake_open, fstat_fn=fake_fstat,
@@ -554,6 +554,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             return None
         try:
             with mock.patch.object(helper.os, "geteuid", return_value=0), \
+                 mock.patch.object(helper, "verify_image_identity"), \
                  mock.patch.object(helper, "verify_loop_attachment", return_value=attachment.journal_identity()):
                 mounted = helper.mount_image(
                     image, target, {"image": expected}, attachment,
