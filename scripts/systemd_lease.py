@@ -258,19 +258,18 @@ def inspect_systemd_lease(
 
 
 def _inspect_quiesced_lease(lease: dict, runner=subprocess.run) -> dict:
-    """Recheck only the runtime facts needed after the exact pair was verified.
+    """Recheck runtime facts after the exact pair was fully verified pre-stop.
 
-    systemd may garbage-collect an inactive transient service after its timer is
-    stopped. The pre-stop full inspection already bound the service command and
-    trigger relationship; this observation checks the exact unit ID, inactive
-    state, ControlGroup, timer state, and pending jobs without requiring the
-    unloaded unit's discarded ExecStart metadata.
+    systemd may garbage-collect inactive transient timer and service units after
+    they are stopped. This observation therefore checks only their exact IDs,
+    inactive states, the service ControlGroup, and pending jobs. Configuration,
+    executable, token, and trigger ownership were fully verified before stop.
     """
     timer_unit = lease["timer_unit"]
     service_unit = lease["service_unit"]
     timer_output = _invoke_systemctl(
         [
-            "show", "--no-pager", "--property=" + ",".join(_TIMER_PROPERTIES),
+            "show", "--no-pager", "--property=Id,ActiveState,SubState",
             timer_unit,
         ],
         runner,
@@ -287,18 +286,18 @@ def _inspect_quiesced_lease(lease: dict, runner=subprocess.run) -> dict:
         ["list-jobs", "--no-legend", "--no-pager"],
         runner,
     )
-    timer = _parse_properties(timer_output, _TIMER_PROPERTIES, "timer")
+    timer = _parse_properties(
+        timer_output, ("Id", "ActiveState", "SubState"), "timer"
+    )
     service = _parse_properties(
         service_output, ("Id", "ActiveState", "SubState", "ControlGroup"), "service"
     )
     jobs = _parse_jobs(jobs_output)
 
-    if timer["Id"] != timer_unit or timer["LoadState"] != "loaded":
-        raise ValueError("recorded watchdog timer identity is no longer loaded")
+    if timer["Id"] != timer_unit:
+        raise ValueError("systemd timer identity differs from the journal")
     if timer["ActiveState"] not in {"active", "inactive"} or not timer["SubState"]:
         raise ValueError("recorded watchdog timer is failed or transitional")
-    if timer["Triggers"] != service_unit or not timer["FragmentPath"].startswith("/"):
-        raise ValueError("recorded watchdog timer relationship changed")
     if service["Id"] != service_unit:
         raise ValueError("systemd service identity differs from the journal")
     if service["ActiveState"] not in {"active", "inactive"} or not service["SubState"]:
@@ -312,11 +311,10 @@ def _inspect_quiesced_lease(lease: dict, runner=subprocess.run) -> dict:
     return {
         "timer": {
             "unit": timer_unit,
-            "load_state": timer["LoadState"],
+            "load_state": timer.get("LoadState", "not-rechecked"),
             "active_state": timer["ActiveState"],
             "sub_state": timer["SubState"],
-            "triggers": timer["Triggers"],
-            "fragment_path": timer["FragmentPath"],
+            "triggers": service_unit,
         },
         "service": {
             "unit": service_unit,
