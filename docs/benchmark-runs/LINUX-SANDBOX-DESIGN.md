@@ -114,7 +114,10 @@ A further compatibility requirement is that `finalize` currently leaves the work
 - [Ubuntu 24.04 Bubblewrap/AppArmor compatibility notes](https://github.com/dfaerch/bubblewrap-on-ubuntu)
 
 
-## Workspace quota lifecycle: required integration protocol
+## Historical tmpfs workspace-quota protocol (superseded by the ext4 design below)
+
+The following protocol records the earlier tmpfs proposal. Its generic safety requirements (shared locking, freeze, verified snapshot/restore, crash recovery, and fail-closed behavior) remain relevant, but tmpfs-specific ownership and reboot semantics are not the implementation target. The current workspace-quota backend must follow the disk-backed ext4 protocol below.
+
 
 The watchdog experiment is a primitive, not yet a safe run lifecycle. The implementation must follow the protocol below; a best-effort mount/unmount pair is not acceptable.
 
