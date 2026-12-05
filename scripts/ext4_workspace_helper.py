@@ -201,10 +201,13 @@ def update_journal(state_dir: Path, run_id: str, changes: dict) -> dict:
             updated = dict(current)
             updated.update(changes)
             _validate_journal(updated)
-            old_index = _STATE_INDEX[current["state"]]
-            new_index = _STATE_INDEX[updated["state"]]
-            if updated["state"] != "blocked" and new_index < old_index:
-                raise ValueError("journal state regression is not allowed")
+            old_state = current["state"]
+            new_state = updated["state"]
+            if new_state != old_state:
+                if old_state in {"blocked", "complete"}:
+                    raise ValueError("invalid lifecycle transition from terminal state")
+                if new_state != "blocked" and _STATE_INDEX[new_state] != _STATE_INDEX[old_state] + 1:
+                    raise ValueError("invalid lifecycle transition")
             temp_name, fd = _create_unique_temp(dir_fd, "." + path.name + ".update-")
             try:
                 payload = (json.dumps(updated, sort_keys=True, separators=(",", ":")) + "\n").encode()
