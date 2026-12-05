@@ -169,6 +169,10 @@ class CandidateLaunchSpecTests(unittest.TestCase):
             with self.subTest(names=names), self.assertRaises(ValueError):
                 self.build(environment_names=names)
 
+    def test_rejects_non_string_environment_entries_cleanly(self):
+        with self.assertRaisesRegex(ValueError, "invalid variable name"):
+            self.build(environment_names=(["LANG"],))
+
     def test_rejects_invalid_deadline_and_output_limits(self):
         for field, value in (
             ("deadline_seconds", 0),
