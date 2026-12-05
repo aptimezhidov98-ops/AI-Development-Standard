@@ -188,3 +188,20 @@
 **Граница этапа:** это только доказательство срабатывания таймера и безопасная остановка таймера. Production watchdog expiry actor ещё не реализован: durable `watchdog_expiry_intent`, candidate quiescence, exact-generation ext4 unmount, service-exit reconciliation и crash-injection matrix остаются открытыми. Workspace quota остаётся выключенной.
 
 Следующий шаг: связать эти проверенные примитивы с schema-v7 journal под одним `lifecycle_session` lock и добавить actor-level crash/retry tests. Затем добавить настоящий privileged live test production actor; существующий shell watchdog probe не считать доказательством actor.
+
+
+## Watchdog timer-only activation guard — 2026-12-06
+
+На code HEAD `0a4b48b8c893690cb1ff7ecb4a64efabab251873` добавлена защита от ручного запуска watchdog service:
+
+- `systemd_lease.py` задаёт для новой v7 service свойство `RefuseManualStart=yes`;
+- независимая inspection проверяет это свойство при создании/сверке v7 lease и при подтверждении текущего watchdog invocation;
+- legacy inspection/quiescence не требуют нового свойства по умолчанию, чтобы не ломать совместимость старых v5/v6 lease;
+- live Ubuntu 24.04 integration test подтверждает, что прямой `systemctl start <service>` отклоняется. Timer-triggered activation остаётся допустимой.
+
+Проверено на точном HEAD `0a4b48b8c893690cb1ff7ecb4a64efabab251873`:
+- Validate standard #47579907941 — SUCCESS: 343 tests, 8 skipped; documentation validation, robustness benchmark и consumer-project suites SUCCESS.
+- Windows finalization lock — SUCCESS.
+- Linux sandbox probe #47579907952 — SUCCESS; privileged probes, включая ext4 image cleanup и systemd timer/service integration, SUCCESS.
+
+**Открыто:** production watchdog expiry actor по-прежнему не реализован. Следующий шаг — связать timer-fire proof с durable `watchdog_expiry_intent`, candidate-scope quiescence и exact-generation ext4 unmount под одним `lifecycle_session` lock. Затем — штатный выход service и отдельная post-exit reconciliation. Quota остаётся выключенной.
