@@ -1790,6 +1790,24 @@ def _unmount_image_and_record_at(
     if generation.get("generation") != current_generation:
         raise ValueError("current mount generation does not match append-only history")
 
+    # Reconcile the crash window where the kernel unmount succeeded but the
+    # process stopped before the verified-unmount journal write. Only the
+    # recorded namespace and a completely vacant target permit this advance.
+    try:
+        verify_mount_absent_in_namespace(
+            target,
+            generation["mount_namespace_device"],
+            generation["mount_namespace_inode"],
+            mountinfo_path=mountinfo_path,
+            namespace_path=namespace_path,
+        )
+    except ValueError as absence_error:
+        if str(absence_error) != "mount target remains occupied after unmount":
+            raise
+    else:
+        new_state = "unmounted" if expected_state == "unmount_intent" else "watchdog_unmounted"
+        return session.record_verified_unmount(expected_state, new_state)
+
     loop_identity = identity.get("loop")
     observed = observe_mount_namespace(
         target,
