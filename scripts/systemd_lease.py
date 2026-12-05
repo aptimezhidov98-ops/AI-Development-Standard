@@ -205,6 +205,7 @@ def inspect_systemd_lease(
         or not control_group.startswith("/")
         or control_group == "/"
         or control_group != os.path.normpath(control_group)
+        or any(character.isspace() for character in control_group)
         or any(part in {"", ".", ".."} for part in group_parts[1:])
         or not group_parts
         or group_parts[-1] != service_unit
