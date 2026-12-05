@@ -135,7 +135,7 @@ class CandidateJournalV6Tests(unittest.TestCase):
         run_id = self.mounted_with_lease()
         helper.transition_journal(
             self.state_dir, run_id, "lease_armed", "candidate_launch_intent",
-            {"candidate": self.candidate_identity(run_id, revision=8)},
+            {"candidate": self.candidate_identity(run_id, revision=9)},
         )
         helper.transition_journal(self.state_dir, run_id, "candidate_launch_intent", "candidate_started")
         helper.transition_journal(self.state_dir, run_id, "candidate_started", "candidate_stop_intent")
