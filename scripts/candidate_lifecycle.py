@@ -120,3 +120,117 @@ def record_candidate_launch_intent(
         # controller reconciliation from the journal.
         raise RuntimeError("candidate launch intent could not be verified after persistence")
     return verified
+
+
+def _candidate_session_identity(session) -> tuple[dict, str, str]:
+    if (
+        not isinstance(getattr(session, "_run_id", None), str)
+        or not isinstance(getattr(session, "_dir_fd", None), int)
+        or not callable(getattr(session, "read", None))
+        or not callable(getattr(session, "transition", None))
+    ):
+        raise ValueError("an active per-run LifecycleSession is required")
+    journal = session.read()
+    run_id = session._run_id
+    if (
+        not isinstance(journal, dict)
+        or journal.get("schema_version") != 6
+        or journal.get("run_id") != run_id
+        or not isinstance(journal.get("run_token"), str)
+        or type(journal.get("revision")) is not int
+        or not isinstance(journal.get("identity"), dict)
+        or not isinstance(journal["identity"].get("candidate"), dict)
+    ):
+        raise ValueError("a complete schema-v6 candidate journal is required")
+    candidate = journal["identity"]["candidate"]
+    if candidate.get("launch_intent_revision", journal["revision"] + 1) > journal["revision"]:
+        raise ValueError("candidate launch intent is not durable in the journal")
+    return journal, run_id, journal["run_token"]
+
+
+def mark_candidate_started(
+    session,
+    *,
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    runner=subprocess.run,
+) -> dict:
+    """Persist candidate_started only after the exact journal-bound scope is live."""
+    journal, run_id, run_token = _candidate_session_identity(session)
+    if journal.get("state") != "candidate_launch_intent":
+        raise ValueError("candidate start confirmation requires candidate_launch_intent")
+    candidate_identity = journal["identity"]["candidate"]
+    observed = inspect_candidate_scope(
+        candidate_identity, run_id, run_token, cgroup_root, runner
+    )
+    if (
+        observed.get("active_state") != "active"
+        or not observed.get("populated")
+        or observed.get("empty")
+    ):
+        raise ValueError("candidate scope is not active and populated; refusing candidate_started")
+
+    recorded = session.transition("candidate_launch_intent", "candidate_started")
+    verified = session.read()
+    if (
+        not isinstance(recorded, dict)
+        or verified.get("state") != "candidate_started"
+        or verified.get("revision") != journal["revision"] + 1
+        or verified.get("identity", {}).get("candidate") != candidate_identity
+        or recorded != verified
+    ):
+        raise RuntimeError("candidate_started transition could not be verified")
+    return {"journal": verified, "observation": observed}
+
+
+def stop_candidate(
+    session,
+    *,
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    runner=subprocess.run,
+) -> dict:
+    """Persist stop intent, quiesce the exact candidate scope, then persist stopped.
+
+    If quiescence fails, the durable stop-intent remains for later reconciliation.
+    No broad PID, process-name, or caller-supplied unit cleanup is performed.
+    """
+    journal, _, _ = _candidate_session_identity(session)
+    state = journal.get("state")
+    if state in {"candidate_launch_intent", "candidate_started"}:
+        recorded_intent = session.transition(state, "candidate_stop_intent")
+        intent = session.read()
+        if (
+            not isinstance(recorded_intent, dict)
+            or intent.get("state") != "candidate_stop_intent"
+            or intent.get("revision") != journal["revision"] + 1
+            or intent.get("identity", {}).get("candidate") != journal["identity"]["candidate"]
+            or recorded_intent != intent
+        ):
+            raise RuntimeError("candidate stop intent could not be verified")
+    elif state in {"candidate_stop_intent", "candidate_stopped"}:
+        intent = journal
+    else:
+        raise ValueError("candidate stop requires launch-intent, started, or stop-intent state")
+
+    quiesced = quiesce_candidate_scope(
+        session, cgroup_root=cgroup_root, runner=runner
+    )
+    if not quiesced.get("quiesced") or not quiesced.get("empty"):
+        raise RuntimeError("candidate scope quiescence was not independently verified")
+
+    if intent.get("state") == "candidate_stopped":
+        verified = session.read()
+        if verified.get("state") != "candidate_stopped":
+            raise RuntimeError("candidate stopped journal state changed during verification")
+        return {"journal": verified, "quiescence": quiesced}
+
+    recorded_stopped = session.transition("candidate_stop_intent", "candidate_stopped")
+    verified = session.read()
+    if (
+        not isinstance(recorded_stopped, dict)
+        or verified.get("state") != "candidate_stopped"
+        or verified.get("revision") != intent["revision"] + 1
+        or verified.get("identity", {}).get("candidate") != intent["identity"]["candidate"]
+        or recorded_stopped != verified
+    ):
+        raise RuntimeError("candidate_stopped transition could not be verified")
+    return {"journal": verified, "quiescence": quiesced}
