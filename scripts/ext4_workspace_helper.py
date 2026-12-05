@@ -374,6 +374,13 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
                     or value["size_limit"] != image["byte_limit"]
                 ):
                     raise ValueError("loop identity does not match the pinned image")
+                for generation in mount_history:
+                    if (
+                        generation["source"] != value["path"]
+                        or generation["major"] != value["major"]
+                        or generation["minor"] != value["minor"]
+                    ):
+                        raise ValueError("mount generation does not match the recorded loop identity")
             if category == "mount":
                 loop = identity["loop"]
                 if (
