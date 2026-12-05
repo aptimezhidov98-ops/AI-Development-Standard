@@ -521,10 +521,11 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
             child_pid_file = Path(directory) / "child.pid"
             script = (
                 "import os,subprocess,sys\n"
+                "parent_pid=os.getpid()\n"
                 "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)'], "
                 "start_new_session=True)\n"
                 "with open(sys.argv[1],'w',encoding='ascii') as marker:\n"
-                "    marker.write(str(child.pid))\n"
+                "    marker.write(str(parent_pid) + '\\n' + str(child.pid))\n"
                 "os._exit(0)\n"
             )
             argv = ["/usr/bin/python3", "-c", script, str(child_pid_file)]
@@ -570,12 +571,11 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                         )
                     time.sleep(0.05)
                 self.assertTrue(child_pid_file.exists(), "candidate child did not start")
-                time.sleep(0.1)
-                self.assertIsNone(
-                    process.poll(),
-                    "systemd-run scope ended when its detached descendant remained",
+                parent_pid, child_pid = (
+                    int(value)
+                    for value in child_pid_file.read_text(encoding="ascii").splitlines()
                 )
-                child_pid = int(child_pid_file.read_text(encoding="ascii"))
+                time.sleep(0.1)
                 observed = candidate_process_scope.inspect_candidate_scope(
                     identity, run_id, run_token
                 )
@@ -584,6 +584,7 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                 pids = (Path("/sys/fs/cgroup") / observed["control_group"].lstrip("/")
                         / "cgroup.procs").read_text(encoding="ascii").split()
                 self.assertIn(str(child_pid), pids)
+                self.assertNotIn(str(parent_pid), pids)
 
                 stopped = candidate_process_scope.quiesce_candidate_scope(
                     FakeLifecycleSession(
