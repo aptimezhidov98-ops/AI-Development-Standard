@@ -162,39 +162,61 @@ def read_journal(state_dir: Path, run_id: str) -> dict:
         os.close(dir_fd)
 
 
+@contextmanager
+def _journal_update_lock(dir_fd: int, run_id: str):
+    """Serialize journal read-modify-replace transactions for one run."""
+    name = "." + run_id + ".lock"
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ValueError("journal lock must be a private regular file")
+        if os.geteuid() == 0 and info.st_uid != 0:
+            raise ValueError("journal lock must be root-owned")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def update_journal(state_dir: Path, run_id: str, changes: dict) -> dict:
-    current = read_journal(state_dir, run_id)
     if not isinstance(changes, dict):
         raise TypeError("journal changes must be a mapping")
-    if "schema_version" in changes and changes["schema_version"] != current["schema_version"]:
-        raise ValueError("journal schema version is immutable")
-    if "run_token" in changes and changes["run_token"] != current["run_token"]:
-        raise ValueError("journal run token is immutable")
-    updated = dict(current)
-    updated.update(changes)
-    _validate_journal(updated)
-    old_index = _STATE_INDEX[current["state"]]
-    new_index = _STATE_INDEX[updated["state"]]
-    if updated["state"] != "blocked" and new_index < old_index:
-        raise ValueError("journal state regression is not allowed")
     path = journal_path(state_dir, run_id)
     dir_fd = _open_state_dir(state_dir)
     temp_name = None
     try:
-        temp_name, fd = _create_unique_temp(dir_fd, "." + path.name + ".update-")
-        try:
-            payload = (json.dumps(updated, sort_keys=True, separators=(",", ":")) + "\n").encode()
-            view = memoryview(payload)
-            while view:
-                written = os.write(fd, view)
-                if written <= 0:
-                    raise OSError("short journal update write")
-                view = view[written:]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        os.replace(temp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        os.fsync(dir_fd)
+        with _journal_update_lock(dir_fd, run_id):
+            # Read only after taking the lock: otherwise concurrent updates
+            # could both derive their replacement from the same stale record.
+            current = read_journal(state_dir, run_id)
+            if "schema_version" in changes and changes["schema_version"] != current["schema_version"]:
+                raise ValueError("journal schema version is immutable")
+            if "run_token" in changes and changes["run_token"] != current["run_token"]:
+                raise ValueError("journal run token is immutable")
+            updated = dict(current)
+            updated.update(changes)
+            _validate_journal(updated)
+            old_index = _STATE_INDEX[current["state"]]
+            new_index = _STATE_INDEX[updated["state"]]
+            if updated["state"] != "blocked" and new_index < old_index:
+                raise ValueError("journal state regression is not allowed")
+            temp_name, fd = _create_unique_temp(dir_fd, "." + path.name + ".update-")
+            try:
+                payload = (json.dumps(updated, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                view = memoryview(payload)
+                while view:
+                    written = os.write(fd, view)
+                    if written <= 0:
+                        raise OSError("short journal write")
+                    view = view[written:]
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(temp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            temp_name = None
+            os.fsync(dir_fd)
     finally:
         if temp_name is not None:
             try:
