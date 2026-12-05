@@ -173,6 +173,8 @@ def inspect_systemd_lease(
     expected_executable: str,
     expected_argv: list[str],
     runner=subprocess.run,
+    *,
+    require_timer_only_start: bool = False,
 ) -> dict:
     """Verify timer/service ownership, command identity, root execution, and jobs.
 
@@ -222,7 +224,7 @@ def inspect_systemd_lease(
     _validate_control_group(control_group, service_unit, service["ActiveState"])
     if service["User"] not in {"", "root", "0"} or service["Group"] not in {"", "root", "0"}:
         raise ValueError("watchdog service is not configured to run as root")
-    if service["RefuseManualStart"].lower() != "yes":
+    if require_timer_only_start and service["RefuseManualStart"].lower() != "yes":
         raise ValueError("watchdog service permits manual start outside its timer trigger")
 
     actual_executable, actual_argv = _parse_exec_start(service["ExecStart"])
@@ -296,7 +298,8 @@ def inspect_fired_watchdog_invocation(
     # Reuse the complete existing ownership validation before requiring the
     # timer-fire and current-process facts that are specific to the watchdog.
     inspect_systemd_lease(
-        lease, run_id, expected_executable, expected_argv, runner=runner
+        lease, run_id, expected_executable, expected_argv,
+        runner=runner, require_timer_only_start=True,
     )
     timer = _parse_properties(
         _invoke_systemctl(
@@ -813,7 +816,8 @@ def reconcile_systemd_lease_arm(
         raise ValueError("watchdog lease is only partially present; leaving durable arm intent")
 
     observation = inspect_systemd_lease(
-        lease, run_id, executable, argv, runner=runner
+        lease, run_id, executable, argv,
+        runner=runner, require_timer_only_start=True,
     )
     if (
         observation.get("timer", {}).get("active_state") != "active"
