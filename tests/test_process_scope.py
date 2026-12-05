@@ -140,6 +140,14 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.observe(observation)
 
+    def test_post_stop_verified_observation_can_confirm_unloaded_service_scope(self):
+        observation = self.lease_observation(path="")
+        observation["identity_verified_before_stop"] = True
+        observation["service"]["load_state"] = "not-rechecked"
+        result = self.observe(observation)
+        self.assertTrue(result["empty"])
+        self.assertTrue(result["removed"])
+
     def test_empty_control_group_is_empty_only_after_lease_quiescence(self):
         observation = self.lease_observation(path="")
         result = self.observe(observation)
