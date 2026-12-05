@@ -746,7 +746,7 @@ def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
     ]
     result = runner(
         command,
-        input="[Timer]\\nRemainAfterElapse=yes\\n",
+        input="[Timer]\nRemainAfterElapse=yes\n",
         check=True,
         text=True,
         capture_output=True,
