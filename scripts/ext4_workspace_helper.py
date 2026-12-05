@@ -22,6 +22,11 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 
+try:
+    from .candidate_scope import candidate_scope_unit
+except ImportError:  # Support direct execution from the scripts directory.
+    from candidate_scope import candidate_scope_unit
+
 
 # Linux new mount API syscall numbers (x86-64 and arm64).
 _FS_SYSCALLS = {
@@ -565,7 +570,7 @@ def _validate_candidate_identity(candidate: dict | None, state: dict) -> None:
         {"scope_unit", "argv_sha256", "adapter_id", "launch_intent_revision"},
         "candidate identity",
     )
-    expected_unit = f"agent-candidate-{state['run_id']}-{state['run_token']}.scope"
+    expected_unit = candidate_scope_unit(state["run_id"], state["run_token"])
     if (
         not isinstance(candidate["scope_unit"], str)
         or candidate["scope_unit"] != expected_unit
