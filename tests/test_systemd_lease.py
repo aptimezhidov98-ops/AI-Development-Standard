@@ -503,7 +503,7 @@ class FakeLeaseArmRunner:
                     or not editor.startswith("/bin/cp ")
                     or not Path(source_path).name.startswith(".watchdog-retain-timer-")
                     or Path(source_path).read_text(encoding="utf-8")
-                    != "[Timer]\\nRemainAfterElapse=yes\\n"
+                    != "[Timer]\nRemainAfterElapse=yes\n"
                 ):
                     raise AssertionError("runtime timer-retention drop-in is not journal-bound")
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
