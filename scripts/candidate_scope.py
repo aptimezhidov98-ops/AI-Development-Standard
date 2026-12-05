@@ -11,6 +11,15 @@ _SCOPE_UNIT = re.compile(r"^[A-Za-z0-9:_.@-]+\.scope$")
 _SYSTEMD_UNIT_NAME_MAX_BYTES = 255
 
 
+def candidate_scope_control_group(run_id: str, run_token: str) -> str:
+    """Derive the exact cgroup-v2 path used by controller-owned candidate scopes.
+
+    Candidate scopes are created explicitly in system.slice. The adapter must
+    pass --slice=system.slice; observers never trust a caller-supplied path.
+    """
+    return f"/system.slice/{candidate_scope_unit(run_id, run_token)}"
+
+
 def candidate_scope_unit(run_id: str, run_token: str) -> str:
     """Derive the only permitted candidate scope unit from a journal identity.
 
