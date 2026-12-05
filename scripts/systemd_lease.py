@@ -257,6 +257,208 @@ def inspect_systemd_lease(
     }
 
 
+
+def inspect_fired_watchdog_invocation(
+    lease: dict,
+    run_id: str,
+    expected_executable: str,
+    expected_argv: list[str],
+    *,
+    pid: int | None = None,
+    invocation_id: str | None = None,
+    runner=subprocess.run,
+) -> dict:
+    """Prove the exact lease timer fired and this process is its service invocation.
+
+    This is a read-only, schema-independent runtime proof. Callers must still
+    bind the lease to the immutable journal before invoking it. A nonzero
+    LastTriggerUSecMonotonic, exact MainPID, and systemd InvocationID are all
+    required; service activity or command identity alone is insufficient.
+    """
+    timer_unit, service_unit, _run_token = _validate_request(
+        lease, run_id, expected_executable, expected_argv
+    )
+    expected_pid = os.getpid() if pid is None else pid
+    expected_invocation = (
+        os.environ.get("INVOCATION_ID") if invocation_id is None else invocation_id
+    )
+    if type(expected_pid) is not int or expected_pid <= 0:
+        raise ValueError("watchdog process PID is invalid")
+    if (
+        not isinstance(expected_invocation, str)
+        or not re.fullmatch(r"[0-9a-f]{32}", expected_invocation)
+    ):
+        raise ValueError("systemd watchdog invocation ID is missing or invalid")
+
+    # Reuse the complete existing ownership validation before requiring the
+    # timer-fire and current-process facts that are specific to the watchdog.
+    inspect_systemd_lease(
+        lease, run_id, expected_executable, expected_argv, runner=runner
+    )
+    timer = _parse_properties(
+        _invoke_systemctl(
+            [
+                "show", "--no-pager",
+                "--property=Id,LoadState,ActiveState,SubState,Triggers,FragmentPath,LastTriggerUSecMonotonic",
+                timer_unit,
+            ],
+            runner,
+        ),
+        (
+            "Id", "LoadState", "ActiveState", "SubState", "Triggers",
+            "FragmentPath", "LastTriggerUSecMonotonic",
+        ),
+        "watchdog timer firing",
+    )
+    service = _parse_properties(
+        _invoke_systemctl(
+            [
+                "show", "--no-pager",
+                "--property=Id,LoadState,ActiveState,SubState,TriggeredBy,ExecStart,User,Group,ControlGroup,FragmentPath,MainPID,InvocationID",
+                service_unit,
+            ],
+            runner,
+        ),
+        (
+            "Id", "LoadState", "ActiveState", "SubState", "TriggeredBy",
+            "ExecStart", "User", "Group", "ControlGroup", "FragmentPath",
+            "MainPID", "InvocationID",
+        ),
+        "watchdog service invocation",
+    )
+    jobs = _parse_jobs(
+        _invoke_systemctl(["list-jobs", "--no-legend", "--no-pager"], runner)
+    )
+    pending = [job for job in jobs if job["unit"] in {timer_unit, service_unit}]
+
+    trigger_value = timer["LastTriggerUSecMonotonic"]
+    if not trigger_value.isdecimal() or int(trigger_value) <= 0:
+        raise ValueError("watchdog timer has no valid nonzero last-trigger observation")
+    if (
+        timer["Id"] != timer_unit
+        or timer["LoadState"] != "loaded"
+        or timer["ActiveState"] not in {"active", "inactive"}
+        or timer["Triggers"] != service_unit
+        or not timer["FragmentPath"].startswith("/")
+    ):
+        raise ValueError("watchdog timer identity or runtime state is ambiguous")
+    if (
+        service["Id"] != service_unit
+        or service["LoadState"] != "loaded"
+        or service["ActiveState"] != "active"
+        or service["TriggeredBy"] != timer_unit
+        or not service["FragmentPath"].startswith("/")
+        or service["User"] not in {"", "root", "0"}
+        or service["Group"] not in {"", "root", "0"}
+    ):
+        raise ValueError("watchdog service identity or runtime state is not active and exact")
+    _validate_control_group(service["ControlGroup"], service_unit, service["ActiveState"])
+    actual_executable, actual_argv = _parse_exec_start(service["ExecStart"])
+    if actual_executable != expected_executable or actual_argv != " ".join(expected_argv):
+        raise ValueError("watchdog service executable or arguments do not match this run")
+    if not service["MainPID"].isdecimal() or int(service["MainPID"]) != expected_pid:
+        raise ValueError("current process is not the exact watchdog service MainPID")
+    if service["InvocationID"] != expected_invocation:
+        raise ValueError("current process does not match the systemd service invocation ID")
+    if pending:
+        raise ValueError("pending systemd jobs exist for the recorded lease units")
+
+    return {
+        "timer": {
+            "unit": timer_unit,
+            "last_trigger_monotonic_usec": int(trigger_value),
+            "active_state": timer["ActiveState"],
+        },
+        "service": {
+            "unit": service_unit,
+            "main_pid": expected_pid,
+            "invocation_id": expected_invocation,
+            "control_group": service["ControlGroup"],
+        },
+        "pending_jobs": [],
+    }
+
+
+def stop_watchdog_timer_for_current_invocation(
+    lease: dict,
+    run_id: str,
+    expected_executable: str,
+    expected_argv: list[str],
+    *,
+    pid: int | None = None,
+    invocation_id: str | None = None,
+    runner=subprocess.run,
+) -> dict:
+    """Stop only the exact fired timer while proving this watchdog service survives.
+
+    The currently executing service is never stopped by this function. The
+    service MainPID and InvocationID must remain unchanged after the timer stop.
+    """
+    evidence = inspect_fired_watchdog_invocation(
+        lease, run_id, expected_executable, expected_argv,
+        pid=pid, invocation_id=invocation_id, runner=runner,
+    )
+    timer_unit = evidence["timer"]["unit"]
+    service_unit = evidence["service"]["unit"]
+    expected_pid = evidence["service"]["main_pid"]
+    expected_invocation = evidence["service"]["invocation_id"]
+    _invoke_systemctl(["--job-mode=fail", "stop", timer_unit], runner)
+
+    timer_after = _parse_properties(
+        _invoke_systemctl(
+            ["show", "--no-pager", "--property=Id,LoadState,ActiveState,SubState", timer_unit],
+            runner,
+        ),
+        ("Id", "LoadState", "ActiveState", "SubState"),
+        "stopped watchdog timer",
+    )
+    service_after = _parse_properties(
+        _invoke_systemctl(
+            ["show", "--no-pager", "--property=Id,LoadState,ActiveState,SubState,MainPID,InvocationID,ControlGroup", service_unit],
+            runner,
+        ),
+        ("Id", "LoadState", "ActiveState", "SubState", "MainPID", "InvocationID", "ControlGroup"),
+        "surviving watchdog service",
+    )
+    jobs = _parse_jobs(
+        _invoke_systemctl(["list-jobs", "--no-legend", "--no-pager"], runner)
+    )
+    pending = [job for job in jobs if job["unit"] in {timer_unit, service_unit}]
+    timer_id_valid = timer_after["Id"] in {"", timer_unit}
+    timer_inactive = (
+        timer_after["ActiveState"] == "inactive"
+        and timer_after["SubState"] == "dead"
+        and timer_after["LoadState"] in {"loaded", "not-found"}
+    )
+    service_survived = (
+        service_after["Id"] == service_unit
+        and service_after["LoadState"] == "loaded"
+        and service_after["ActiveState"] == "active"
+        and service_after["SubState"] == "running"
+        and service_after["MainPID"].isdecimal()
+        and int(service_after["MainPID"]) == expected_pid
+        and service_after["InvocationID"] == expected_invocation
+    )
+    _validate_control_group(
+        service_after["ControlGroup"], service_unit, service_after["ActiveState"]
+    )
+    if not timer_id_valid or not timer_inactive:
+        raise RuntimeError("exact watchdog timer did not become inactive")
+    if not service_survived:
+        raise RuntimeError("watchdog service did not survive its timer-only stop")
+    if pending:
+        raise ValueError("pending systemd jobs remain after watchdog timer stop")
+    return {
+        **evidence,
+        "timer": {**evidence["timer"], "active_state": "inactive"},
+        "service": {
+            **evidence["service"],
+            "main_pid": expected_pid,
+            "invocation_id": expected_invocation,
+        },
+        "timer_stop_verified": True,
+    }
+
 def _inspect_quiesced_lease(lease: dict, runner=subprocess.run) -> dict:
     """Recheck runtime facts after the exact pair was fully verified pre-stop.
 
