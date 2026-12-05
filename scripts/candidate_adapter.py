@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Iterable
 
@@ -25,6 +26,7 @@ _MAX_ARGV_BYTES = 128 * 1024
 _MAX_ENV_NAMES = 64
 _MAX_DEADLINE_SECONDS = 24 * 60 * 60
 _MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+_MAX_EXECUTABLE_BYTES = 256 * 1024 * 1024
 _SENSITIVE_ARG_MARKERS = (
     "api-key",
     "apikey",
@@ -59,6 +61,7 @@ class CandidateLaunchSpec:
     adapter_id: str
     executable: str
     executable_version: str
+    executable_sha256: str
     argv: tuple[str, ...]
     workspace: str
     working_directory: str
@@ -121,6 +124,41 @@ def _validate_environment_names(names: Iterable[str]) -> tuple[str, ...]:
     return tuple(sorted(values))
 
 
+def _hash_executable(executable_path: Path) -> str:
+    """Hash a bounded regular executable and reject changes during the read."""
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(executable_path, flags)
+    except OSError as error:
+        raise ValueError("executable could not be opened safely") from error
+    try:
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode) or not before.st_mode & 0o111:
+            raise ValueError("executable must be a regular executable file")
+        if before.st_size < 1 or before.st_size > _MAX_EXECUTABLE_BYTES:
+            raise ValueError("executable size is outside the verification limit")
+        digest = hashlib.sha256()
+        while True:
+            block = os.read(descriptor, 1024 * 1024)
+            if not block:
+                break
+            digest.update(block)
+        after = os.fstat(descriptor)
+        identity_before = (
+            before.st_dev, before.st_ino, before.st_mode, before.st_size,
+            before.st_mtime_ns, before.st_ctime_ns,
+        )
+        identity_after = (
+            after.st_dev, after.st_ino, after.st_mode, after.st_size,
+            after.st_mtime_ns, after.st_ctime_ns,
+        )
+        if identity_before != identity_after:
+            raise ValueError("executable changed while its identity was verified")
+        return digest.hexdigest()
+    finally:
+        os.close(descriptor)
+
+
 def _resolve_workspace_paths(workspace: Path, working_directory: Path) -> tuple[str, str]:
     if not isinstance(workspace, Path) or not isinstance(working_directory, Path):
         raise ValueError("workspace and working directory must be Path values")
@@ -166,6 +204,7 @@ def build_candidate_launch_spec(
         raise ValueError("executable must resolve to an installed executable file") from error
     if not executable_path.is_file() or not os.access(executable_path, os.X_OK):
         raise ValueError("executable must resolve to an installed executable file")
+    executable_sha256 = _hash_executable(executable_path)
     executable = str(executable_path)
     executable_version = _validate_text(
         executable_version, "executable version", maximum=128
@@ -192,6 +231,7 @@ def build_candidate_launch_spec(
         adapter_id=adapter_id,
         executable=executable,
         executable_version=executable_version,
+        executable_sha256=executable_sha256,
         argv=normalized_argv,
         workspace=workspace_path,
         working_directory=working_directory_path,
