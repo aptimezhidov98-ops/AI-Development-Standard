@@ -845,6 +845,18 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     timeout=15,
                 )
 
+                timer_diagnostic = subprocess.run(
+                    [
+                        "/usr/bin/systemctl", "--system", "show", "--no-pager",
+                        "--property=Id,LoadState,ActiveState,SubState,RemainAfterElapse,Triggers",
+                        timer_unit,
+                    ],
+                    check=True,
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                print("systemd lease timer diagnostic:", timer_diagnostic.stdout.strip())
                 diagnostic = subprocess.run(
                     [
                         "/usr/bin/systemctl", "--system", "show", "--no-pager",
