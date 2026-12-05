@@ -404,3 +404,14 @@ The schema-v3 journal is advanced to schema v4 before changing its identity shap
 - This derivation avoids a redundant persisted unit-name field, but does not yet solve durable launch-state tracking. Before implementation, prove that the existing append-only journal operations can represent launch intent, verified activation, and verified quiescence. If not, design an explicit schema bump; never silently add a field to schema v5.
 - The generic runner's systemd scope still encloses baseline/final acceptance commands only. It must not be presented as containment of the external agent.
 - Next: inspect the journal transition/operation API and systemd command boundary; implement and test the pure deterministic scope-identity helper first. Then implement the separate candidate-scope observer/quiescer and adapter wiring. Do not enable workspace quota or claim recovery complete.
+
+
+
+### Candidate scope identity helper and journal-version finding — 2026-12-05
+
+- Inspected the actual schema-v5 journal validator, exact-key identity validator, state enum, transition graph, and LifecycleSession API. There are no candidate launch-intent, candidate-active, or candidate-quiescent states; the existing transition API rejects unknown states and all unlisted transitions.
+- Therefore the candidate-agent lifecycle requires schema v6. Do not extend the schema-v5 state enum in place, add an unrecognized identity field, or silently reinterpret old records. Define an explicit fail-closed policy for schema-v5 journals before implementing v6 recovery.
+- Added scripts/candidate_scope.py with candidate_scope_unit(run_id, run_token). It validates the existing run-ID grammar and exact 64-character lowercase hex token, derives agent-candidate-{run_id}-{run_token}.scope, and enforces the systemd unit-name length/grammar boundary.
+- Added tests/test_candidate_scope.py covering deterministic identity, token/run-ID separation, allowed run-ID characters, maximum length, and malformed IDs/tokens.
+- Added both new paths to push and pull_request filters in linux-sandbox-probe.yml so the focused helper and complete repository suite run in CI.
+- The helper is deliberately pure: it does not create, inspect, stop, or claim ownership of a systemd unit. Candidate process containment, observer/quiescer, adapter launch, schema-v6 journal states, and recovery integration remain unfinished.
