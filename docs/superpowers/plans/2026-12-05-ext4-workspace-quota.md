@@ -324,3 +324,29 @@ Schema v3 must represent mount observations as immutable history/generations rat
 5. Implement recovery mount generation, freeze/snapshot/restore and the privileged Ubuntu crash matrix.
 6. Only after all stages pass may quota integration be considered. Shipped profiles remain quota-disabled.
 
+
+
+### Schema v3 watchdog journal checkpoint — 2026-12-05
+
+**Implemented on PR #13, commit `9d865d3b01ea9a32c3b76683625d81e896be2857` (code changes introduced in `ea05e23`, followed by a test-fixture migration and unit-suffix validation fix):**
+
+- Journal creation and validation now require schema v3. Schema-v2 records are rejected as unsupported; no in-place migration or implicit interpretation is performed.
+- Lease identity now records the exact `timer_unit`, `service_unit`, `run_token`, and expected `timer_trigger`. Validation requires a timer/service suffix pair, requires the trigger to name the recorded service, and binds the lease token to the journal run token.
+- The transition graph is explicit rather than relying only on adjacent numeric state indexes.
+- A separate watchdog journal branch is represented:
+  `lease_armed -> watchdog_expiry_intent -> watchdog_unmount_intent -> watchdog_unmounted -> watchdog_lease_stop_intent -> watchdog_lease_stopped -> recovery_required`.
+- `watchdog_expiry_intent` may advance directly to `watchdog_unmounted` only for the crash-reconciliation case where independent observation has already proved the recorded mount ID absent. The state graph records this legal observation path; no actor currently performs that observation.
+- `recovery_required` has no success/cleanup transition. It can only remain there or be failed closed to `blocked`; it cannot skip to loop detach, workspace restore, or `complete`.
+- Added tests for the explicit watchdog branch, rejection of skipped transitions, and rejection of lease token/unit-pair mismatch.
+
+**Validation on the exact code commit `9d865d3`:**
+- The pull-request Linux sandbox workflow completed successfully, including the complete repository unit-test suite and privileged ext4 loopback probe.
+- The Windows finalization-locking job completed successfully.
+- The documentation/standard validation job completed successfully.
+
+**Not implemented by this checkpoint:**
+- No watchdog/finalizer/recovery actor or systemd command integration exists. The new lease fields are journal identity data, not proof of systemd unit ownership or runtime status.
+- No timer/service inspection, pending-job reconciliation, timer cancellation, or stop verification exists.
+- The original mount identity is still a single immutable record, not a mount-generation history. Recovery must not remount or overwrite it until a later schema-v3 extension records append-only mount generations.
+- No durable crash-injection matrix, freeze/snapshot/restore recovery, or production quota rollout exists.
+
