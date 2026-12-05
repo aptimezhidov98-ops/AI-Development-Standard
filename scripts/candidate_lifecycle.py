@@ -8,10 +8,15 @@ The caller must hold the shared per-run LifecycleSession lock throughout.
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 from typing import Callable
 
 from scripts.candidate_adapter import CandidateLaunchSpec, build_candidate_launch_spec
-from scripts.candidate_process_scope import assert_candidate_scope_available
+from scripts.candidate_process_scope import (
+    assert_candidate_scope_available,
+    inspect_candidate_scope,
+    quiesce_candidate_scope,
+)
 from scripts.candidate_scope import candidate_scope_unit
 
 
@@ -143,7 +148,8 @@ def _candidate_session_identity(session) -> tuple[dict, str, str]:
     ):
         raise ValueError("a complete schema-v6 candidate journal is required")
     candidate = journal["identity"]["candidate"]
-    if candidate.get("launch_intent_revision", journal["revision"] + 1) > journal["revision"]:
+    launch_revision = candidate.get("launch_intent_revision")
+    if type(launch_revision) is not int or launch_revision < 1 or launch_revision > journal["revision"]:
         raise ValueError("candidate launch intent is not durable in the journal")
     return journal, run_id, journal["run_token"]
 
