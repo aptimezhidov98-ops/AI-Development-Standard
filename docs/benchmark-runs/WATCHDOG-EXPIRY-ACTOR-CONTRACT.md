@@ -30,7 +30,7 @@ The inspection must establish all of the following:
 
 1. The timer and service IDs equal the immutable lease identity derived from the journal run ID/token.
 2. The reciprocal `Triggers` / `TriggeredBy` relationship, service executable, complete argv, root User/Group, and service ControlGroup match the journal-bound watchdog command. The service must also expose `RefuseManualStart=yes`; the v7 lease creator sets and independently reads back this property so the service cannot be started explicitly outside its timer-triggered activation path.
-3. The timer exposes a valid, non-zero last-trigger observation (prefer a monotonic systemd timestamp such as `LastTriggerUSecMonotonic`; parse strictly and reject missing, malformed, zero, or ambiguous values).
+3. The timer is configured with `RemainAfterElapse=yes`, so systemd retains the elapsed transient timer unit and its properties while the service is running. The timer exposes a valid, non-zero `LastTriggerUSecMonotonic`; parse strictly and reject missing, malformed, zero, or ambiguous values. Do not infer a trigger from the service invocation if the timer unit has already been garbage-collected.
 4. The service is active and its `MainPID` equals the watchdog process PID. The service invocation identity must also match the systemd-provided invocation identity where available; a direct invocation of the script is not sufficient proof.
 5. No pending start/stop job exists for either exact unit.
 
@@ -73,7 +73,7 @@ At every stage, unexpected pending jobs, partial unit pairs, changed invocation 
 
 ### Unit tests
 
-- Timer last-trigger property absent, zero, malformed, duplicate, or valid.
+- Timer `RemainAfterElapse` absent/no/yes, and last-trigger property absent, zero, malformed, duplicate, or valid.
 - Service `RefuseManualStart` absent/false; explicit `systemctl start` of the service must be rejected while timer activation remains valid.
 - Exact timer/service IDs, reciprocal trigger relationship, ExecStart argv, root identity, MainPID, invocation identity, and ControlGroup mismatch.
 - Service active but timer never fired; timer inactive with no trigger proof; stale/ambiguous trigger; pending start/stop jobs.
