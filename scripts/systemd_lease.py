@@ -793,7 +793,6 @@ def _invoke_systemd_run(
         "--quiet",
         f"--unit={base}",
         f"--timer-property=OnActiveSec={delay_seconds}s",
-        "--timer-property=RemainAfterElapse=yes",
         "--property=User=root",
         "--property=Group=root",
         "--property=RefuseManualStart=yes",
