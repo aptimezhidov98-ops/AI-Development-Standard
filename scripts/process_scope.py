@@ -124,11 +124,15 @@ def inspect_cgroup_v2_process_scope(
         raise ValueError("systemd lease observation is incomplete")
     timer_unit = timer.get("unit")
     service_unit = service.get("unit")
+    pre_stop_verified = lease_observation.get("identity_verified_before_stop") is True
+    service_load_state = service.get("load_state")
     if (
         not isinstance(timer_unit, str) or not timer_unit.endswith(".timer")
         or not isinstance(service_unit, str) or not service_unit.endswith(".service")
         or timer.get("load_state") != "loaded"
-        or service.get("load_state") != "loaded"
+        or service_load_state != "loaded" and not (
+            pre_stop_verified and service_load_state == "not-rechecked"
+        )
         or timer.get("triggers") != service_unit
         or service.get("triggered_by") != timer_unit
     ):
