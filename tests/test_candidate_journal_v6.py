@@ -111,7 +111,7 @@ class CandidateJournalV6Tests(unittest.TestCase):
         legacy["identity"].pop("candidate")
         helper._validate_journal(legacy)
         with self.assertRaisesRegex(ValueError, "unsupported journal schema"):
-            helper._validate_journal({**legacy, "schema_version": 7})
+            helper._validate_journal({**legacy, "schema_version": 8})
         legacy["state"] = "candidate_started"
         with self.assertRaisesRegex(ValueError, "invalid journal lifecycle state"):
             helper._validate_journal(legacy)

@@ -947,8 +947,6 @@ def _transition_journal_at(
     supports_candidate = is_v6 or is_v7
     if not supports_candidate and (expected_state in _CANDIDATE_STATES or new_state in _CANDIDATE_STATES):
         raise ValueError("candidate lifecycle requires schema v6 or v7")
-    if is_v7 and identity_updates is not None and "lease" in identity_updates and new_state != "lease_arm_intent":
-        raise ValueError("schema-v7 lease identity must be persisted at lease_arm_intent")
     if current["state"] != expected_state:
         raise ValueError("journal state changed; expected state mismatch")
     if (expected_state, new_state) in {
@@ -974,6 +972,8 @@ def _transition_journal_at(
     )
     if new_state != "blocked" and new_state not in transitions[expected_state]:
         raise ValueError("invalid lifecycle transition")
+    if is_v7 and identity_updates is not None and "lease" in identity_updates and new_state != "lease_arm_intent":
+        raise ValueError("schema-v7 lease identity must be persisted at lease_arm_intent")
     updated = dict(current)
     updated["state"] = new_state
     updated["revision"] = current["revision"] + 1
