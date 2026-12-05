@@ -123,10 +123,11 @@ def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
         os.unlink(temp_name, dir_fd=dir_fd)
         os.fsync(dir_fd)
     except BaseException:
-        try:
-            os.unlink(temp_name, dir_fd=dir_fd)
-        except OSError:
-            pass
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
         raise
     finally:
         os.close(dir_fd)
@@ -195,10 +196,11 @@ def update_journal(state_dir: Path, run_id: str, changes: dict) -> dict:
         os.replace(temp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         os.fsync(dir_fd)
     finally:
-        try:
-            os.unlink(temp_name, dir_fd=dir_fd)
-        except OSError:
-            pass
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
         os.close(dir_fd)
     return updated
 
