@@ -183,7 +183,7 @@ class CandidateJournalV6Tests(unittest.TestCase):
         run_id = self.mounted_with_lease()
         helper.transition_journal(
             self.state_dir, run_id, "lease_armed", "candidate_launch_intent",
-            {"candidate": self.candidate_identity(run_id, revision=8)},
+            {"candidate": self.candidate_identity(run_id, revision=9)},
         )
         helper.transition_journal(self.state_dir, run_id, "candidate_launch_intent", "candidate_started")
         helper.transition_journal(self.state_dir, run_id, "candidate_started", "watchdog_expiry_intent")
@@ -231,7 +231,9 @@ class CandidateJournalV6Tests(unittest.TestCase):
             "run_token": "a" * 64, "timer_trigger": "benchmark-run.service",
         }
         helper._validate_journal(legacy)
-        helper.write_journal(self.state_dir, "run-legacy", self.initial("run-legacy", version=5))
+        legacy_initial = self.initial("run-legacy", version=5)
+        legacy_initial["identity"].pop("candidate")
+        helper.write_journal(self.state_dir, "run-legacy", legacy_initial)
         with self.assertRaisesRegex(ValueError, "candidate lifecycle requires schema v6"):
             helper.transition_journal(
                 self.state_dir, "run-legacy", "image_create_intent", "candidate_launch_intent",
