@@ -1,6 +1,6 @@
 # Candidate agent execution and process-scope contract
 
-**Status:** architecture decision and implementation contract. Candidate-scope observer/quiescer primitives, a live Ubuntu probe, and journal-locked launch-intent/start/stop actors are implemented; external CLI process launcher, watchdog/recovery actor wiring, and production readiness are not claimed.  
+**Status:** architecture decision and implementation contract. Candidate-scope observer/quiescer primitives, journal-locked launch-intent/start/stop actors, schema-v7 systemd lease-arm/reconciliation actor, and live Ubuntu systemd probes are implemented; external CLI process launcher, watchdog expiry/recovery wiring, and production readiness are not claimed.  
 **Scope:** Linux systemd/cgroup-v2 candidate-agent execution for the ext4 workspace lifecycle on PR #13. Windows and macOS execution backends are separate work.
 
 ## 1. Decision

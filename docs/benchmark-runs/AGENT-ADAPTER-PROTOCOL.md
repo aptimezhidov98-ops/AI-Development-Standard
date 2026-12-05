@@ -132,8 +132,9 @@ A negative or unknown answer to any security-boundary question blocks production
 2. Implement the journal-first controller preparation step; now present in `scripts/candidate_lifecycle.py`.
 3. Select one CLI and document its supported non-interactive mode, tool execution mechanism, authentication model, and network requirements from current primary documentation.
 4. Implement its adapter only if the credential, tool-execution, network, and workspace gates can be proven.
-5. Add the actual process launcher, lifecycle stop/reconciliation actors, and watchdog/recovery integration with crash-window tests around every journal write and systemd side effect.
-6. Run live Ubuntu systemd integration and the complete crash-injection matrix on the exact candidate HEAD.
+5. Implement the external CLI process launcher only after credential, tool-execution, network and workspace gates can be proven; candidate lifecycle and systemd lease-arm/reconciliation actors are already implemented.
+6. Add the watchdog expiry/recovery actor, snapshot/restore integration, and crash-window tests around every journal write and systemd/filesystem side effect.
+7. Run live Ubuntu systemd/ext4 integration and the complete crash-injection matrix on the exact candidate HEAD.
 
 ### Journal-first preparation implementation
 
@@ -150,7 +151,7 @@ A negative or unknown answer to any security-boundary question blocks production
 
 This function does not launch a process or call `systemd-run`. A post-write verification failure is an ambiguous durable state and must be reconciled from the journal; it must never be treated as permission to launch or blindly retried. The caller must hold `lifecycle_session(state_dir, run_id)` for the whole critical section.
 
-The same module now contains two additional journal-locked actors:
+The same module now contains two additional journal-locked candidate actors:
 
 - `mark_candidate_started(session)` observes the exact candidate scope from the immutable journal identity and persists `candidate_started` only when systemd reports it active and its cgroup is populated.
 - `stop_candidate(session)` persists `candidate_stop_intent` before invoking the existing exact-scope quiescer. It persists `candidate_stopped` only after independent empty-cgroup verification. If quiescence fails, the durable stop intent remains for reconciliation.
@@ -159,4 +160,4 @@ Neither actor launches a process. They accept no caller-supplied unit names or P
 
 Verification on exact HEAD `a6fbfb737f0ac2aec25218e1d439f95c5542cef1`: Validate standard SUCCESS (321 tests, 7 skipped; Windows finalization lock SUCCESS) and Linux sandbox probe SUCCESS, including live candidate-scope containment/quiescence. The focused suite covers real `LifecycleSession` launch-intent persistence and the start/stop transition ordering. These actors verify lifecycle control only; they do not implement an agent launcher.
 
-No CLI has been selected. No agent launcher, provider credential handling, unrestricted egress, workspace quota, recovery actor, or production readiness is claimed.
+The schema-v7 systemd lease-arm actor is implemented separately in `scripts/systemd_lease.py`: it persists the exact lease identity before `systemd-run`, verifies the live timer/service pair, and can reconcile an existing durable arm intent. No CLI has been selected. No external agent launcher, provider credential handling, unrestricted egress, watchdog expiry/recovery actor, workspace quota, or production readiness is claimed.

@@ -45,8 +45,8 @@ There is no direct `mounted → lease_armed` transition in v7. There is no trans
 
 A controller restart that finds `lease_arm_intent` must not infer success or failure from the journal alone:
 
-- If the exact timer and service pair is present and all runtime properties match, a future lease actor may record `lease_armed`.
-- If no matching units exist, a future controller may retry only after an exact collision/preflight check using the same immutable unit names.
+- If the exact timer and service pair is present and all runtime properties match, `reconcile_systemd_lease_arm` records `lease_armed`.
+- If no matching units exist, `reconcile_systemd_lease_arm` may create only the same immutable pair after exact collision/preflight checks.
 - If only one unit exists, a conflicting unit/job exists, the token/trigger/properties differ, or runtime state cannot be inspected, remain blocked and preserve the workspace image and journal.
 - If the watchdog service is already running because the timer fired in the race, it must reconcile the recorded run under the shared lock. It must not assume that `lease_armed` was persisted.
 - Never delete, stop, or adopt an unrelated systemd unit based only on a name or partial match.
@@ -61,21 +61,23 @@ The candidate identity remains immutable and derived from the exact run ID/token
 
 ## 6. Implementation boundary
 
-Implemented in this stage:
+Implemented:
 
 - strict schema-v7 validation with the unchanged v6 identity shape;
-- a v7-only `lease_arm_intent` state;
-- exact lease identity persisted at the intent transition;
-- no direct mounted-to-armed shortcut in v7;
-- explicit watchdog-expiry race edge from lease-arm intent;
-- v5/v6 compatibility tests and candidate actor acceptance for v7.
+- v7-only `lease_arm_intent` state and exact lease identity persisted before side effects;
+- no direct mounted-to-armed shortcut; explicit watchdog-expiry race edge from arm intent;
+- deterministic `systemd_lease_identity`, exact unit collision/pending-job preflight;
+- `arm_systemd_lease`: durable intent/readback → systemd-run → independent exact runtime inspection → `lease_armed`;
+- `reconcile_systemd_lease_arm`: safe continuation from durable intent, reusing only the exact recorded unit pair; partial/ambiguous states fail closed;
+- v5/v6 compatibility and v6/v7 candidate actor tests;
+- real Ubuntu 24.04 systemd integration proving timer/service creation, readback and exact-pair quiescence.
 
-Not implemented by this stage:
+Not implemented:
 
-- systemd timer/service creation actor;
-- runtime lease-arm confirmation actor;
-- watchdog actor invoking candidate quiescence and exact mount unmount;
-- recovery actor, snapshot/restore orchestration, and crash-injection matrix;
+- watchdog expiry handler that stops only the timer, quiesces candidate scope, and unmounts the exact workspace while allowing its own service to exit normally;
+- controller recovery actor, snapshot/restore orchestration, and complete crash-injection matrix;
 - production workspace quota.
+
+Verification on exact code HEAD `06c7f2933b7911e1c4a1cfdbe243748df0800d48`: 337 tests, 8 skipped; Validate standard #47577708347 and Linux sandbox probe #47577708319 SUCCESS.
 
 No automatic migration, end-to-end recovery, or production readiness is claimed.

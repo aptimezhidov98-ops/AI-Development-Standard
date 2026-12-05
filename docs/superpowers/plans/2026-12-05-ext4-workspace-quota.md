@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Execute this plan task-by-task. Keep work on PR #13 only; one task at a time; run and inspect CI after each task. Do not merge the PR.
 >
-> **Current implementation note (2026-12-06):** the journal has evolved through schema v6 and v7. Use [schema v7](../../benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V7.md) as the current lease-arm/candidate journal contract. The older Task 2A schema-v5 text below is retained as design history and must not be treated as the current schema. Watchdog/recovery actors, full crash-injection, and workspace quota enablement remain unfinished.
+> **Current implementation note (2026-12-06):** the journal has evolved through schema v6 and v7. Use [schema v7](../../benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V7.md) as the current lease-arm/candidate journal contract. The schema-v7 lease-arm actor now creates and verifies the exact systemd timer/service pair. The older Task 2A schema-v5 text below is retained as design history and must not be treated as the current schema. Watchdog expiry/recovery actors, snapshot/restore integration, full crash-injection, and workspace quota enablement remain unfinished.
 
 **Goal:** Give quota-enabled Linux benchmark runs a bounded, durable ext4 workspace and preserve candidate data safely across normal finalization and host-process crashes.
 

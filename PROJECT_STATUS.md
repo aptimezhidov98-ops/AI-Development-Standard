@@ -8,8 +8,8 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный code HEAD: `3bd34af3c0b0ffa7969dd2855623734ac0b811ac`.
-- На точном HEAD `3bd34af3c0b0ffa7969dd2855623734ac0b811ac` обе PR-проверки завершились SUCCESS: [Validate standard #47576496262](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47576496262) и [Linux sandbox probe #47576496263](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47576496263). Validate standard: 325 tests, 7 skipped; Windows finalization lock SUCCESS. Linux live probes, включая ext4, systemd lease inspection/quiescence и candidate scope containment/quiescence, SUCCESS.
+- Последний проверенный code HEAD: `06c7f2933b7911e1c4a1cfdbe243748df0800d48`.
+- На точном HEAD `06c7f2933b7911e1c4a1cfdbe243748df0800d48` обе PR-проверки завершились SUCCESS: [Validate standard #47577708347](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47577708347) и [Linux sandbox probe #47577708319](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47577708319). Validate standard: 337 tests, 8 skipped; Windows finalization lock SUCCESS. Linux live probes, включая реальное создание/проверку/остановку v7 watchdog timer/service pair, ext4 и candidate scope, SUCCESS.
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
 - На точном code HEAD `52e75e1779cb6fb2451ab0e64b6f15465beed6ef` все PR-проверки завершились SUCCESS:
@@ -62,14 +62,13 @@
 
 ## Открытые задачи — не считать выполненными
 
-1. Candidate-scope observer/quiescer и journal-locked actors для launch intent, start verification и stop verification реализованы; остаётся связать их с реальным CLI process supervisor и ext4 watchdog/recovery actors.
-2. Создать controller-owned adapter/launcher, запускающий внешний CLI-агент в точной candidate scope. Не смешивать её с transient scope baseline/final acceptance команд generic runner.
-3. Реализовать systemd lease-arm actor по schema v7: durable intent → создание точной timer/service pair → независимый readback → lease_armed; проверить crash/retry/collision cases.
+1. Реализовать watchdog expiry handler. Он должен обработать и обычный `lease_armed`, и гонку из `lease_arm_intent`; сохранить watchdog intent, остановить timer (не собственный service), остановить только точный candidate scope, подтвердить пустой cgroup и размонтировать только точный записанный ext4 mount.
+2. Реализовать controller recovery actor для незавершённых состояний после перезапуска: точная сверка timer/service, candidate scope, loop device и mount; snapshot/restore только после независимой проверки; неоднозначные состояния остаются BLOCKED.
+3. Подключить `workspace_snapshot.py` и freeze/snapshot/restore primitives к общему finalizer/watchdog lifecycle; добавить crash-injection matrix вокруг каждого journal write и systemd/filesystem side effect.
+4. Controller-owned CLI launcher, credentials, tool-process isolation и network boundary — отдельный будущий этап; для завершения текущего non-CLI lifecycle он не требуется.
+5. Workspace quota остаётся выключенной до полного прохождения lifecycle и adversarial matrix.
 
-4. Реализовать recovery actor и полную crash-injection matrix. До подтверждения quiescence запрещено размонтировать workspace.
-5. Отдельно решить workspace quota. Она сейчас вне текущего этапа и не должна незаметно добавляться в candidate lifecycle work.
-
-Следующий этап: реализовать journal-locked systemd lease-arm actor для schema v7 и его crash-reconciliation tests. Затем связать candidate stop, watchdog и ext4 recovery под одним per-run lock. Реальный CLI launcher, credential isolation и tool/network boundary остаются отдельными будущими этапами.
+Следующий этап: watchdog expiry handler и его live systemd/ext4 integration tests. Критически важно: watchdog service не должен останавливать сам себя до завершения собственной cleanup-операции.
 
 ## Controller-owned adapter protocol — 2026-12-06
 
@@ -77,16 +76,20 @@
 
 Конкретный CLI пока не выбран. Ни один агент не запускается; API credentials, network egress, shell execution boundary, реальный launcher и watchdog/recovery wiring не реализованы. Journal-backed candidate lifecycle actors готовы, но сами по себе не запускают агент. Не обходить эти gates передачей ключа в environment или ослаблением существующего Bubblewrap runner.
 
-## Schema v7 lease-arm intent — 2026-12-06
+## Schema v7 lease-arm intent and systemd actor — 2026-12-06
 
-На точном HEAD `3bd34af3c0b0ffa7969dd2855623734ac0b811ac` реализована новая строгая схема журнала:
-- `mounted → lease_arm_intent → lease_armed`; прямой переход `mounted → lease_armed` в v7 запрещён.
-- Точная timer/service identity сохраняется до внешнего systemd side effect.
-- Разрешён watchdog expiry из lease-arm intent для обработки гонки с запуском таймера.
-- Схемы v5/v6 сохранены без автоматической миграции; candidate lifecycle actors принимают v6/v7.
-- Проверки: 325 tests, 7 skipped; Validate standard SUCCESS, Windows finalization lock SUCCESS, Linux sandbox/live probes SUCCESS.
+На точном code HEAD `06c7f2933b7911e1c4a1cfdbe243748df0800d48` реализованы schema v7 и controller-owned systemd lease-arm actor:
+- `mounted → lease_arm_intent → lease_armed`; прямой переход `mounted → lease_armed` запрещён.
+- `systemd_lease_identity()` выводит точную timer/service pair из run ID и token.
+- `assert_systemd_lease_available()` до записи intent проверяет отсутствие точных unit names и pending jobs.
+- `arm_systemd_lease()` сначала сохраняет intent и проверяет durable readback, затем вызывает systemd-run и независимо проверяет unit properties, trigger relationship, ExecStart, root identity и отсутствие pending jobs.
+- `reconcile_systemd_lease_arm()` может продолжить работу из durable intent: при отсутствии обеих units создаёт только ту же пару; при наличии обеих проверяет их точную конфигурацию. Частичная пара, pending job, fired/failed/ambiguous state оставляют журнал в intent и не приводят к широкому cleanup.
+- Системная служба запускается с минимальным окружением; delay ограничен диапазоном 60 секунд — 7 дней.
+- Схемы v5/v6 сохранены отдельно, автоматической миграции нет; candidate lifecycle actors принимают v6/v7.
 
-Реальное создание timer/service pair, runtime confirmation actor, watchdog/recovery actor и полный crash-injection matrix ещё не реализованы. Сама schema v7 фиксирует безопасный порядок записи, но не выполняет systemd операции.
+Проверки на точном HEAD: 337 tests, 8 skipped; Validate standard и Windows finalization lock SUCCESS. Privileged Ubuntu 24.04 live test действительно создал v7 timer/service pair, проверил её через systemd, остановил точную пару и зафиксировал stopped state. Linux sandbox probes также SUCCESS.
+
+**Ещё не реализованы:** watchdog expiry handler, который выполняется внутри service и безопасно останавливает только timer, quiesces candidate scope и размонтирует точный ext4 mount; controller recovery actor, snapshot/restore orchestration и полная crash-injection matrix. Watchdog service не должен останавливать сам себя во время собственной работы. Workspace quota остаётся выключенной.
 
 ## Candidate-scope observer/quiescer — 2026-12-05
 
