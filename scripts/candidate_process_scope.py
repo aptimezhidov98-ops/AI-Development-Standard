@@ -198,6 +198,45 @@ def _validate_systemd_scope(
     raise ValueError("candidate scope is not loaded or safely garbage-collected")
 
 
+def assert_candidate_scope_available(
+    run_id: str,
+    run_token: str,
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    runner=subprocess.run,
+) -> dict:
+    """Prove the token-derived unit name is unused before launch intent.
+
+    Any loaded unit, pending job, or pre-existing cgroup directory is a
+    collision. The controller must call this before writing candidate launch
+    intent; it must never adopt or stop a pre-existing unit.
+    """
+    if not process_scope._HAS_SECURE_DIR_OPEN:
+        raise NotImplementedError(
+            "candidate scope observation requires POSIX descriptor-relative no-follow opens"
+        )
+    unit = candidate_scope_unit(run_id, run_token)
+    expected_control_group = candidate_scope_control_group(run_id, run_token)
+    expected_description = candidate_scope_description(run_id, run_token)
+
+    before, _ = _read_systemd_snapshot(unit, runner)
+    unit_loaded, unit_active = _validate_systemd_scope(
+        before, unit, expected_control_group, expected_description
+    )
+    if unit_loaded or unit_active:
+        raise ValueError("candidate scope unit name is already loaded; refusing collision")
+
+    cgroup = process_scope.inspect_cgroup_v2_scope(
+        expected_control_group, unit, cgroup_root, allow_missing=True
+    )
+    if not cgroup["removed"]:
+        raise ValueError("candidate cgroup path already exists; refusing collision")
+
+    after, _ = _read_systemd_snapshot(unit, runner)
+    if after != before:
+        raise ValueError("candidate scope state changed during collision check")
+    return {"unit": unit, "control_group": expected_control_group, "available": True}
+
+
 def inspect_candidate_scope(
     candidate_identity: dict,
     run_id: str,
