@@ -123,14 +123,14 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 session.transition("mounted", "lease_arm_intent")
             intent = session.transition("mounted", "lease_arm_intent", {"lease": lease})
             self.assertEqual(intent["state"], "lease_arm_intent")
-            self.assertEqual(intent["revision"], 7)
+            self.assertEqual(intent["revision"], 8)
             self.assertEqual(intent["identity"]["lease"], lease)
             recovered = helper.read_journal(self.state_dir, run_id)
             self.assertEqual(recovered["state"], "lease_arm_intent")
             self.assertEqual(recovered["identity"]["lease"], lease)
             armed = session.transition("lease_arm_intent", "lease_armed")
             self.assertEqual(armed["state"], "lease_armed")
-            self.assertEqual(armed["revision"], 8)
+            self.assertEqual(armed["revision"], 9)
 
     def test_schema_v7_lease_arm_intent_can_be_preempted_by_watchdog_expiry(self):
         run_id = "run-v7-watchdog"
