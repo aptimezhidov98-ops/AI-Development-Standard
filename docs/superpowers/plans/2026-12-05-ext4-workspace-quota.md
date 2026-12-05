@@ -362,3 +362,15 @@ The schema-v3 journal is advanced to schema v4 before changing its identity shap
 - Tests cover the initial generation, skipped generation numbers, duplicate mount IDs, and attempted replacement of the initial mount observation.
 
 **Boundary:** this checkpoint establishes and validates the history representation and first generation only. No recovery/remount actor exists yet, so no later generation can be appended by a runtime actor. Do not claim remount/recovery history is operational. Watchdog, recovery actors, systemd lease inspection, crash reconciliation, and quota rollout remain unfinished; no workspace quota is enabled.
+
+### Real-kernel finalizer and systemd lease helper checkpoints — 2026-12-05
+
+**Real ext4 finalizer integration verified on PR #13:** the schema-v5 journal and lifecycle lock now have a privileged Ubuntu integration test that performs a real loop attachment, fd-pinned ext4 mount, namespace observation, real kernel unmount, and loop detach. It injects interruption after the real unmount and successful absence observation but before the terminal journal write. A retry proves the recorded namespace and target vacancy before clearing the current-mount pointer. The test deliberately prepares lease/freeze/snapshot journal states as fixtures; it does not claim those actors exist.
+
+**Systemd lease inspection/quiescence helpers added on PR #13:**
+- scripts/systemd_lease.py adds read-only inspection of the exact schema-v5 timer/service pair. It checks unit IDs/load and active states, reciprocal timer/service trigger relationships, configured executable and full argv including run ID/token, root execution identity, and pending jobs for either recorded unit.
+- quiesce_systemd_lease(...) first inspects the pair, stops only the recorded timer, re-inspects the pair, stops only the recorded service, and verifies both are inactive with no pending jobs. systemctl calls use argument arrays, a bounded timeout, and the system manager.
+- tests/test_systemd_lease.py covers exact matches, malformed/duplicate properties, command and identity mismatch, non-root service configuration, pending jobs, stop failures, and reactivation jobs using an injected fake systemctl runner.
+
+**Still not implemented or claimed:** timer/service creation and collision-safe unit allocation; real systemd integration tests for the new parser/quiescer; lifecycle actor wiring; persistence of observed lease ownership; watchdog execution; crash reconciliation around timer expiry/stop; process-scope quiescence; freeze/snapshot/restore; full crash matrix; workspace quota rollout. The helpers are not yet called by the ext4 lifecycle and do not close races against unrelated privileged root actors. Workspace quotas remain disabled.
+
