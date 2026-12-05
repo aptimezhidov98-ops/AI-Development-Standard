@@ -122,8 +122,9 @@ class CandidateLaunchSpecTests(unittest.TestCase):
                 self.build(argv=argv)
 
     def test_rejects_oversized_argv(self):
+        arguments = (self.executable,) + ("x" * 16000,) * 9
         with self.assertRaisesRegex(ValueError, "size limit"):
-            self.build(argv=(self.executable, "x" * (128 * 1024)))
+            self.build(argv=arguments)
 
     def test_rejects_workspace_escape(self):
         outside = Path(self.temp.name) / "outside"
