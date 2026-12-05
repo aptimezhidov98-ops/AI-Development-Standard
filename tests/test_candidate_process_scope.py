@@ -175,6 +175,36 @@ class CandidateScopeTests(unittest.TestCase):
         )
         self.assertTrue(result["available"])
 
+    def test_preflight_accepts_minimal_properties_for_not_found_unit(self):
+        self.remove_scope()
+        self.runner.load_state = "not-found"
+        self.runner.description = ""
+        self.runner.active_state = "inactive"
+        self.runner.sub_state = "dead"
+        self.runner.control_group = ""
+        self.runner.unit_type = ""
+        self.runner.slice = ""
+        self.runner.kill_mode = ""
+        self.runner.send_sigkill = ""
+        self.runner.delegate = ""
+        original = self.runner.__call__
+
+        def minimal_not_found(command, **kwargs):
+            result = original(command, **kwargs)
+            if "show" in command:
+                result.stdout = "\n".join(
+                    line for line in result.stdout.splitlines()
+                    if line.split("=", 1)[0] in {
+                        "Id", "LoadState", "ActiveState", "SubState", "ControlGroup"
+                    }
+                )
+            return result
+
+        result = candidate_process_scope.assert_candidate_scope_available(
+            RUN_ID, RUN_TOKEN, cgroup_root=self.root, runner=minimal_not_found
+        )
+        self.assertTrue(result["available"])
+
     def test_preflight_accepts_systemd_default_description_for_not_found_unit(self):
         self.remove_scope()
         self.runner.load_state = "not-found"
