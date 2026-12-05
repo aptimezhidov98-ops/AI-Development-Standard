@@ -1319,9 +1319,11 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
         context.__enter__.return_value = session
         context.__exit__.return_value = False
         expected = {"state": "unmounted"}
-        with mock.patch.object(helper, "_require_root"), \\
-             mock.patch.object(helper, "lifecycle_session", return_value=context) as lock, \\
-             mock.patch.object(helper, "_unmount_image_and_record_at", return_value=expected) as unmount:
+        with (
+            mock.patch.object(helper, "_require_root"),
+            mock.patch.object(helper, "lifecycle_session", return_value=context) as lock,
+            mock.patch.object(helper, "_unmount_image_and_record_at", return_value=expected) as unmount,
+        ):
             result = helper.finalize_workspace_unmount(
                 self.root, "run-finalizer", self.target,
                 mountinfo_path=self.mountinfo, namespace_path=self.namespace,
@@ -1340,9 +1342,11 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
         context = mock.MagicMock()
         context.__enter__.return_value = session
         context.__exit__.return_value = False
-        with mock.patch.object(helper, "_require_root"), \\
-             mock.patch.object(helper, "lifecycle_session", return_value=context), \\
-             mock.patch.object(helper, "_unmount_image_and_record_at", return_value={"state": "unmounted"}) as unmount:
+        with (
+            mock.patch.object(helper, "_require_root"),
+            mock.patch.object(helper, "lifecycle_session", return_value=context),
+            mock.patch.object(helper, "_unmount_image_and_record_at", return_value={"state": "unmounted"}) as unmount,
+        ):
             result = helper.finalize_workspace_unmount(
                 self.root, "run-finalizer-retry", self.target,
                 mountinfo_path=self.mountinfo, namespace_path=self.namespace,
