@@ -8,8 +8,8 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный code HEAD: `2aecab9f6acf3b6950116a1727a5714a85355a0d`.
-- На точном HEAD `2aecab9f6acf3b6950116a1727a5714a85355a0d` обе PR-проверки завершились SUCCESS: [Validate standard #47572023578](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47572023578) и [Linux sandbox probe #47572023565](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47572023565). Validate standard: 316 tests, 7 skipped; Windows finalization lock SUCCESS. Linux live probes, включая candidate scope containment/quiescence, SUCCESS.
+- Последний проверенный code HEAD: `a6fbfb737f0ac2aec25218e1d439f95c5542cef1`.
+- На точном HEAD `a6fbfb737f0ac2aec25218e1d439f95c5542cef1` обе PR-проверки завершились SUCCESS: [Validate standard #47572454455](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47572454455) и [Linux sandbox probe #47572454432](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47572454432). Validate standard: 321 tests, 7 skipped; Windows finalization lock SUCCESS. Linux live probes, включая candidate scope containment/quiescence, SUCCESS.
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
 - На точном code HEAD `52e75e1779cb6fb2451ab0e64b6f15465beed6ef` все PR-проверки завершились SUCCESS:
@@ -132,3 +132,14 @@
 Проверено на точном HEAD `2aecab9f6acf3b6950116a1727a5714a85355a0d`: Validate standard SUCCESS (316 tests, 7 skipped; Windows finalization lock SUCCESS), Linux sandbox probe SUCCESS. Новый интеграционный тест подтвердил работу через настоящий `LifecycleSession` и schema-v6 journal. Этот этап подтверждён; внешний CLI launcher и последующие lifecycle actors остаются незавершёнными.
 
 - Интеграционный тест `test_real_lifecycle_session_persists_intent_through_schema_v6_journal` использует настоящий `lifecycle_session`, проходит полный путь создания schema-v6 журнала до `lease_armed`, записывает launch intent и повторно читает durable journal после выхода из lock. На HEAD `2aecab9f6acf3b6950116a1727a5714a85355a0d` тест прошёл в общем наборе: 316 tests, 7 skipped.
+
+
+## Candidate lifecycle start/stop actors — 2026-12-06
+
+Добавлены в `scripts/candidate_lifecycle.py`:
+- `mark_candidate_started(session)`: проверяет только scope, выведенный из неизменяемой candidate identity в schema-v6 journal; записывает `candidate_started` только если systemd scope активен и cgroup populated.
+- `stop_candidate(session)`: сначала durable `candidate_stop_intent`, затем вызывает существующий exact-scope quiescer; `candidate_stopped` записывается только после независимого подтверждения empty cgroup. При ошибке quiescence durable stop intent сохраняется для последующей сверки/повторного завершения.
+
+Новые тесты проверяют активность/population перед started, порядок stop-intent → quiesce → stopped, восстановление из stop-intent и сохранение stop-intent при ошибке quiescence.
+
+Проверено на точном HEAD `a6fbfb737f0ac2aec25218e1d439f95c5542cef1`: Validate standard SUCCESS (321 tests, 7 skipped; Windows finalization lock SUCCESS), Linux sandbox probe SUCCESS. Эти actors управляют только журналом и уже созданным scope. Они не запускают внешний CLI и не обрабатывают credentials/network.
