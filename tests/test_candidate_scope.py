@@ -1,6 +1,10 @@
 import unittest
 
-from scripts.candidate_scope import candidate_scope_control_group, candidate_scope_unit
+from scripts.candidate_scope import (
+    candidate_scope_control_group,
+    candidate_scope_description,
+    candidate_scope_unit,
+)
 
 
 class CandidateScopeIdentityTests(unittest.TestCase):
@@ -16,6 +20,16 @@ class CandidateScopeIdentityTests(unittest.TestCase):
         self.assertEqual(
             candidate_scope_control_group("run-123", token),
             "/system.slice/" + unit,
+        )
+
+    def test_scope_description_binds_token_without_exposing_it(self):
+        token = "a" * 64
+        description = candidate_scope_description("run-123", token)
+        self.assertIn("run_id=run-123", description)
+        self.assertNotIn(token, description)
+        self.assertNotEqual(
+            description,
+            candidate_scope_description("run-123", "b" * 64),
         )
 
     def test_different_run_tokens_produce_different_scope_units(self):
