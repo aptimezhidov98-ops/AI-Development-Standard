@@ -422,7 +422,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
         for field, invalid_value in (
             ("source", "/dev/loop8"),
-            ("major", 7),
+            ("major", 8),
             ("minor", 8),
         ):
             mismatched_binding = json.loads(json.dumps(valid_history))
