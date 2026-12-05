@@ -7,7 +7,7 @@ import re
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 _RUN_TOKEN = re.compile(r"^[0-9a-f]{64}$")
-_SCOPE_UNIT = re.compile(r"^[A-Za-z0-9:_.@-]+\\.scope$")
+_SCOPE_UNIT = re.compile(r"^[A-Za-z0-9:_.@-]+\.scope$")
 _SYSTEMD_UNIT_NAME_MAX_BYTES = 255
 
 
