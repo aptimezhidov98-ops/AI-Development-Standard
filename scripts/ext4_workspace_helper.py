@@ -1210,15 +1210,15 @@ def observe_mount_namespace(
     mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
     namespace_path: Path = Path("/proc/thread-self/ns/mnt"),
 ) -> dict:
-    """Capture an exact mount observation and the calling thread's namespace identity.
+    """Capture a mount from the calling thread's namespace and verify it stayed put.
 
-    The namespace FD pins the namespace while its identity and mountinfo are read.
-    /proc/thread-self is deliberate: setns(2) changes only the calling thread's
-    namespace, whereas /proc/self may identify the thread-group leader. This
-    helper never calls setns; another thread changing its own namespace cannot
-    change this thread's view. Keep this operation on the same thread from open
-    through read. A future setns-capable caller must use an isolated observer
-    thread/process instead of weakening this invariant.
+    The namespace FD pins the namespace object, but does not redirect mountinfo
+    reads into that namespace. /proc/thread-self/mountinfo is therefore required:
+    setns(2) changes only the calling thread, while /proc/self may identify the
+    thread-group leader. After reading mountinfo, re-stat the calling thread's
+    namespace path and compare it with the pinned FD. A different thread cannot
+    move this thread with setns; callers must not invoke setns on this observer
+    thread during the operation. The function itself never calls setns.
     """
     target = Path(target)
     target_text = str(target)
@@ -1265,12 +1265,12 @@ def observe_mount_namespace(
         with os.fdopen(mountinfo_fd, "r", encoding="utf-8") as stream:
             mountinfo_fd = None
             mountinfo = stream.read()
-        # The namespace FD remains open across the complete mountinfo read.
-        # This thread cannot be moved by another thread's setns(2), and this
-        # function itself does not change namespaces.
-        after = os.fstat(namespace_fd)
+        # fstat(namespace_fd) only proves that the pinned object stayed open;
+        # it does not prove that /proc/thread-self still names that namespace.
+        # Re-stat the calling thread's namespace after the mountinfo read.
+        after = os.stat(namespace_path)
         if (after.st_dev, after.st_ino) != (namespace_device, namespace_inode):
-            raise ValueError("mount namespace identity changed during observation")
+            raise ValueError("calling thread mount namespace changed during observation")
 
         matches = _mountinfo_records_for_target(mountinfo, target_text)
         if len(matches) != 1:
@@ -1602,6 +1602,100 @@ def mount_image(
     finally:
         os.close(target_fd)
         os.close(parent_fd)
+
+
+def mount_image_and_record(
+    state_dir: Path,
+    run_id: str,
+    image: Path,
+    target: Path,
+    attachment: LoopDeviceAttachment,
+    recovery: bool = False,
+    sysfs_root: Path = Path("/sys"),
+    mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
+    namespace_path: Path = Path("/proc/thread-self/ns/mnt"),
+) -> dict:
+    """Mount and journal one generation while holding the run's lifecycle lock.
+
+    The journal lock spans preflight, mount, same-thread namespace observation,
+    and the single append-generation write. If observation or persistence fails
+    after the kernel mount succeeds, this function deliberately leaves the mount
+    untouched: it is an orphaned side effect requiring explicit reconciliation.
+    """
+    _require_root()
+    if type(recovery) is not bool:
+        raise ValueError("recovery must be a boolean")
+    target = Path(target)
+    target_text = str(target)
+    if (
+        not target.is_absolute()
+        or target_text != os.path.abspath(os.fspath(target))
+        or target.name in {"", ".", ".."}
+    ):
+        raise ValueError("mount target must be a canonical absolute path")
+
+    expected_state = "recovery_mount_intent" if recovery else "mount_intent"
+    mountinfo_path = Path(mountinfo_path)
+    namespace_path = Path(namespace_path)
+
+    with lifecycle_session(state_dir, run_id) as session:
+        journal = session.read()
+        if journal.get("state") != expected_state:
+            raise ValueError("journal is not in the required mount-intent state")
+        identity = journal["identity"]
+        if identity["workspace"].get("path") != target_text:
+            raise ValueError("mount target does not match the journal workspace")
+        loop_identity = attachment.journal_identity()
+        if identity.get("loop") != loop_identity:
+            raise ValueError("loop attachment does not match the immutable journal identity")
+
+        before = _mountinfo_records_for_target(
+            mountinfo_path.read_text(encoding="utf-8"), target_text
+        )
+        if before:
+            raise ValueError("mount target is already occupied; refusing to stack a mount")
+
+        mount_record = {
+            "image": identity["image"],
+            "workspace": identity["workspace"],
+        }
+        mounted = mount_image(
+            image,
+            target,
+            mount_record,
+            attachment,
+            sysfs_root=sysfs_root,
+            mountinfo_path=mountinfo_path,
+        )
+
+        try:
+            observation = observe_mount_namespace(
+                target,
+                loop_identity,
+                mountinfo_path=mountinfo_path,
+                namespace_path=namespace_path,
+            )
+            observed_fields = (
+                "mount_id", "target", "filesystem", "source", "major", "minor"
+            )
+            if any(mounted.get(key) != observation.get(key) for key in observed_fields):
+                raise ValueError("mount result and namespace observation disagree")
+            verify_loop_attachment(attachment, identity["image"], sysfs_root)
+        except Exception as error:
+            raise RuntimeError(
+                "mount succeeded but independent namespace verification failed; "
+                "the mount was left untouched and no journal generation was recorded"
+            ) from error
+
+        try:
+            if recovery:
+                return session.record_recovery_mount(observation)
+            return session.record_initial_mount(observation)
+        except Exception as error:
+            raise RuntimeError(
+                "mount was observed but journal persistence failed; the mount was "
+                "left untouched and requires explicit orphan reconciliation"
+            ) from error
 
 
 def unmount_exact(

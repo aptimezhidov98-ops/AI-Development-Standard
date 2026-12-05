@@ -1189,6 +1189,129 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
             os.fstat(opened[0])
 
 
+    def _mount_actor_fixture(self, run_id="run-mount-actor", state="mount_intent"):
+        image = self.root / "actor-image.img"
+        image.write_bytes(b"x" * 1024)
+        image_identity = helper.image_identity(image)
+        loop_fd = os.open(image, os.O_RDONLY)
+        attachment = helper.LoopDeviceAttachment(
+            Path("/dev/loop7"), 7, 7, loop_fd, image, image_identity
+        )
+        parent = self.target.parent.stat()
+        journal = {
+            "state": state,
+            "identity": {
+                "image": image_identity,
+                "workspace": {
+                    "path": str(self.target),
+                    "parent_device": parent.st_dev,
+                    "parent_inode": parent.st_ino,
+                },
+                "loop": attachment.journal_identity(),
+            },
+        }
+        session = mock.Mock()
+        session.read.return_value = journal
+        session.record_initial_mount.return_value = {"state": "mounted"}
+        session.record_recovery_mount.return_value = {"state": "recovery_mounted"}
+        context = mock.MagicMock()
+        context.__enter__.return_value = session
+        context.__exit__.return_value = False
+        self.mountinfo.write_text("", encoding="utf-8")
+        observation = {
+            "mount_id": "42",
+            "target": str(self.target),
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+            "mount_namespace_device": 1,
+            "mount_namespace_inode": 2,
+        }
+        return image, attachment, journal, session, context, observation
+
+    def test_mount_actor_holds_lifecycle_lock_through_observation_and_generation_write(self):
+        image, attachment, journal, session, context, observation = self._mount_actor_fixture()
+        mounted = {key: observation[key] for key in (
+            "mount_id", "target", "filesystem", "source", "major", "minor"
+        )}
+        try:
+            with mock.patch.object(helper, "_require_root"), \
+                 mock.patch.object(helper, "lifecycle_session", return_value=context) as lock, \
+                 mock.patch.object(helper, "mount_image", return_value=mounted) as mount, \
+                 mock.patch.object(helper, "observe_mount_namespace", return_value=observation) as observe:
+                result = helper.mount_image_and_record(
+                    self.root, "run-mount-actor", image, self.target, attachment,
+                    mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                )
+            self.assertEqual(result, {"state": "mounted"})
+            lock.assert_called_once_with(self.root, "run-mount-actor")
+            mount.assert_called_once()
+            observe.assert_called_once_with(
+                self.target, attachment.journal_identity(),
+                mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+            )
+            session.record_initial_mount.assert_called_once_with(observation)
+        finally:
+            attachment.close()
+
+    def test_mount_actor_does_not_record_when_namespace_observation_fails(self):
+        image, attachment, journal, session, context, _observation = self._mount_actor_fixture()
+        try:
+            with mock.patch.object(helper, "_require_root"), \
+                 mock.patch.object(helper, "lifecycle_session", return_value=context), \
+                 mock.patch.object(helper, "mount_image", return_value={"mount_id": "42"}), \
+                 mock.patch.object(helper, "observe_mount_namespace", side_effect=ValueError("unavailable")):
+                with self.assertRaisesRegex(RuntimeError, "independent namespace verification failed"):
+                    helper.mount_image_and_record(
+                        self.root, "run-mount-actor", image, self.target, attachment,
+                        mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                    )
+            session.record_initial_mount.assert_not_called()
+        finally:
+            attachment.close()
+
+    def test_mount_actor_leaves_observed_mount_untouched_when_journal_write_fails(self):
+        image, attachment, journal, session, context, observation = self._mount_actor_fixture()
+        session.record_initial_mount.side_effect = OSError("disk full")
+        mounted = {key: observation[key] for key in (
+            "mount_id", "target", "filesystem", "source", "major", "minor"
+        )}
+        try:
+            with mock.patch.object(helper, "_require_root"), \
+                 mock.patch.object(helper, "lifecycle_session", return_value=context), \
+                 mock.patch.object(helper, "mount_image", return_value=mounted), \
+                 mock.patch.object(helper, "observe_mount_namespace", return_value=observation), \
+                 mock.patch.object(helper, "unmount_exact") as unmount:
+                with self.assertRaisesRegex(RuntimeError, "journal persistence failed"):
+                    helper.mount_image_and_record(
+                        self.root, "run-mount-actor", image, self.target, attachment,
+                        mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                    )
+            session.record_initial_mount.assert_called_once_with(observation)
+            unmount.assert_not_called()
+        finally:
+            attachment.close()
+
+    def test_observation_rejects_calling_thread_namespace_change_after_mountinfo_read(self):
+        expected = self.namespace.stat()
+        real_stat = os.stat
+
+        def changed_namespace(path, *args, **kwargs):
+            if os.fspath(path) == os.fspath(self.namespace):
+                return type("ChangedStat", (), {
+                    "st_dev": expected.st_dev,
+                    "st_ino": expected.st_ino + 1,
+                })()
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch.object(helper.os, "stat", side_effect=changed_namespace):
+            with self.assertRaisesRegex(ValueError, "calling thread mount namespace changed"):
+                helper.observe_mount_namespace(
+                    self.target, self.loop, self.mountinfo, self.namespace
+                )
+
+
 class Ext4LoopDeviceIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(
         os.geteuid() == 0 and Path("/dev/loop-control").exists(),
