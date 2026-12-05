@@ -107,6 +107,12 @@ class CandidateScopeTests(unittest.TestCase):
         (self.group / "cgroup.procs").write_text(procs, encoding="ascii")
         (self.group / "cgroup.threads").write_text(threads, encoding="ascii")
 
+    def remove_scope(self):
+        if self.group.is_dir() and not self.group.is_symlink():
+            for child in self.group.iterdir():
+                child.unlink()
+            self.remove_scope()
+
     def inspect(self, runner=None, identity=IDENTITY):
         return candidate_process_scope.inspect_candidate_scope(
             identity, RUN_ID, RUN_TOKEN,
@@ -203,12 +209,12 @@ class CandidateScopeTests(unittest.TestCase):
         self.assertFalse(self.inspect(runner=runner)["empty"])
 
     def test_missing_cgroup_is_not_accepted_while_scope_is_active(self):
-        self.group.rmdir()
+        self.remove_scope()
         with self.assertRaises(ValueError):
             self.inspect()
 
     def test_garbage_collected_scope_is_empty_only_when_derived_cgroup_is_absent(self):
-        self.group.rmdir()
+        self.remove_scope()
         runner = FakeSystemctl()
         runner.load_state = "not-found"
         runner.active_state = "inactive"
@@ -225,7 +231,7 @@ class CandidateScopeTests(unittest.TestCase):
         self.assertFalse(result["unit_loaded"])
 
     def test_missing_ancestor_and_symlinked_candidate_cgroup_are_rejected(self):
-        self.group.rmdir()
+        self.remove_scope()
         (self.root / "system.slice").rmdir()
         runner = FakeSystemctl()
         runner.load_state = "not-found"
@@ -253,7 +259,7 @@ class CandidateScopeTests(unittest.TestCase):
         def empty_cgroup():
             for child in self.group.iterdir():
                 child.unlink()
-            self.group.rmdir()
+            self.remove_scope()
         self.runner.on_stop = empty_cgroup
         result = candidate_process_scope.quiesce_candidate_scope(
             IDENTITY, RUN_ID, RUN_TOKEN,
@@ -295,7 +301,7 @@ class CandidateScopeTests(unittest.TestCase):
             )
 
     def test_quiescer_is_idempotent_for_a_proven_garbage_collected_scope(self):
-        self.group.rmdir()
+        self.remove_scope()
         self.runner.load_state = "not-found"
         self.runner.active_state = "inactive"
         self.runner.sub_state = "dead"
