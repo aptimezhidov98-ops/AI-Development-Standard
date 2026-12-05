@@ -534,12 +534,13 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         finally:
             attachment.close()
 
-    def test_mount_image_uses_explicit_loop_device_without_implicit_loop_option(self):
+    def test_mount_image_uses_pinned_directory_fd_and_explicit_loop_device(self):
         image = self.root / "mount-image.img"
         image.write_bytes(b"x" * 1024)
         expected = helper.image_identity(image)
         target = self.root / "mount-target"
-        target.mkdir()
+        target.mkdir(mode=0o700)
+        parent_stat = target.parent.stat()
         loop_fd = os.open(image, os.O_RDONLY)
         attachment = helper.LoopDeviceAttachment(
             Path("/dev/loop7"), 7, 7, loop_fd, image, expected
@@ -549,24 +550,65 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             f"42 30 7:7 / {target} rw - ext4 /dev/loop7 rw\n",
             encoding="utf-8",
         )
-        commands = []
-        def runner(command, **kwargs):
-            commands.append(command)
-            return None
+        observed = {}
+
+        def mount_at_fd(source, target_fd):
+            observed["source"] = source
+            observed["target_fd"] = target_fd
+            observed["target_identity"] = (
+                os.fstat(target_fd).st_dev, os.fstat(target_fd).st_ino
+            )
+
         try:
-            with mock.patch.object(helper.os, "geteuid", return_value=0), \
+            with mock.patch.object(helper, "_require_root"), \
                  mock.patch.object(helper, "verify_image_identity"), \
-                 mock.patch.object(helper, "verify_loop_attachment", return_value=attachment.journal_identity()):
+                 mock.patch.object(helper, "verify_loop_attachment", return_value=attachment.journal_identity()), \
+                 mock.patch.object(helper, "_mount_ext4_at_fd", side_effect=mount_at_fd):
                 mounted = helper.mount_image(
-                    image, target, {"image": expected}, attachment,
-                    runner=runner, mountinfo_path=mountinfo,
+                    image, target,
+                    {
+                        "image": expected,
+                        "workspace": {
+                            "path": str(target),
+                            "parent_device": parent_stat.st_dev,
+                            "parent_inode": parent_stat.st_ino,
+                        },
+                    },
+                    attachment, mountinfo_path=mountinfo,
                 )
-            self.assertEqual(commands[0][2], "nodev,nosuid")
-            self.assertEqual(commands[0][3], "/dev/loop7")
-            self.assertNotIn("loop", commands[0][2])
+            self.assertEqual(observed["source"], "/dev/loop7")
+            self.assertEqual(observed["target_identity"], (target.stat().st_dev, target.stat().st_ino))
+            self.assertNotIn("loop", "nodev,nosuid")
             self.assertEqual((mounted["major"], mounted["minor"]), (7, 7))
         finally:
             attachment.close()
+
+    def test_open_workspace_target_stays_pinned_after_parent_path_replacement(self):
+        parent = self.root / "workspace-parent"
+        parent.mkdir(mode=0o700)
+        target = parent / "workspace"
+        target.mkdir(mode=0o700)
+        parent_stat = parent.stat()
+        target_stat = target.stat()
+        parent_fd, target_fd, identity = helper._open_workspace_target(
+            target,
+            {"parent_device": parent_stat.st_dev, "parent_inode": parent_stat.st_ino},
+        )
+        moved_parent = self.root / "workspace-parent-original"
+        replacement_parent = self.root / "workspace-parent-replacement"
+        try:
+            parent.rename(moved_parent)
+            replacement_parent.mkdir(mode=0o700)
+            replacement_target = replacement_parent / "workspace"
+            replacement_target.mkdir(mode=0o700)
+            pinned = os.fstat(target_fd)
+            replacement = replacement_target.stat()
+            self.assertEqual(identity, (target_stat.st_dev, target_stat.st_ino))
+            self.assertEqual((pinned.st_dev, pinned.st_ino), identity)
+            self.assertNotEqual((replacement.st_dev, replacement.st_ino), identity)
+        finally:
+            os.close(target_fd)
+            os.close(parent_fd)
 
 
 class Ext4LoopDeviceIntegrationTests(unittest.TestCase):

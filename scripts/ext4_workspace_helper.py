@@ -9,6 +9,7 @@ production-ready until those stages and their adversarial tests are implemented.
 """
 from __future__ import annotations
 
+import ctypes
 import fcntl
 import json
 import os
@@ -20,6 +21,121 @@ import struct
 import subprocess
 import tempfile
 from contextlib import contextmanager
+
+
+# Linux new mount API syscall numbers (x86-64 and arm64).
+_FS_SYSCALLS = {
+    "x86_64": {"move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432},
+    "aarch64": {"move_mount": 429, "fsopen": 430, "fsconfig": 431, "fsmount": 432},
+}
+_FSOPEN_CLOEXEC = 0x1
+_FSCONFIG_SET_PATH = 0x3
+_FSCONFIG_CMD_CREATE = 0x6
+_FSMOUNT_CLOEXEC = 0x1
+_MOUNT_ATTR_NOSUID = 0x2
+_MOUNT_ATTR_NODEV = 0x4
+_MOVE_MOUNT_F_EMPTY_PATH = 0x4
+_MOVE_MOUNT_T_EMPTY_PATH = 0x40
+_AT_FDCWD = -100
+
+
+def _require_root() -> None:
+    if os.geteuid() != 0:
+        raise PermissionError("ext4 workspace operations require root")
+
+
+def _syscall(name: str, *args: object) -> int:
+    numbers = _FS_SYSCALLS.get(os.uname().machine)
+    if numbers is None or name not in numbers:
+        raise OSError("the Linux new mount API is unsupported on this architecture")
+    libc = ctypes.CDLL(None, use_errno=True)
+    converted = []
+    for arg in args:
+        if isinstance(arg, bytes):
+            converted.append(ctypes.c_char_p(arg))
+        elif isinstance(arg, int):
+            converted.append(ctypes.c_long(arg))
+        else:
+            raise TypeError("unsupported syscall argument")
+    result = libc.syscall(ctypes.c_long(numbers[name]), *converted)
+    if result < 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), name)
+    return int(result)
+
+
+def _mount_ext4_at_fd(source: str, target_fd: int) -> None:
+    """Create an ext4 mount and attach it to the exact directory pinned by target_fd."""
+    fs_fd = mount_fd = None
+    try:
+        fs_fd = _syscall("fsopen", b"ext4", _FSOPEN_CLOEXEC)
+        _syscall(
+            "fsconfig", fs_fd, _FSCONFIG_SET_PATH, b"source",
+            os.fsencode(source), _AT_FDCWD,
+        )
+        _syscall("fsconfig", fs_fd, _FSCONFIG_CMD_CREATE, 0, 0, 0)
+        mount_fd = _syscall(
+            "fsmount", fs_fd, _FSMOUNT_CLOEXEC,
+            _MOUNT_ATTR_NODEV | _MOUNT_ATTR_NOSUID,
+        )
+        _syscall(
+            "move_mount", mount_fd, b"", target_fd, b"",
+            _MOVE_MOUNT_F_EMPTY_PATH | _MOVE_MOUNT_T_EMPTY_PATH,
+        )
+    finally:
+        if mount_fd is not None:
+            os.close(mount_fd)
+        if fs_fd is not None:
+            os.close(fs_fd)
+
+
+def _open_workspace_target(target: Path, workspace_identity: dict) -> tuple[int, int, tuple[int, int]]:
+    """Pin the workspace parent and mountpoint without following path symlinks."""
+    target = Path(target)
+    if (
+        not target.is_absolute()
+        or str(target) != os.path.abspath(os.fspath(target))
+        or target.name in {"", ".", ".."}
+    ):
+        raise ValueError("mount target must be a canonical absolute directory")
+    parent_fd = _open_directory_path(target.parent)
+    target_fd = None
+    try:
+        parent_stat = os.fstat(parent_fd)
+        if (parent_stat.st_dev, parent_stat.st_ino) != (
+            workspace_identity["parent_device"], workspace_identity["parent_inode"]
+        ):
+            raise ValueError("workspace parent directory identity changed")
+        flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+        target_fd = os.open(target.name, flags, dir_fd=parent_fd)
+        target_stat = os.fstat(target_fd)
+        if not stat.S_ISDIR(target_stat.st_mode):
+            raise ValueError("mount target is not a directory")
+        if os.geteuid() == 0 and (
+            target_stat.st_uid != 0 or stat.S_IMODE(target_stat.st_mode) & 0o022
+        ):
+            raise ValueError("mount target must be root-owned and not group/world writable")
+        named_stat = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
+        if (named_stat.st_dev, named_stat.st_ino) != (target_stat.st_dev, target_stat.st_ino):
+            raise ValueError("mount target changed while it was being pinned")
+        return parent_fd, target_fd, (target_stat.st_dev, target_stat.st_ino)
+    except BaseException:
+        if target_fd is not None:
+            os.close(target_fd)
+        os.close(parent_fd)
+        raise
+
+
+def _umount_pinned_fd(target_fd: int, umount_fn=None) -> None:
+    """Unmount the mount reached through a procfs magic link to the pinned directory fd."""
+    if umount_fn is None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        umount_fn = libc.umount2
+    path = os.fsencode(f"/proc/self/fd/{target_fd}")
+    result = umount_fn(path, 0)
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), "umount2")
 
 
 _STATES = (
@@ -859,44 +975,69 @@ def mount_image(
     sysfs_root: Path = Path("/sys"),
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
 ) -> dict:
-    """Mount only the explicitly attached and re-verified loop block device."""
-    if os.geteuid() != 0:
-        raise PermissionError("ext4 workspace operations require root")
+    """Mount the verified loop device onto the exact directory pinned by an open fd."""
+    _require_root()
     verify_image_identity(image, record["image"])
     verify_loop_attachment(attachment, record["image"], sysfs_root)
-    target = Path(target)
-    if target.is_symlink() or not target.is_dir() or str(target) != os.path.abspath(os.fspath(target)):
-        raise ValueError("mount target must be an existing canonical real directory")
-    _run(
-        ["/usr/bin/mount", "-o", "nodev,nosuid", attachment.path, str(target)],
-        runner,
+    parent_fd, target_fd, _target_identity = _open_workspace_target(
+        Path(target), record["workspace"]
     )
-    matches = _mountinfo_records_for_target(
-        Path(mountinfo_path).read_text(encoding="utf-8"), str(target)
-    )
-    if len(matches) != 1:
-        raise ValueError("mounted target is missing or ambiguous after explicit loop mount")
-    actual = matches[0]
-    expected = {
-        "target": str(target),
-        "filesystem": "ext4",
-        "source": attachment.path,
-        "major": attachment.major,
-        "minor": attachment.minor,
-    }
-    if any(actual.get(key) != value for key, value in expected.items()):
-        raise ValueError("mounted filesystem does not match the explicit loop device")
-    return actual
+    try:
+        _mount_ext4_at_fd(attachment.path, target_fd)
+        matches = _mountinfo_records_for_target(
+            Path(mountinfo_path).read_text(encoding="utf-8"), str(Path(target))
+        )
+        if len(matches) != 1:
+            raise ValueError("mounted target is missing or ambiguous after fd-pinned mount")
+        actual = matches[0]
+        expected = {
+            "target": str(Path(target)),
+            "filesystem": "ext4",
+            "source": attachment.path,
+            "major": attachment.major,
+            "minor": attachment.minor,
+        }
+        if any(actual.get(key) != value for key, value in expected.items()):
+            raise ValueError("mounted filesystem does not match the pinned target and loop device")
+        return actual
+    finally:
+        os.close(target_fd)
+        os.close(parent_fd)
 
 
-def unmount_exact(target: Path, record: dict, runner=subprocess.run) -> None:
-    if os.geteuid() != 0:
-        raise PermissionError("ext4 workspace operations require root")
-    mount = verify_mount_identity(Path("/proc/self/mountinfo").read_text(encoding="utf-8"), record["mount"])
-    if mount["target"] != str(target):
+def unmount_exact(
+    target: Path,
+    record: dict,
+    runner=subprocess.run,
+    mountinfo_path: Path = Path("/proc/self/mountinfo"),
+    umount_fn=None,
+) -> None:
+    _require_root()
+    mount = verify_mount_identity(
+        Path(mountinfo_path).read_text(encoding="utf-8"), record["mount"]
+    )
+    if mount["target"] != str(Path(target)):
         raise ValueError("refusing to unmount a different target")
-    _run(["/usr/bin/umount", str(target)], runner)
-
+    parent_fd, target_fd, _target_identity = _open_workspace_target(
+        Path(target), record["workspace"]
+    )
+    try:
+        # Re-read mountinfo after pinning the directory. The mount ID and loop
+        # identity must still refer to the exact mount before unmount2 is called.
+        current = verify_mount_identity(
+            Path(mountinfo_path).read_text(encoding="utf-8"), record["mount"]
+        )
+        if current["target"] != str(Path(target)):
+            raise ValueError("mount target changed while it was being pinned")
+        _umount_pinned_fd(target_fd, umount_fn=umount_fn)
+        remaining = _mountinfo_records_for_target(
+            Path(mountinfo_path).read_text(encoding="utf-8"), str(Path(target))
+        )
+        if any(item["mount_id"] == record["mount"]["mount_id"] for item in remaining):
+            raise ValueError("recorded mount remains after unmount")
+    finally:
+        os.close(target_fd)
+        os.close(parent_fd)
 
 def recover_image(image: Path, record: dict) -> dict:
     """Validate preserved image identity before an operator-controlled recovery."""
