@@ -57,7 +57,7 @@ class FakeSystemctl:
                 ))
             elif unit == SERVICE_UNIT:
                 if self.service_unloaded:
-                    output = "\\n".join((
+                    output = "\n".join((
                         f"Id={SERVICE_UNIT}",
                         "ActiveState=inactive",
                         "SubState=dead",
