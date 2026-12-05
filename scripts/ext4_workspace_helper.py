@@ -1,8 +1,10 @@
-"""Privileged ext4 workspace lifecycle primitives.
+"""Partial privileged ext4 workspace primitives; not a complete lifecycle.
 
-The helper is deliberately fail-closed. It owns a root-controlled journal and
-lock, records kernel identities rather than trusting path names, and never
-removes the backing image as part of watchdog cleanup.
+This module currently provides image creation, journal/identity utilities, and
+basic mount helpers. It does not yet own loop-device allocation, a watchdog,
+freeze/snapshot/restore, or crash-safe end-to-end recovery. Do not enable a
+workspace quota or treat these helpers as production-ready until those stages
+and their adversarial tests are implemented.
 """
 from __future__ import annotations
 
