@@ -3,7 +3,6 @@
 import os
 import secrets
 import subprocess
-import shlex
 import sys
 import tempfile
 import unittest
@@ -482,27 +481,8 @@ class FakeLeaseArmRunner:
         self.systemd_run_commands = []
         self.state_at_systemd_run = None
         self.systemctl_commands = []
-        self.timer_edit_commands = []
 
     def __call__(self, command, **kwargs):
-        if command[0] == systemd_lease._SCRIPT:
-            edit_command = shlex.split(command[4])
-            expected_unit = self.session.read()["identity"]["lease"]["timer_unit"]
-            editor = kwargs.get("env", {}).get("SYSTEMD_EDITOR", "")
-            source_path = editor.removeprefix("/bin/cp ")
-            if (
-                command[1:3] != ["-q", "-e"]
-                or command[5] != "/dev/null"
-                or edit_command[-1] != expected_unit
-                or "--drop-in=retain-after-elapse.conf" not in edit_command
-                or not editor.startswith("/bin/cp ")
-                or not Path(source_path).name.startswith(".watchdog-retain-timer-")
-                or Path(source_path).read_text(encoding="utf-8")
-                != "[Timer]\nRemainAfterElapse=yes\n"
-            ):
-                raise AssertionError("runtime timer-retention drop-in is not journal-bound")
-            self.timer_edit_commands.append(edit_command)
-            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
         if command[0] == systemd_lease._SYSTEMCTL:
             self.systemctl_commands.append(command)
             if "--property=LoadState" in command:
@@ -659,14 +639,9 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             command = runner.systemd_run_commands[0]
             self.assertIn(f"--unit=benchmark-watchdog-{self.run_id}-{self.run_token}", command)
             self.assertIn("--timer-property=OnActiveSec=3600s", command)
+            self.assertIn("--timer-property=RemainAfterElapse=yes", command)
             self.assertIn("--property=User=root", command)
             self.assertIn("--property=Group=root", command)
-            expected_timer_unit = systemd_lease.systemd_lease_identity(
-                self.run_id, self.run_token
-            )["timer_unit"]
-            self.assertTrue(any(
-                item[-1] == expected_timer_unit for item in runner.timer_edit_commands
-            ))
             self.assertEqual(inspect.call_count, 1)
 
     def test_preflight_collision_leaves_mounted_journal_unchanged(self):
@@ -860,6 +835,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                         "--quiet",
                         f"--unit={unit_base}",
                         "--timer-property=OnActiveSec=1h",
+                        "--timer-property=RemainAfterElapse=yes",
                         "--property=RefuseManualStart=yes",
                         *expected_argv,
                     ],
@@ -881,7 +857,6 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                     timeout=10,
                 )
                 print("systemd lease timer diagnostic:", timer_diagnostic.stdout.strip())
-                systemd_lease._retain_elapsed_timer(lease)
                 diagnostic = subprocess.run(
                     [
                         "/usr/bin/systemctl", "--system", "show", "--no-pager",
