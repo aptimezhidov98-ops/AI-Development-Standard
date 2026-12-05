@@ -575,7 +575,13 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                     int(value)
                     for value in child_pid_file.read_text(encoding="ascii").splitlines()
                 )
-                time.sleep(0.1)
+                cgroup_procs_path = cgroup_directory / "cgroup.procs"
+                deadline = time.monotonic() + 5
+                pids = cgroup_procs_path.read_text(encoding="ascii").split()
+                while str(parent_pid) in pids and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    pids = cgroup_procs_path.read_text(encoding="ascii").split()
+                self.assertNotIn(str(parent_pid), pids)
                 observed = candidate_process_scope.inspect_candidate_scope(
                     identity, run_id, run_token
                 )
