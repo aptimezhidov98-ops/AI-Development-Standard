@@ -266,6 +266,41 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed during observation"):
                 self.observe()
 
+    def test_generic_scope_observer_binds_the_final_component_to_exact_unit(self):
+        result = process_scope.inspect_cgroup_v2_scope(
+            CONTROL_GROUP, SERVICE_UNIT, cgroup_root=self.root
+        )
+        self.assertTrue(result["empty"])
+        self.assertFalse(result["removed"])
+        with self.assertRaisesRegex(ValueError, "expected systemd unit"):
+            process_scope.inspect_cgroup_v2_scope(
+                CONTROL_GROUP, "other.service", cgroup_root=self.root
+            )
+
+    def test_generic_scope_observer_requires_explicit_permission_for_missing_final_cgroup(self):
+        for child in self.group.iterdir():
+            child.unlink()
+        self.group.rmdir()
+        with self.assertRaisesRegex(ValueError, "exact cgroup directory is missing"):
+            process_scope.inspect_cgroup_v2_scope(
+                CONTROL_GROUP, SERVICE_UNIT, cgroup_root=self.root
+            )
+        result = process_scope.inspect_cgroup_v2_scope(
+            CONTROL_GROUP, SERVICE_UNIT, cgroup_root=self.root, allow_missing=True
+        )
+        self.assertTrue(result["empty"])
+        self.assertTrue(result["removed"])
+
+    def test_generic_scope_observer_never_accepts_a_missing_ancestor(self):
+        for child in self.group.iterdir():
+            child.unlink()
+        self.group.rmdir()
+        self.group.parent.rmdir()
+        with self.assertRaisesRegex(ValueError, "ancestor cgroup directory is missing"):
+            process_scope.inspect_cgroup_v2_scope(
+                CONTROL_GROUP, SERVICE_UNIT, cgroup_root=self.root, allow_missing=True
+            )
+
     def test_observer_opens_only_read_only_descriptors(self):
         original_open = os.open
         flags_seen = []
