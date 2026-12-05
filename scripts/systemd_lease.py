@@ -37,7 +37,11 @@ def _invoke_systemctl(arguments: list[str], runner=subprocess.run) -> str:
         timeout=_COMMAND_TIMEOUT_SECONDS,
     )
     if getattr(result, "returncode", 0) != 0:
-        raise RuntimeError("systemctl command returned a non-zero status")
+        raise subprocess.CalledProcessError(
+            result.returncode, command,
+            output=getattr(result, "stdout", None),
+            stderr=getattr(result, "stderr", None),
+        )
     output = getattr(result, "stdout", None)
     if not isinstance(output, str):
         raise ValueError("systemctl returned non-text output")
