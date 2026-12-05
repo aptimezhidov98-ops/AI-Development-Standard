@@ -14,6 +14,10 @@ SERVICE_UNIT = "benchmark-run-1.service"
 CONTROL_GROUP = "/system.slice/" + SERVICE_UNIT
 
 
+@unittest.skipUnless(
+    process_scope._HAS_SECURE_DIR_OPEN,
+    "requires POSIX descriptor-relative no-follow opens",
+)
 class CgroupV2ProcessScopeTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -228,6 +232,14 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
             with self.subTest(observation=observation):
                 with self.assertRaises(ValueError):
                     self.observe(observation)
+
+    def test_missing_intermediate_cgroup_directory_is_unknown(self):
+        for child in self.group.iterdir():
+            child.unlink()
+        self.group.rmdir()
+        self.group.parent.rmdir()
+        with self.assertRaisesRegex(ValueError, "ancestor cgroup directory is missing"):
+            self.observe()
 
     def test_missing_cgroup_root_or_missing_cgroup_v2_marker_is_unknown(self):
         with self.assertRaises((OSError, ValueError)):
