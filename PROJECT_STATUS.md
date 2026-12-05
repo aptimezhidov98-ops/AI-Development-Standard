@@ -531,3 +531,12 @@
 - Mount-generation validation accepts a contiguous, unique history and preserves generation one, but the write path still treats `mount` as write-once and only creates generation one. There is no append-generation operation, remount/recovery transition path, or actor that can safely observe and record later generations. Therefore schema-v4 mount history is not a completed remount/recovery implementation.
 - No partial remount API or lifecycle transition was added: doing so before defining the recovery actor, current-mount identity semantics, loop-device generation binding, and crash reconciliation would weaken the fail-closed boundary.
 - Next implementation stage: specify and test the complete generation-aware recovery contract as one coordinated change (state transitions, immutable generation records, current mount identity, loop attachment relationship, crash reconciliation, and actor integration). Do not enable workspace quota until the full prepare→handoff→finalize→restore and crash-injection matrix passes. macOS remains out of scope.
+
+
+## 47. Generation-aware ext4 recovery contract — 2026-12-05
+
+- После успешного CI на HEAD `2adac8b562c0b1866ec41b7db6f2cc5a465836af` зафиксирован следующий архитектурный этап отдельным документом `docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md`.
+- Документ определяет границу schema v5 без автоматической миграции schema v4, разделяет immutable loop identity, append-only mount history и nullable current mount identity.
+- Описаны явные recovery transitions, требования к recovery actor, независимые проверки mountinfo/loop/systemd/process scope/filesystem identity, crash-reconciliation правила и обязательная crash-injection matrix.
+- Это design checkpoint, не реализация. Код lifecycle helper не менялся; remount/recovery actor отсутствует; workspace quota не включена и не объявляется готовой.
+- Новый документ должен пройти обычную документационную проверку и полный CI на новом HEAD. Следующий кодовый этап — schema/state-machine tests, затем ограниченные journal operations; actors до этого не добавлять.
