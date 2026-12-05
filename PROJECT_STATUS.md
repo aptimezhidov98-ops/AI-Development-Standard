@@ -8,12 +8,13 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный HEAD до этой документационной правки: `c774deb22acacb8263b0374816f96512a47de33d`
+- Последний проверенный code/workflow HEAD: `fb76212cc48697baa76fce1fb95ea6227c553027`
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
-- На точном HEAD `c774deb22acacb8263b0374816f96512a47de33d` обе проверки PR завершились SUCCESS:
-  - Linux sandbox probe (PR): [47559520653](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47559520653)
-  - Validate standard (PR): [47559520436](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47559520436)
+- На точном HEAD `fb76212cc48697baa76fce1fb95ea6227c553027` все PR-проверки завершились SUCCESS:
+  - Linux sandbox probe (PR): [47560878666](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47560878666)
+  - Validate standard (PR): [47560878658](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47560878658)
+  - Windows finalization lock — SUCCESS в составе Validate standard.
 - На предыдущем HEAD `5f1ed4357657b2398a83a9c785e91d50953a4679` также успешно прошли Linux sandbox probe, Validate standard и Windows finalization lock.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Эти SHA и статусы — контрольная точка, а не замена новой проверке.
@@ -55,15 +56,19 @@
 1. Удалён отдельный push-триггер Linux sandbox probe: на PR этот же специализированный workflow выполняется один раз, без дублирующего push-запуска.
 2. Полный набор repository unit tests в Linux sandbox workflow запускается только при ручном `workflow_dispatch`; для каждого PR полный набор уже выполняет `Validate standard`. Специализированные Linux/live probes сохранены.
 3. `PROJECT_STATUS.md` исключён из path filter Linux sandbox probe. Это предотвращает запуск probe в будущих PR, где меняется только контрольная документация. В текущем PR #13 Linux workflow всё ещё запускается при новых commits, поскольку совокупный diff самого PR уже содержит sandbox-файлы, совпадающие с path filter. `Validate standard` остаётся обязательной проверкой.
+4. В привилегированном Linux workflow повторный запуск всех mocked/unit-тестов ext4 и systemd заменён запуском только трёх live integration tests: двух `real_loop` и одного `real_systemd`. Полный набор этих unit-тестов по-прежнему запускается в `Validate standard`.
 
-Изменения проверены на указанных выше HEAD и CI runs. Защитные проверки и сами тесты не удалялись.
+Изменения проверены на указанном выше точном code/workflow HEAD и CI runs. На этом HEAD live-проверки прошли: ext4 — 2/2, systemd — 1/1; основной набор тестов и Windows finalization lock также прошли. Защитные проверки и сами тесты не удалялись.
 
 Текущий приоритет — завершить аудит/оптимизацию репозитория без параллельного начала следующего этапа schema-v6 разработки. Graphify в рабочий процесс не включать.
 
-## Аудит и инструменты
+## Аудит и оптимизация репозитория
 
-- Историческая контрольная точка до этого краткого формата: [PROJECT_STATUS_HISTORY.md](docs/archive/PROJECT_STATUS_HISTORY.md).
-- Предварительно выявленный источник лишней нагрузки на контекст — прежний длинный журнал контрольных точек. История сохранена, но теперь не должна читаться целиком при каждом продолжении. Размер исходного журнала был около 88 тыс. символов; краткая сводка заменяет его в корневом файле.
+- Историческая контрольная точка до этого краткого формата: [PROJECT_STATUS_HISTORY.md](docs/archive/PROJECT_STATUS_HISTORY.md). Архив сохраняется, но не должен загружаться целиком при каждом продолжении.
+- Проверка дерева на контрольном HEAD: 119 файлов; все 52 пути, которые требует `scripts/validate_docs.py`, существуют.
+- Проверены основные runtime-модули `scripts/`: подтверждённых неиспользуемых импортов или безопасных кандидатов на удаление пока не найдено. Проверенные модули используют стандартную библиотеку Python; отдельный production dependency manifest в дереве не обнаружен.
+- Найдено и устранено дублирование привилегированных CI-прогонов ext4/systemd. Остальные крупные файлы содержат значимую логику или adversarial tests; сокращать их только по размеру нельзя.
+- Аудит не завершён: остаётся проверить связи модулей/call sites и согласованность пересекающихся документов. Код, тесты, fixtures и исторические доказательства в ходе этого аудита не удалялись.
 
 ## Правило продолжения
 
