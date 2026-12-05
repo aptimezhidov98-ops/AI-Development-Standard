@@ -575,3 +575,15 @@
 - Это только контракт. Код адаптера, candidate-scope observer/quiescer и их тесты ещё не реализованы. Нельзя путать candidate scope с текущим generic runner scope: последний содержит baseline/final acceptance commands, но не внешний AI agent.
 - До реализации observer требуется проверить, можно ли выразить launch intent, подтверждённый запуск и подтверждённую quiescence существующими append-only journal operations. Если нет — нужен явный schema-version bump; запрещено незаметно расширять strict schema v5.
 - Следующий шаг: исследовать journal operation/state transition API и реализовать изолированный deterministic scope-identity helper с тестами. Затем отдельный candidate-scope observer/quiescer, адаптер запуска и crash/race tests. Workspace quota остаётся выключенной; end-to-end recovery не реализована.
+
+
+
+## 51. Candidate scope identity helper and schema-v6 requirement — 2026-12-05
+
+- Фактически проверены schema-v5 journal validator, точный набор identity keys, state enum, transition graph и LifecycleSession API в scripts/ext4_workspace_helper.py. Candidate launch intent, verified active scope и verified quiescence в существующей машине состояний отсутствуют; неизвестные состояния и неразрешённые переходы отклоняются.
+- Вывод: для candidate-agent lifecycle требуется явная schema v6. Нельзя расширять enum schema v5 без версии, добавлять неизвестное поле в strict identity или трактовать старые записи как v6. Политика обращения с v5 журналами должна быть определена до recovery integration; безопасный исходный режим — fail-closed/manual recovery, пока отдельная миграция не спроектирована и не проверена.
+- Добавлен scripts/candidate_scope.py: чистая функция candidate_scope_unit(run_id, run_token) валидирует текущий run-ID grammar и 64 lowercase-hex token, вычисляет agent-candidate-{run_id}-{run_token}.scope и проверяет допустимую длину/формат systemd unit.
+- Добавлен tests/test_candidate_scope.py: 8 тестов на детерминированность, разделение по run ID/token, допустимые символы, максимальную длину и отказ на некорректных значениях.
+- Linux workflow path filters включают новый helper и тесты для push и pull_request. Проверки helper и полный набор тестов должны быть подтверждены CI на точном финальном HEAD.
+- Реализован только identity helper. Он не создаёт и не проверяет systemd unit. Candidate observer/quiescer, controller-owned agent adapter, schema-v6 transitions, watchdog integration, recovery actor и crash matrix остаются незавершёнными. Workspace quota не включена.
+- Следующий этап: получить окончательный CI на актуальном HEAD, затем проектировать schema-v6 transitions с явным fail-closed поведением для v5. После этого реализовать candidate-scope inspection/quiescence и adapter integration.
