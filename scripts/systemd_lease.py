@@ -755,17 +755,20 @@ def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
         editor = f"/bin/cp {source_path}"
         result = runner(
             command,
-            check=True,
+            check=False,
             text=True,
             capture_output=True,
             timeout=_COMMAND_TIMEOUT_SECONDS,
             env={**os.environ, "LC_ALL": "C", "SYSTEMD_EDITOR": editor},
         )
         if getattr(result, "returncode", 0) != 0:
-            raise subprocess.CalledProcessError(
-                result.returncode, command,
-                output=getattr(result, "stdout", None),
-                stderr=getattr(result, "stderr", None),
+            error_text = getattr(result, "stderr", "")
+            if not isinstance(error_text, str):
+                error_text = "unknown systemctl edit failure"
+            error_text = error_text.replace(lease["timer_unit"], "<timer-unit>")
+            raise RuntimeError(
+                "systemctl could not install the exact runtime timer drop-in: "
+                + error_text[:_MAX_OUTPUT]
             )
         output = getattr(result, "stdout", "")
         if not isinstance(output, str) or len(output) > _MAX_OUTPUT:
