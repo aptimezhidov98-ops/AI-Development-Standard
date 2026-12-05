@@ -496,13 +496,14 @@ class FakeLeaseArmRunner:
             if "edit" in command:
                 expected_unit = self.session.read()["identity"]["lease"]["timer_unit"]
                 editor = kwargs.get("env", {}).get("SYSTEMD_EDITOR", "")
+                source_path = editor.removeprefix("/bin/cp ")
                 if (
                     command[-1] != expected_unit
                     or "--drop-in=retain-after-elapse.conf" not in command
                     or not editor.startswith("/bin/cp ")
-                    or not Path(editor.removeprefix("/bin/cp ")).name.startswith(
-                        ".watchdog-retain-timer-"
-                    )
+                    or not Path(source_path).name.startswith(".watchdog-retain-timer-")
+                    or Path(source_path).read_text(encoding="utf-8")
+                    != "[Timer]\\nRemainAfterElapse=yes\\n"
                 ):
                     raise AssertionError("runtime timer-retention drop-in is not journal-bound")
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
