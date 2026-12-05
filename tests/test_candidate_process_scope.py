@@ -416,7 +416,7 @@ class CandidateScopeTests(unittest.TestCase):
             )
 
     def test_quiescer_rejects_reactivation_job_after_stop(self):
-        self.write_scope(events="populated 1\\nfrozen 0\\n", procs="123\\n")
+        self.write_scope(events="populated 1\nfrozen 0\n", procs="123\n")
         def add_pending_start():
             for child in self.group.iterdir():
                 child.unlink()
