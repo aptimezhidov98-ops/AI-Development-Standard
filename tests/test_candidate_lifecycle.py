@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from scripts import candidate_lifecycle
@@ -271,6 +272,97 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         self.assertEqual(persisted["identity"]["candidate"]["adapter_id"], "test-agent")
         self.assertEqual(preflight, [(run_id, token)])
         self.assertFalse(image_path.exists())
+
+
+    def candidate_state_session(self, state):
+        session = FakeSession(self.workspace, state=state, revision=9)
+        session.journal["identity"]["candidate"] = {
+            "scope_unit": candidate_scope_unit(RUN_ID, TOKEN),
+            "argv_sha256": "b" * 64,
+            "adapter_id": "test-agent",
+            "launch_intent_revision": 9,
+        }
+        return session
+
+    def test_candidate_started_requires_active_populated_exact_scope(self):
+        session = self.candidate_state_session("candidate_launch_intent")
+        observation = {
+            "unit": candidate_scope_unit(RUN_ID, TOKEN),
+            "active_state": "active",
+            "populated": True,
+            "empty": False,
+        }
+        with mock.patch.object(candidate_lifecycle, "inspect_candidate_scope", return_value=observation) as inspect:
+            result = candidate_lifecycle.mark_candidate_started(session)
+
+        inspect.assert_called_once_with(
+            session.journal["identity"]["candidate"],
+            RUN_ID,
+            TOKEN,
+            Path("/sys/fs/cgroup"),
+            candidate_lifecycle.subprocess.run,
+        )
+        self.assertEqual(result["journal"]["state"], "candidate_started")
+        self.assertEqual(result["journal"]["revision"], 10)
+
+    def test_candidate_started_refuses_inactive_or_empty_scope(self):
+        for observation in (
+            {"active_state": "inactive", "populated": False, "empty": True},
+            {"active_state": "active", "populated": False, "empty": True},
+        ):
+            session = self.candidate_state_session("candidate_launch_intent")
+            with self.subTest(observation=observation):
+                with mock.patch.object(candidate_lifecycle, "inspect_candidate_scope", return_value=observation):
+                    with self.assertRaisesRegex(ValueError, "not active and populated"):
+                        candidate_lifecycle.mark_candidate_started(session)
+                self.assertEqual(session.journal["state"], "candidate_launch_intent")
+                self.assertEqual(session.transitions, [])
+
+    def test_stop_persists_intent_before_quiescing_and_then_records_stopped(self):
+        session = self.candidate_state_session("candidate_started")
+
+        def quiesce(active_session, **kwargs):
+            self.assertIs(active_session, session)
+            self.assertEqual(active_session.journal["state"], "candidate_stop_intent")
+            return {"quiesced": True, "empty": True}
+
+        with mock.patch.object(candidate_lifecycle, "quiesce_candidate_scope", side_effect=quiesce):
+            result = candidate_lifecycle.stop_candidate(session)
+
+        self.assertEqual(result["journal"]["state"], "candidate_stopped")
+        self.assertEqual(result["journal"]["revision"], 11)
+        self.assertEqual(
+            [transition[:2] for transition in session.transitions],
+            [("candidate_started", "candidate_stop_intent"),
+             ("candidate_stop_intent", "candidate_stopped")],
+        )
+
+    def test_quiescence_failure_leaves_durable_stop_intent_for_reconciliation(self):
+        session = self.candidate_state_session("candidate_launch_intent")
+        with mock.patch.object(
+            candidate_lifecycle,
+            "quiesce_candidate_scope",
+            side_effect=ValueError("candidate scope still populated"),
+        ):
+            with self.assertRaisesRegex(ValueError, "still populated"):
+                candidate_lifecycle.stop_candidate(session)
+
+        self.assertEqual(session.journal["state"], "candidate_stop_intent")
+        self.assertEqual(len(session.transitions), 1)
+
+    def test_stop_can_resume_from_existing_stop_intent(self):
+        session = self.candidate_state_session("candidate_stop_intent")
+        with mock.patch.object(
+            candidate_lifecycle,
+            "quiesce_candidate_scope",
+            return_value={"quiesced": True, "empty": True},
+        ):
+            result = candidate_lifecycle.stop_candidate(session)
+
+        self.assertEqual(result["journal"]["state"], "candidate_stopped")
+        self.assertEqual(len(session.transitions), 1)
+        self.assertEqual(session.transitions[0][1], "candidate_stopped")
+
 
 
 if __name__ == "__main__":
