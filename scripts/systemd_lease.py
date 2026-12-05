@@ -159,7 +159,7 @@ def _validate_control_group(control_group: str, service_unit: str, active_state:
         or control_group == "/"
         or control_group != os.path.normpath(control_group)
         or any(character.isspace() for character in control_group)
-        or "\\x00" in control_group
+        or "\x00" in control_group
         or any(part in {"", ".", ".."} for part in group_parts[1:])
         or not group_parts
         or group_parts[-1] != service_unit
