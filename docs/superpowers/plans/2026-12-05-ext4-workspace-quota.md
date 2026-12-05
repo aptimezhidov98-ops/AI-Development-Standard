@@ -196,4 +196,26 @@ An intent state means the external operation may or may not have happened. Recov
 - Prove initial journal creation, journal updates, finalizer, watchdog, and recovery contend on the same lock inode; lock contention must leave mount/image untouched. Prove internal locked journal writes do not recursively acquire the lock.
 - Inject process failure immediately before and after each durable intent/observation write and verify that restart never guesses ownership.
 
-This design checkpoint does not claim that schema v2, the shared lifecycle lock, loop allocation, mount ownership, watchdog, snapshot/restore, or crash recovery are implemented. Implementation begins only after the schema and tests are reviewed against this contract.
+This design checkpoint is superseded in part by the implementation checkpoint below. The schema-v2 journal foundation and shared per-run lock are now implemented. This does **not** mean the full lifecycle, loop allocation, mount ownership, watchdog, snapshot/restore, or crash recovery are complete.
+
+### Implementation checkpoint — 2026-12-05
+
+**Implemented on PR #13, commit `27a88cb206c43e730fa53a73c7554e38fb99db6c`:**
+- Strict schema-v2 journal with exact top-level and nested identity keys; schema-v1 records are rejected without migration.
+- Full 26-state lifecycle ordering, expected-state compare-and-transition, monotonically increasing revision, and terminal-state enforcement.
+- Write-once identity observations at their designated states, with consistency checks linking image, loop, and mount identities.
+- Dedicated `transition_journal()`; the arbitrary `update_journal(changes)` API has been removed.
+- Initial journal creation and transitions use one stable per-run lock file in the protected state directory. Journal operations retain the pinned directory descriptor while the lock is held. Lock files are not unlinked or replaced.
+- Regression coverage exercises the complete ordered transition path, identity write-once behavior, fail-closed BLOCKED transitions, and lock contention.
+
+**Validation on this exact commit:**
+- `Validate standard`: passed; 166 repository tests passed, 3 skipped.
+- `Probe Linux benchmark sandbox`: passed on both push and pull-request events, including privileged ext4 image and watchdog probes.
+- `Verify finalization locking on Windows`: passed.
+
+**Still not implemented or not yet proven:**
+- The lifecycle-wide lock is infrastructure only. Prepare/finalizer/watchdog/recovery actors are not yet integrated to hold it across their external side effects.
+- Intent reconciliation, crash-injection boundaries, and the complete recovery matrix remain open.
+- Explicit loop allocation/verification and explicit-device mounting remain open; the current `mount_image()` still uses `mount -o loop`.
+- Freeze, snapshot, restore, and end-to-end recovery remain unimplemented.
+- No workspace quota is enabled or claimed in shipped profiles.
