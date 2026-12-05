@@ -1,10 +1,11 @@
 """Partial privileged ext4 workspace primitives; not a complete lifecycle.
 
-This module currently provides image creation, journal/identity utilities, and
-basic mount helpers. It does not yet own loop-device allocation, a watchdog,
-freeze/snapshot/restore, or crash-safe end-to-end recovery. Do not enable a
-workspace quota or treat these helpers as production-ready until those stages
-and their adversarial tests are implemented.
+This module provides image creation, a schema-v2 lifecycle journal and
+shared per-run lock, explicit loop-device allocation/verification, and
+explicit-device mount/unmount primitives. It does not yet implement lifecycle
+actor integration, a watchdog, freeze/snapshot/restore, or crash-safe end-to-end
+recovery. Do not enable a workspace quota or treat these helpers as
+production-ready until those stages and their adversarial tests are implemented.
 """
 from __future__ import annotations
 

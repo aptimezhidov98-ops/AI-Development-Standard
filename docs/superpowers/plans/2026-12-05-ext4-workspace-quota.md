@@ -59,14 +59,14 @@
 - Modify: `.github/workflows/linux-sandbox-probe.yml`
 
 **Interfaces:**
-- Complete the missing lifecycle operations. Current code only provides image creation, journal primitives, basic mount inspection, a path-based loop mount attempt, exact-record unmount validation, and a recovery preflight; it does not yet implement explicit loop ownership, freeze, lease/watchdog, snapshot/restore, or end-to-end recovery.
+- Complete the missing lifecycle operations. Current code provides image creation, schema-v2 journal primitives, a shared per-run lock, explicit loop allocation/verification, explicit-device mount/unmount primitives, and a recovery preflight; it does not yet integrate lifecycle actors or implement freeze, lease/watchdog, snapshot/restore, or end-to-end recovery.
 - Bind random run token, parent and image device/inode identity, loop device, mount ID/type/source, byte/inode limits, timer identity and lifecycle state in a root-owned journal.
 - Use one root-owned per-run lock shared by finalizer and watchdog; use atomic journal updates with file and parent fsync.
 - Add injectable command/system-root paths for unit tests; real privileged integration tests run only in the Ubuntu 24.04 workflow.
 
-#### Task 2A: Explicit loop-device and mount-identity contract (design gate)
+#### Task 2A: Explicit loop-device and mount-identity contract
 
-Do not implement the mount path until this contract and its tests are reviewed.
+The design gate is satisfied for the explicit loop/mount primitives implemented below. Lifecycle actor integration and crash recovery remain separate unfinished work.
 
 1. **Pin the image first.** Open the image through a no-follow descriptor relative to a pinned, root-controlled parent directory. Retain the descriptor through loop attachment and verify its device, inode, and size against the journal.
 2. **Own loop allocation explicitly.** Allocate a loop device through `/dev/loop-control`; configure it against the already-open image descriptor using the Linux loop-device API (prefer the atomic `LOOP_CONFIGURE` operation where supported, otherwise a carefully serialized attach sequence). Request exclusive use where supported. Do not pass the `loop` option to `mount`, and do not let `mount` choose an implicit loop device.
@@ -131,7 +131,7 @@ The current journal state list and schema are not yet sufficient for these inten
 
 #### Task 2A design contract: journal schema v2 and lifecycle serialization
 
-This section is the implementation contract for the design gate above. It is intentionally a design-only checkpoint: schema-v1 records are not migrated in place, and no loop or mount operation is implemented by this documentation change.
+This section records the schema-v2 lifecycle contract. Schema-v1 records are not migrated in place. The journal and lock infrastructure, plus explicit loop allocation/mount primitives, are implemented; complete lifecycle actors and recovery remain open.
 
 **Schema version and compatibility**
 
@@ -196,7 +196,7 @@ An intent state means the external operation may or may not have happened. Recov
 - Prove initial journal creation, journal updates, finalizer, watchdog, and recovery contend on the same lock inode; lock contention must leave mount/image untouched. Prove internal locked journal writes do not recursively acquire the lock.
 - Inject process failure immediately before and after each durable intent/observation write and verify that restart never guesses ownership.
 
-This design checkpoint is superseded in part by the implementation checkpoint below. The schema-v2 journal foundation and shared per-run lock are now implemented. This does **not** mean the full lifecycle, loop allocation, mount ownership, watchdog, snapshot/restore, or crash recovery are complete.
+This design checkpoint is superseded in part by the implementation checkpoints below. The schema-v2 journal foundation, shared per-run lock infrastructure, explicit loop allocation, and explicit-device mount primitive are implemented. This does **not** mean lifecycle actors, watchdog, snapshot/restore, or crash recovery are complete.
 
 ### Implementation checkpoint — 2026-12-05
 
@@ -215,6 +215,24 @@ This design checkpoint is superseded in part by the implementation checkpoint be
 
 
 **Kernel ABI correction:** Linux `<linux/loop.h>` defines `LOOP_CONFIGURE` and `LOOP_GET_STATUS64` as raw command values `0x4C0A` and `0x4C05`, not size-encoded `_IOW/_IOR` values. The first real Ubuntu probe caught the incorrect encoded constants with `EINVAL`; the implementation and regression assertions now use the UAPI values.
+
+
+### Task 2B implementation checkpoint — 2026-12-05
+
+**Implemented on PR #13, commit `9d30cbc4e9e47c33441cf6b9fb168f2c6171d78b`:**
+- Atomic loop binding through `LOOP_CONFIGURE` using an already-open, no-follow image descriptor. No fallback to a multi-ioctl attach sequence is attempted; unsupported kernels fail closed.
+- The loop device is opened and kept open for the mounted lifetime. Kernel `LOOP_GET_STATUS64` and sysfs backing-file path, major/minor, offset, and size limit are checked against the pinned image identity.
+- Mount helper now mounts the explicit `/dev/loopN` path with `nodev,nosuid`; it verifies one mountinfo entry and exact ext4 source plus major/minor. It never uses `mount -o loop`.
+- Exact detach re-verifies the loop binding before `LOOP_CLR_FD`; the kernel refuses detach while the device remains mounted.
+- Unit coverage validates ioctl payload/status parsing, mount major/minor, fake loop allocation, and explicit mount command. A privileged Ubuntu 24.04 integration test exercises the real kernel path from configure through detach.
+
+**Validation on this exact commit:**
+- `Validate standard`: success; 172 repository tests passed, 4 skipped.
+- `Probe Linux benchmark sandbox`: success on push and pull-request events.
+- The privileged ext4 helper suite passed, including the real loop configure/mount/unmount/detach test (29 tests).
+- Existing watchdog/ext4 persistence probes also passed.
+
+**Still open:** The primitives are not yet integrated into prepare/finalizer/watchdog/recovery as one locked lifecycle. Durable intent/reconciliation across crashes, lease lifecycle, freeze/snapshot/restore, path-race defenses, and full quota rollout remain unfinished. No workspace quota is enabled.
 
 **Still not implemented or not yet proven:**
 - The lifecycle-wide lock is infrastructure only. Prepare/finalizer/watchdog/recovery actors are not yet integrated to hold it across their external side effects.
