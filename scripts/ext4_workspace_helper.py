@@ -42,7 +42,10 @@ def journal_path(state_dir: Path, run_id: str) -> Path:
 
 
 def _open_state_dir(state_dir: Path) -> int:
-    path = Path(os.path.abspath(os.fspath(state_dir)))
+    raw_path = Path(state_dir)
+    if ".." in raw_path.parts:
+        raise ValueError("state directory path must not contain parent traversal")
+    path = Path(os.path.abspath(os.fspath(raw_path)))
     if path.is_symlink() or not path.is_dir() or path.resolve(strict=True) != path:
         raise ValueError("state directory must be a real directory")
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
