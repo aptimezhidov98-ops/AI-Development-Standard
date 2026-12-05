@@ -493,13 +493,13 @@ class FakeLeaseArmRunner:
                 return subprocess.CompletedProcess(
                     command, 0, stdout=load_state + "\n", stderr=""
                 )
-            if "set-property" in command:
-                expected = [
-                    self.session.read()["identity"]["lease"]["timer_unit"],
-                    "RemainAfterElapse=yes",
-                ]
-                if command[-2:] != expected:
-                    raise AssertionError("runtime timer-retention request is not journal-bound")
+            if "edit" in command:
+                expected_unit = self.session.read()["identity"]["lease"]["timer_unit"]
+                if (
+                    command[-1] != expected_unit
+                    or kwargs.get("input") != "[Timer]\\nRemainAfterElapse=yes\\n"
+                ):
+                    raise AssertionError("runtime timer-retention drop-in is not journal-bound")
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
             if "list-jobs" in command:
                 output = (
@@ -867,9 +867,10 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                 print("systemd lease timer diagnostic:", timer_diagnostic.stdout.strip())
                 subprocess.run(
                     [
-                        "/usr/bin/systemctl", "--system", "set-property", "--runtime",
-                        timer_unit, "RemainAfterElapse=yes",
+                        "/usr/bin/systemctl", "--system", "edit", "--runtime", "--stdin",
+                        timer_unit,
                     ],
+                    input="[Timer]\\nRemainAfterElapse=yes\\n",
                     check=True, text=True, capture_output=True, timeout=10,
                 )
                 diagnostic = subprocess.run(
