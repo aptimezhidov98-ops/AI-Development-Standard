@@ -307,7 +307,12 @@ def quiesce_candidate_scope(
     confirm inactivity and an empty or safely garbage-collected cgroup.
     """
     run_id = getattr(session, "_run_id", None)
-    if not isinstance(run_id, str) or not callable(getattr(session, "read", None)):
+    if (
+        not isinstance(run_id, str)
+        or not isinstance(getattr(session, "_dir_fd", None), int)
+        or not callable(getattr(session, "read", None))
+        or not callable(getattr(session, "transition", None))
+    ):
         raise ValueError("an active per-run LifecycleSession is required")
     journal = session.read()
     if (
@@ -331,6 +336,14 @@ def quiesce_candidate_scope(
     run_token = journal.get("run_token")
     if not isinstance(run_token, str):
         raise ValueError("candidate journal run token is invalid")
+    revision = journal.get("revision")
+    launch_revision = candidate_identity.get("launch_intent_revision")
+    if (
+        type(revision) is not int
+        or type(launch_revision) is not int
+        or launch_revision > revision
+    ):
+        raise ValueError("candidate launch intent revision is not present in the journal history")
 
     observed = inspect_candidate_scope(
         candidate_identity, run_id, run_token, cgroup_root, runner
