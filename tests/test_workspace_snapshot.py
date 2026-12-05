@@ -58,7 +58,7 @@ class WorkspaceSnapshotTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue((destination / name).is_symlink())
                 self.assertEqual(os.readlink(destination / name), os.readlink(self.source / name))
-        self.assertFalse((destination / "absolute-link").exists())
+        self.assertFalse((destination / "outside-secret.txt").exists())
         self.assertNotEqual(
             (destination / "absolute-link").readlink(),
             outside,
