@@ -54,7 +54,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             },
         }
 
-    def test_journal_is_created_atomically_as_schema_v2_with_shared_lock(self):
+    def test_journal_is_created_atomically_as_schema_v3_with_shared_lock(self):
         state = self.initial_record()
         path = helper.write_journal(self.state_dir, "run-1", state)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
@@ -596,7 +596,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         (sysfs_loop / "sizelimit").write_text(str(image_info["size"]), encoding="ascii")
         (sysfs_loop.parent / "dev").write_text("7:7", encoding="ascii")
         record = {
-            "schema_version": 2,
+            "schema_version": 3,
             "run_id": "run-reopen",
             "run_token": "b" * 64,
             "created_at": "2026-12-05T00:00:00+00:00",
@@ -687,7 +687,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         dev_root.mkdir()
         (dev_root / "loop7").write_bytes(b"")
         record = {
-            "schema_version": 2,
+            "schema_version": 3,
             "run_id": "run-reopen-mismatch",
             "run_token": "c" * 64,
             "created_at": "2026-12-05T00:00:00+00:00",
