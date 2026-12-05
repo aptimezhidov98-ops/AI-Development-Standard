@@ -767,8 +767,11 @@ def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
             env={**os.environ, "LC_ALL": "C", "SYSTEMD_EDITOR": editor},
         )
         if getattr(result, "returncode", 0) != 0:
-            error_text = getattr(result, "stderr", "")
-            if not isinstance(error_text, str):
+            error_text = (
+                str(getattr(result, "stdout", "") or "")
+                + str(getattr(result, "stderr", "") or "")
+            )
+            if not error_text:
                 error_text = "unknown systemctl edit failure"
             error_text = error_text.replace(lease["timer_unit"], "<timer-unit>")
             raise RuntimeError(
