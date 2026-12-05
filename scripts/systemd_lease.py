@@ -7,6 +7,7 @@ Legacy inspection and quiescence remain available for existing v5/v6 leases.
 from __future__ import annotations
 
 import os
+import shlex
 import re
 import subprocess
 import tempfile
@@ -591,6 +592,7 @@ def quiesce_systemd_lease(
 
 
 _SYSTEMD_RUN = "/usr/bin/systemd-run"
+_SCRIPT = "/usr/bin/script"
 _SYSTEMD_RUN_TIMEOUT_SECONDS = 15
 _MIN_LEASE_DELAY_SECONDS = 60
 _MAX_LEASE_DELAY_SECONDS = 7 * 24 * 60 * 60
@@ -748,9 +750,12 @@ def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
             source.write("[Timer]\nRemainAfterElapse=yes\n")
             source.flush()
             os.fsync(source.fileno())
-        command = [
+        edit_command = [
             _SYSTEMCTL, "--system", "edit", "--runtime",
             "--drop-in=retain-after-elapse.conf", lease["timer_unit"],
+        ]
+        command = [
+            _SCRIPT, "-q", "-e", "-c", shlex.join(edit_command), "/dev/null",
         ]
         editor = f"/bin/cp {source_path}"
         result = runner(
