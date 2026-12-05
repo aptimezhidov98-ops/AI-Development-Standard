@@ -7,10 +7,8 @@ Legacy inspection and quiescence remain available for existing v5/v6 leases.
 from __future__ import annotations
 
 import os
-import shlex
 import re
 import subprocess
-import tempfile
 
 
 _SYSTEMCTL = "/usr/bin/systemctl"
@@ -742,52 +740,6 @@ def assert_systemd_lease_available(
     return {"available": True, **observed}
 
 
-def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
-    """Install an exact runtime drop-in so the elapsed transient timer stays queryable."""
-    fd, source_path = tempfile.mkstemp(prefix=".watchdog-retain-timer-", dir="/tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as source:
-            source.write("[Timer]\nRemainAfterElapse=yes\n")
-            source.flush()
-            os.fsync(source.fileno())
-        edit_command = [
-            _SYSTEMCTL, "--system", "edit", "--runtime",
-            "--drop-in=retain-after-elapse.conf", lease["timer_unit"],
-        ]
-        command = [
-            _SCRIPT, "-q", "-e", "-c", shlex.join(edit_command), "/dev/null",
-        ]
-        editor = f"/bin/cp {source_path}"
-        result = runner(
-            command,
-            check=False,
-            text=True,
-            capture_output=True,
-            timeout=_COMMAND_TIMEOUT_SECONDS,
-            env={**os.environ, "LC_ALL": "C", "SYSTEMD_EDITOR": editor},
-        )
-        if getattr(result, "returncode", 0) != 0:
-            error_text = (
-                str(getattr(result, "stdout", "") or "")
-                + str(getattr(result, "stderr", "") or "")
-            )
-            if not error_text:
-                error_text = "unknown systemctl edit failure"
-            error_text = error_text.replace(lease["timer_unit"], "<timer-unit>")
-            raise RuntimeError(
-                "systemctl could not install the exact runtime timer drop-in: "
-                + error_text[:_MAX_OUTPUT]
-            )
-        output = getattr(result, "stdout", "")
-        if not isinstance(output, str) or len(output) > _MAX_OUTPUT:
-            raise ValueError("systemctl edit returned invalid or excessive output")
-    finally:
-        try:
-            os.unlink(source_path)
-        except FileNotFoundError:
-            pass
-
-
 def _invoke_systemd_run(
     lease: dict,
     executable: str,
@@ -804,6 +756,7 @@ def _invoke_systemd_run(
         "--quiet",
         f"--unit={base}",
         f"--timer-property=OnActiveSec={delay_seconds}s",
+        "--timer-property=RemainAfterElapse=yes",
         "--property=User=root",
         "--property=Group=root",
         "--property=RefuseManualStart=yes",
@@ -871,11 +824,8 @@ def reconcile_systemd_lease_arm(
     else:
         raise ValueError("watchdog lease is only partially present; leaving durable arm intent")
 
-    # Transient timers default to unloading after elapse on this path. Set
-    # the exact timer's runtime property before it can fire; readback below
-    # proves the setting actually took effect.
-    _retain_elapsed_timer(lease, runner=runner)
-
+    # RemainAfterElapse is set atomically with transient timer creation above;
+    # readback below proves the manager accepted the timer property.
     observation = inspect_systemd_lease(
         lease, run_id, executable, argv,
         runner=runner, require_timer_only_start=True,
