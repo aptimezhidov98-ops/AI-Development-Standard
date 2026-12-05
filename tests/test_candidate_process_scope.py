@@ -614,6 +614,7 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                     process.wait(timeout=5)
+                process.communicate(timeout=2)
 
 
 if __name__ == "__main__":
