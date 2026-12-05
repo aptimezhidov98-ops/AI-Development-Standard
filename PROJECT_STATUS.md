@@ -8,12 +8,12 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный HEAD: `ddea07e77dd830a6ecf6e34d548b469e52cf21b8`
+- Последний проверенный code HEAD: `712bf5e507738fdbb102068d60777af63aaedeb7`
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
-- На точном HEAD `ddea07e77dd830a6ecf6e34d548b469e52cf21b8` все PR-проверки завершились SUCCESS:
-  - Linux sandbox probe (PR): [47561047913](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47561047913)
-  - Validate standard (PR): [47561047886](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47561047886)
+- На точном code HEAD `712bf5e507738fdbb102068d60777af63aaedeb7` все PR-проверки завершились SUCCESS:
+  - Linux sandbox probe (PR): [47565817604](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47565817604)
+  - Validate standard (PR): [47565817602](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47565817602)
   - Windows finalization lock — SUCCESS в составе Validate standard.
 - На предыдущем HEAD `5f1ed4357657b2398a83a9c785e91d50953a4679` также успешно прошли Linux sandbox probe, Validate standard и Windows finalization lock.
 
@@ -72,6 +72,9 @@
 - `sandbox_backend.py` и `workspace_snapshot.py` пока не имеют production caller, но оба прямо предусмотрены документацией/планом как незавершённые интеграционные примитивы; удалять их как мусор нельзя. `candidate_scope.py` используется валидацией schema v6; `fixture_manifest.py` остаётся отдельной CLI-утилитой и имеет собственные тесты.
 - Проверка `scripts/validate_docs.py` и успешный CI подтверждают обязательные документы и локальные Markdown-ссылки. Документы SANDBOX-BACKEND-DESIGN, CANDIDATE-JOURNAL-SCHEMA-V6 и EXT4-WORKSPACE-RECOVERY-CONTRACT согласуются в главном: контракт/fake не является production backend, schema v6 не является агентным launcher, snapshot/restore и recovery actors остаются незавершёнными.
 - Найдено и устранено дублирование привилегированных CI-прогонов ext4/systemd. Остальные крупные файлы содержат значимую логику или adversarial tests; сокращать их только по размеру нельзя.
+- Проверены пересечения тестов runner/sandbox, systemd lease/process observer, workspace inventory/snapshot, journal v5/v6 и fixture manifest. Похожие проверки сохранены там, где они защищают разные границы или публичные API; подтверждённых безопасных массовых удалений тестов/fixtures не найдено.
+- Исправлен регрессионный тест detached descendant: прежний `start_new_session=True` делал последующий `setsid()` недостижимым; теперь тест подтверждает успешное создание новой сессии handshake-файлом и проверяет, что sandbox завершает потомка. На code HEAD `712bf5e` тест прошёл в полном наборе: 257 passed, 6 skipped.
+- Повторяющаяся в `load_config()` и `run_command()` проверка sandbox settings вынесена в общую `_validate_sandbox_settings()` с единым `_SANDBOX_LIMITS`. Обе точки входа продолжают выполнять проверку; диапазоны, значения по умолчанию и fail-closed поведение сохранены.
 - Аудит не завершён: остаётся проверить оставшиеся cross-module call sites и точечные потенциальные дубли в тестах/документации. Код, тесты, fixtures и исторические доказательства в ходе этого аудита не удалялись.
 
 ## Правило продолжения
