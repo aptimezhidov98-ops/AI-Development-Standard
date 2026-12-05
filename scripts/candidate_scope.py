@@ -11,6 +11,16 @@ _SCOPE_UNIT = re.compile(r"^[A-Za-z0-9:_.@-]+\.scope$")
 _SYSTEMD_UNIT_NAME_MAX_BYTES = 255
 
 
+def candidate_scope_description(run_id: str, run_token: str) -> str:
+    """Derive a second ownership marker for the transient systemd scope."""
+    candidate_scope_unit(run_id, run_token)
+    return (
+        "AI Development Standard candidate "
+        + "run_id=" + run_id
+        + " run_token=" + run_token
+    )
+
+
 def candidate_scope_control_group(run_id: str, run_token: str) -> str:
     """Derive the exact cgroup-v2 path used by controller-owned candidate scopes.
 
