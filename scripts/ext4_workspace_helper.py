@@ -21,15 +21,30 @@ from contextlib import contextmanager
 
 
 _STATES = (
+    "image_create_intent",
     "image_created",
+    "filesystem_format_intent",
     "filesystem_formatted",
+    "loop_attach_intent",
+    "loop_attached",
+    "mount_intent",
     "mounted",
     "lease_armed",
+    "lease_stop_intent",
+    "lease_stopped",
+    "freeze_intent",
     "frozen",
     "snapshot_copying",
     "snapshot_verified",
+    "unmount_intent",
     "unmounted",
+    "loop_detach_intent",
+    "loop_detached",
+    "restore_displace_intent",
+    "workspace_displaced",
+    "restore_publish_intent",
     "workspace_restored",
+    "cleanup_intent",
     "complete",
     "blocked",
 )
@@ -70,15 +85,114 @@ def _open_state_dir(state_dir: Path) -> int:
         raise
 
 
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _require_exact_keys(value: dict, keys: set, label: str) -> None:
+    if not isinstance(value, dict) or set(value) != keys:
+        raise ValueError(f"invalid {label} fields")
+
+
+def _validate_identity(identity: dict, lifecycle_state: str) -> None:
+    _require_exact_keys(
+        identity,
+        {"workspace", "image", "loop", "mount", "lease", "snapshot", "displaced"},
+        "journal identity",
+    )
+    workspace = identity["workspace"]
+    _require_exact_keys(workspace, {"path", "parent_device", "parent_inode"}, "workspace identity")
+    if not isinstance(workspace["path"], str) or not workspace["path"].startswith("/"):
+        raise ValueError("invalid workspace path")
+    if not _is_int(workspace["parent_device"]) or not _is_int(workspace["parent_inode"]):
+        raise ValueError("invalid workspace parent identity")
+
+    image = identity["image"]
+    _require_exact_keys(
+        image,
+        {"path", "parent_device", "parent_inode", "device", "inode", "size", "byte_limit", "inode_limit"},
+        "image identity",
+    )
+    if not isinstance(image["path"], str) or not image["path"].startswith("/"):
+        raise ValueError("invalid image path")
+    for key in ("parent_device", "parent_inode", "byte_limit", "inode_limit"):
+        if not _is_int(image[key]) or (key in {"byte_limit", "inode_limit"} and image[key] == 0):
+            raise ValueError("invalid image identity bounds")
+    for key in ("device", "inode", "size"):
+        if image[key] is not None and not _is_int(image[key]):
+            raise ValueError("invalid observed image identity")
+    observed_image = all(image[key] is not None for key in ("device", "inode", "size"))
+    partial_image = any(image[key] is not None for key in ("device", "inode", "size"))
+    if partial_image and not observed_image:
+        raise ValueError("image identity observation must be complete")
+    if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX["image_created"] and not observed_image:
+        raise ValueError("image identity is required after image_created")
+    if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
+        raise ValueError("image identity cannot be observed before image_created")
+
+    optional_objects = {
+        "loop": {"path", "major", "minor", "backing_device", "backing_inode", "offset", "size_limit"},
+        "mount": {"mount_id", "target", "filesystem", "source", "major", "minor"},
+        "lease": {"unit"},
+        "snapshot": {"path", "device", "inode"},
+        "displaced": {"path", "device", "inode"},
+    }
+    required_states = {
+        "loop": "loop_attached",
+        "mount": "mounted",
+        "lease": "lease_armed",
+        "snapshot": "snapshot_verified",
+        "displaced": "workspace_displaced",
+    }
+    for category, keys in optional_objects.items():
+        value = identity[category]
+        if value is not None:
+            _require_exact_keys(value, keys, f"{category} identity")
+            if category in {"loop", "mount"}:
+                for key in ({"major", "minor", "backing_device", "backing_inode", "offset", "size_limit"} if category == "loop" else {"major", "minor"}):
+                    if not _is_int(value[key]):
+                        raise ValueError(f"invalid {category} identity number")
+            if category in {"snapshot", "displaced"}:
+                if not isinstance(value["path"], str) or not value["path"].startswith("/") or not _is_int(value["device"]) or not _is_int(value["inode"]):
+                    raise ValueError(f"invalid {category} identity")
+            if category == "mount":
+                if not isinstance(value["mount_id"], str) or not value["mount_id"].isdigit():
+                    raise ValueError("invalid mount identity")
+                if not all(isinstance(value[key], str) and value[key] for key in ("target", "filesystem", "source")):
+                    raise ValueError("invalid mount identity strings")
+            if category == "loop":
+                if not isinstance(value["path"], str) or not value["path"].startswith("/dev/loop"):
+                    raise ValueError("invalid loop device path")
+            if category == "lease" and (not isinstance(value["unit"], str) or not value["unit"]):
+                raise ValueError("invalid lease identity")
+        if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX[required_states[category]] and value is None:
+            raise ValueError(f"{category} identity is required after {required_states[category]}")
+
+
 def _validate_journal(state: dict) -> None:
-    if not isinstance(state, dict) or state.get("schema_version") != 1:
+    keys = {"schema_version", "run_id", "run_token", "created_at", "state", "revision", "identity"}
+    _require_exact_keys(state, keys, "journal")
+    if state["schema_version"] != 2:
         raise ValueError("unsupported journal schema")
-    token = state.get("run_token")
+    if not isinstance(state["run_id"], str) or not _RUN_ID.fullmatch(state["run_id"]) or state["run_id"] in {".", ".."}:
+        raise ValueError("invalid journal run identifier")
+    token = state["run_token"]
     if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
         raise ValueError("invalid run token")
-    if state.get("state") not in _STATE_INDEX:
+    if not isinstance(state["created_at"], str) or not state["created_at"]:
+        raise ValueError("invalid journal creation timestamp")
+    try:
+        from datetime import datetime
+        datetime.fromisoformat(state["created_at"].replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ValueError("invalid journal creation timestamp") from error
+    if state["state"] not in _STATE_INDEX:
         raise ValueError("invalid journal lifecycle state")
-
+    if not _is_int(state["revision"]):
+        raise ValueError("invalid journal revision")
+    if not isinstance(state["identity"], dict):
+        raise ValueError("invalid journal identity")
+    _validate_identity(state["identity"], state["state"])
 
 
 def _create_unique_temp(dir_fd: int, prefix: str) -> tuple[str, int]:
@@ -93,19 +207,85 @@ def _create_unique_temp(dir_fd: int, prefix: str) -> tuple[str, int]:
         return name, fd
     raise FileExistsError("could not allocate a unique journal temporary file")
 
-def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
-    _validate_journal(state)
-    name = journal_path(state_dir, run_id).name
+
+def _open_run_lock(dir_fd: int, run_id: str) -> int:
+    name = "." + run_id + ".lock"
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(name, flags | os.O_EXCL, 0o600, dir_fd=dir_fd)
+    except FileExistsError:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    else:
+        os.fsync(dir_fd)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o077:
+        os.close(fd)
+        raise ValueError("run lock must be a private, singly-linked regular file")
+    if os.geteuid() == 0 and info.st_uid != 0:
+        os.close(fd)
+        raise ValueError("run lock must be root-owned")
+    return fd
+
+
+@contextmanager
+def run_lock(state_dir: Path, run_id: str, blocking: bool = True):
+    """Acquire the stable per-run lock stored inside the protected state directory."""
+    journal_path(state_dir, run_id)  # validate run_id before deriving the lock name
     dir_fd = _open_state_dir(state_dir)
+    lock_fd = None
+    try:
+        lock_fd = _open_run_lock(dir_fd, run_id)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        yield lock_fd
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        os.close(dir_fd)
+
+
+def _read_journal_at(dir_fd: int, run_id: str) -> dict:
+    name = run_id + ".json"
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077 or info.st_nlink != 1:
+            raise ValueError("journal must be a private singly-linked regular file")
+        if os.geteuid() == 0 and info.st_uid != 0:
+            raise ValueError("journal must be root-owned")
+        chunks = []
+        while True:
+            block = os.read(fd, 65536)
+            if not block:
+                break
+            chunks.append(block)
+        state = json.loads(b"".join(chunks))
+    finally:
+        os.close(fd)
+    _validate_journal(state)
+    if state["run_id"] != run_id:
+        raise ValueError("journal run identifier does not match its filename")
+    return state
+
+
+def read_journal(state_dir: Path, run_id: str) -> dict:
+    journal_path(state_dir, run_id)
+    dir_fd = _open_state_dir(state_dir)
+    try:
+        return _read_journal_at(dir_fd, run_id)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ValueError("corrupt journal") from error
+    finally:
+        os.close(dir_fd)
+
+
+def _write_journal_locked(dir_fd: int, run_id: str, state: dict, initial: bool = False) -> None:
+    _validate_journal(state)
+    if state["run_id"] != run_id:
+        raise ValueError("journal run identifier does not match its filename")
+    name = run_id + ".json"
     temp_name = None
     try:
-        try:
-            os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError("journal already exists")
-        temp_name, fd = _create_unique_temp(dir_fd, "." + name + ".tmp-")
+        temp_name, fd = _create_unique_temp(dir_fd, "." + name + (".tmp-" if initial else ".update-"))
         try:
             payload = (json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n").encode()
             view = memoryview(payload)
@@ -117,123 +297,99 @@ def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
             os.fsync(fd)
         finally:
             os.close(fd)
-        # link() publishes the fully fsynced inode atomically and fails if
-        # another entry already occupies the journal name. rename() would
-        # silently replace that entry after the earlier absence check.
-        os.link(
-            temp_name, name,
-            src_dir_fd=dir_fd, dst_dir_fd=dir_fd,
-            follow_symlinks=False,
-        )
-        os.unlink(temp_name, dir_fd=dir_fd)
+        if initial:
+            os.link(temp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
+            os.unlink(temp_name, dir_fd=dir_fd)
+        else:
+            os.replace(temp_name, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        temp_name = None
         os.fsync(dir_fd)
-    except BaseException:
+    finally:
         if temp_name is not None:
             try:
                 os.unlink(temp_name, dir_fd=dir_fd)
             except OSError:
                 pass
-        raise
-    finally:
-        os.close(dir_fd)
-    return Path(state_dir) / name
 
 
-def read_journal(state_dir: Path, run_id: str) -> dict:
-    name = journal_path(state_dir, run_id).name
-    dir_fd = _open_state_dir(state_dir)
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), dir_fd=dir_fd)
+def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
+    """Create the initial schema-v2 journal under the same lock used by all actors."""
+    journal_path(state_dir, run_id)
+    _validate_journal(state)
+    if state["run_id"] != run_id or state["state"] != "image_create_intent" or state["revision"] != 0:
+        raise ValueError("initial journal must start at image_create_intent with revision zero")
+    with run_lock(state_dir, run_id):
+        dir_fd = _open_state_dir(state_dir)
         try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
-                raise ValueError("journal must be a private regular file")
-            if os.geteuid() == 0 and info.st_uid != 0:
-                raise ValueError("journal must be root-owned")
-            chunks = []
-            while True:
-                block = os.read(fd, 65536)
-                if not block:
-                    break
-                chunks.append(block)
-            state = json.loads(b"".join(chunks))
+            _write_journal_locked(dir_fd, run_id, state, initial=True)
         finally:
-            os.close(fd)
-        _validate_journal(state)
-        return state
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise ValueError("corrupt journal") from error
-    finally:
-        os.close(dir_fd)
+            os.close(dir_fd)
+    return journal_path(state_dir, run_id)
 
 
-@contextmanager
-def _journal_update_lock(dir_fd: int, run_id: str):
-    """Serialize journal read-modify-replace transactions for one run."""
-    name = "." + run_id + ".lock"
-    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
-            raise ValueError("journal lock must be a private regular file")
-        if os.geteuid() == 0 and info.st_uid != 0:
-            raise ValueError("journal lock must be root-owned")
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(fd)
+def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
+    if not isinstance(updates, dict) or not updates:
+        raise ValueError("identity updates must be a non-empty mapping")
+    allowed_stage = {
+        "image": "image_created",
+        "loop": "loop_attached",
+        "mount": "mounted",
+        "lease": "lease_armed",
+        "snapshot": "snapshot_verified",
+        "displaced": "workspace_displaced",
+    }
+    if set(updates) - set(allowed_stage):
+        raise ValueError("unknown identity category")
+    merged = json.loads(json.dumps(current))
+    for category, value in updates.items():
+        if new_state != allowed_stage[category]:
+            raise ValueError(f"{category} identity can only be recorded at {allowed_stage[category]}")
+        existing = merged[category]
+        if category == "image":
+            if existing["device"] is not None or existing["inode"] is not None or existing["size"] is not None:
+                raise ValueError("image identity is write-once")
+            if not isinstance(value, dict) or set(value) != {"device", "inode", "size"}:
+                raise ValueError("image observation must contain device, inode, and size")
+            merged[category].update(value)
+        else:
+            if existing is not None:
+                raise ValueError(f"{category} identity is write-once")
+            merged[category] = value
+    return merged
 
 
-def update_journal(state_dir: Path, run_id: str, changes: dict) -> dict:
-    if not isinstance(changes, dict):
-        raise TypeError("journal changes must be a mapping")
-    path = journal_path(state_dir, run_id)
-    dir_fd = _open_state_dir(state_dir)
-    temp_name = None
-    try:
-        with _journal_update_lock(dir_fd, run_id):
-            # Read only after taking the lock: otherwise concurrent updates
-            # could both derive their replacement from the same stale record.
-            current = read_journal(state_dir, run_id)
-            if "schema_version" in changes and changes["schema_version"] != current["schema_version"]:
-                raise ValueError("journal schema version is immutable")
-            if "run_token" in changes and changes["run_token"] != current["run_token"]:
-                raise ValueError("journal run token is immutable")
+def transition_journal(
+    state_dir: Path,
+    run_id: str,
+    expected_state: str,
+    new_state: str,
+    identity_updates: dict | None = None,
+    blocking: bool = False,
+) -> dict:
+    """Perform one compare-and-transition under the lifecycle-wide per-run lock."""
+    journal_path(state_dir, run_id)
+    if expected_state not in _STATE_INDEX or new_state not in _STATE_INDEX:
+        raise ValueError("unknown lifecycle state")
+    with run_lock(state_dir, run_id, blocking=blocking):
+        dir_fd = _open_state_dir(state_dir)
+        try:
+            current = _read_journal_at(dir_fd, run_id)
+            if current["state"] != expected_state:
+                raise ValueError("journal state changed; expected state mismatch")
+            if expected_state in {"complete", "blocked"}:
+                raise ValueError("terminal journal state cannot transition")
+            if new_state != "blocked" and _STATE_INDEX[new_state] != _STATE_INDEX[expected_state] + 1:
+                raise ValueError("invalid lifecycle transition")
             updated = dict(current)
-            updated.update(changes)
+            updated["state"] = new_state
+            updated["revision"] = current["revision"] + 1
+            if identity_updates is not None:
+                updated["identity"] = _merge_identity(current["identity"], identity_updates, new_state)
             _validate_journal(updated)
-            old_state = current["state"]
-            new_state = updated["state"]
-            if new_state != old_state:
-                if old_state in {"blocked", "complete"}:
-                    raise ValueError("invalid lifecycle transition from terminal state")
-                if new_state != "blocked" and _STATE_INDEX[new_state] != _STATE_INDEX[old_state] + 1:
-                    raise ValueError("invalid lifecycle transition")
-            temp_name, fd = _create_unique_temp(dir_fd, "." + path.name + ".update-")
-            try:
-                payload = (json.dumps(updated, sort_keys=True, separators=(",", ":")) + "\n").encode()
-                view = memoryview(payload)
-                while view:
-                    written = os.write(fd, view)
-                    if written <= 0:
-                        raise OSError("short journal write")
-                    view = view[written:]
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            os.replace(temp_name, path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            temp_name = None
-            os.fsync(dir_fd)
-    finally:
-        if temp_name is not None:
-            try:
-                os.unlink(temp_name, dir_fd=dir_fd)
-            except OSError:
-                pass
-        os.close(dir_fd)
-    return updated
-
+            _write_journal_locked(dir_fd, run_id, updated)
+            return updated
+        finally:
+            os.close(dir_fd)
 
 def verify_mount_identity(mountinfo: str, record: dict) -> dict:
     matches = []
@@ -321,24 +477,6 @@ def verify_image_identity(image: Path, expected: dict) -> None:
     if any(actual.get(key) != expected.get(key) for key in ("device", "inode", "size")):
         raise ValueError("backing image identity changed")
 
-
-@contextmanager
-def run_lock(lock_path: Path, blocking: bool = True):
-    path = Path(lock_path)
-    if path.is_symlink():
-        raise ValueError("lock path must not be a symlink")
-    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
-    fd = os.open(path, flags, 0o600)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) & 0o077:
-            raise ValueError("lock must be a private regular file")
-        if os.geteuid() == 0 and info.st_uid != 0:
-            raise ValueError("lock must be root-owned")
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        yield fd
-    finally:
-        os.close(fd)
 
 
 def _run(command: list[str], runner=subprocess.run, pass_fds: tuple[int, ...] = ()):

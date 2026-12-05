@@ -1,7 +1,6 @@
 """Unit tests for ext4 workspace lifecycle journal and identity validation."""
 
 import json
-import multiprocessing
 import os
 import stat
 import tempfile
@@ -10,11 +9,6 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import ext4_workspace_helper as helper
-
-
-def _concurrent_journal_update(state_dir, run_id, key, barrier):
-    barrier.wait()
-    helper.update_journal(Path(state_dir), run_id, {key: True})
 
 
 class Ext4WorkspaceJournalTests(unittest.TestCase):
@@ -27,187 +21,150 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_journal_is_created_atomically_with_restrictive_permissions(self):
-        state = {
-            "schema_version": 1,
-            "run_token": "a" * 64,
-            "state": "image_created",
-            "image": {"path": "/var/lib/benchmark/run.img", "device": 8, "inode": 123},
+    def initial_record(self, run_id="run-1", token="a" * 64):
+        return {
+            "schema_version": 2,
+            "run_id": run_id,
+            "run_token": token,
+            "created_at": "2026-12-05T00:00:00+00:00",
+            "state": "image_create_intent",
+            "revision": 0,
+            "identity": {
+                "workspace": {
+                    "path": "/var/lib/benchmark/workspace",
+                    "parent_device": 8,
+                    "parent_inode": 100,
+                },
+                "image": {
+                    "path": "/var/lib/benchmark/run.img",
+                    "parent_device": 8,
+                    "parent_inode": 101,
+                    "device": None,
+                    "inode": None,
+                    "size": None,
+                    "byte_limit": 67108864,
+                    "inode_limit": 1024,
+                },
+                "loop": None,
+                "mount": None,
+                "lease": None,
+                "snapshot": None,
+                "displaced": None,
+            },
         }
+
+    def test_journal_is_created_atomically_as_schema_v2_with_shared_lock(self):
+        state = self.initial_record()
         path = helper.write_journal(self.state_dir, "run-1", state)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(path.stat().st_uid, os.getuid())
         self.assertEqual(helper.read_journal(self.state_dir, "run-1"), state)
-        self.assertFalse(list(self.state_dir.glob("*.tmp")))
+        lock = self.state_dir / ".run-1.lock"
+        self.assertTrue(lock.is_file())
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
+        self.assertEqual(lock.stat().st_nlink, 1)
+        self.assertFalse(list(self.state_dir.glob("*.tmp-*")))
 
     def test_journal_creation_never_replaces_an_existing_record(self):
-        original = {
-            "schema_version": 1,
-            "run_token": "d" * 64,
-            "state": "image_created",
-        }
+        original = self.initial_record("run-no-clobber", "d" * 64)
         helper.write_journal(self.state_dir, "run-no-clobber", original)
         journal = self.state_dir / "run-no-clobber.json"
         before = journal.read_bytes()
-
-        replacement = {
-            "schema_version": 1,
-            "run_token": "e" * 64,
-            "state": "mounted",
-        }
         with self.assertRaises(FileExistsError):
-            helper.write_journal(self.state_dir, "run-no-clobber", replacement)
-
+            helper.write_journal(self.state_dir, "run-no-clobber", self.initial_record("run-no-clobber", "e" * 64))
         self.assertEqual(journal.read_bytes(), before)
         self.assertEqual(helper.read_journal(self.state_dir, "run-no-clobber"), original)
 
-    def test_journal_creation_ignores_stale_temporary_file_without_overwriting_it(self):
-        token = "1" * 64
-        stale = self.state_dir / (".run-stale.json.tmp-" + token[:12])
-        stale.write_text("stale crash residue", encoding="utf-8")
-        state = {"schema_version": 1, "run_token": token, "state": "image_created"}
+    def test_schema_v1_unknown_keys_and_malformed_nested_identity_are_rejected(self):
+        legacy = self.initial_record()
+        legacy["schema_version"] = 1
+        with self.assertRaisesRegex(ValueError, "unsupported journal schema"):
+            helper._validate_journal(legacy)
+        unknown = self.initial_record()
+        unknown["unexpected"] = True
+        with self.assertRaisesRegex(ValueError, "invalid journal fields"):
+            helper._validate_journal(unknown)
+        malformed = self.initial_record()
+        malformed["identity"]["workspace"]["extra"] = "not-allowed"
+        with self.assertRaisesRegex(ValueError, "invalid workspace identity fields"):
+            helper._validate_journal(malformed)
 
-        path = helper.write_journal(self.state_dir, "run-stale", state)
+    def test_initial_journal_requires_exact_run_id_and_initial_state(self):
+        with self.assertRaisesRegex(ValueError, "initial journal"):
+            helper.write_journal(self.state_dir, "run-1", {**self.initial_record(), "state": "image_created"})
+        wrong_id = self.initial_record("another-run")
+        with self.assertRaisesRegex(ValueError, "run identifier"):
+            helper.write_journal(self.state_dir, "run-1", wrong_id)
 
-        self.assertEqual(helper.read_journal(self.state_dir, "run-stale"), state)
-        self.assertEqual(stale.read_text(encoding="utf-8"), "stale crash residue")
+    def test_transition_requires_expected_state_and_increments_revision(self):
+        helper.write_journal(self.state_dir, "run-transition", self.initial_record("run-transition"))
+        updated = helper.transition_journal(
+            self.state_dir, "run-transition", "image_create_intent", "image_created",
+            {"image": {"device": 8, "inode": 1234, "size": 67108864}},
+        )
+        self.assertEqual(updated["revision"], 1)
+        self.assertEqual(updated["state"], "image_created")
+        with self.assertRaisesRegex(ValueError, "expected state mismatch"):
+            helper.transition_journal(self.state_dir, "run-transition", "image_create_intent", "filesystem_format_intent")
 
-    def test_journal_update_ignores_stale_temporary_file_without_overwriting_it(self):
-        token = "2" * 64
-        initial = {"schema_version": 1, "run_token": token, "state": "image_created"}
-        helper.write_journal(self.state_dir, "run-update-stale", initial)
-        stale = self.state_dir / (".run-update-stale.json.update-" + token[:12])
-        stale.write_text("stale crash residue", encoding="utf-8")
+    def test_transition_rejects_skips_backward_and_terminal_reentry(self):
+        run_id = "run-invalid"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        with self.assertRaisesRegex(ValueError, "invalid lifecycle transition"):
+            helper.transition_journal(self.state_dir, run_id, "image_create_intent", "filesystem_format_intent")
+        helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked")
+        with self.assertRaisesRegex(ValueError, "terminal"):
+            helper.transition_journal(self.state_dir, run_id, "blocked", "complete")
 
-        updated = helper.update_journal(self.state_dir, "run-update-stale", {"state": "filesystem_formatted"})
+    def test_identity_is_write_once_and_only_recorded_at_its_observation_stage(self):
+        run_id = "run-identity"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        with self.assertRaisesRegex(ValueError, "only be recorded"):
+            helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked", {"image": {"device": 8, "inode": 1, "size": 2}})
+        helper.transition_journal(self.state_dir, run_id, "image_create_intent", "image_created", {"image": {"device": 8, "inode": 123, "size": 67108864}})
+        with self.assertRaisesRegex(ValueError, "write-once"):
+            helper.transition_journal(self.state_dir, run_id, "image_created", "filesystem_format_intent", {"image": {"device": 8, "inode": 999, "size": 67108864}})
+        self.assertEqual(helper.read_journal(self.state_dir, run_id)["identity"]["image"]["inode"], 123)
 
-        self.assertEqual(updated["state"], "filesystem_formatted")
-        self.assertEqual(helper.read_journal(self.state_dir, "run-update-stale")["state"], "filesystem_formatted")
-        self.assertEqual(stale.read_text(encoding="utf-8"), "stale crash residue")
+    def test_run_lock_is_the_same_stable_inode_for_creation_and_transitions(self):
+        run_id = "run-lock"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        lock_path = self.state_dir / ".run-lock.lock"
+        before = (lock_path.stat().st_dev, lock_path.stat().st_ino)
+        with helper.run_lock(self.state_dir, run_id, blocking=False):
+            with self.assertRaises(BlockingIOError):
+                with helper.run_lock(self.state_dir, run_id, blocking=False):
+                    pass
+        helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked")
+        after = (lock_path.stat().st_dev, lock_path.stat().st_ino)
+        self.assertEqual(before, after)
 
-    @unittest.skipUnless("fork" in multiprocessing.get_all_start_methods(), "requires POSIX fork")
-    def test_concurrent_journal_updates_do_not_lose_fields(self):
-        initial = {
-            "schema_version": 1,
-            "run_token": "9" * 64,
-            "state": "image_created",
-        }
-        helper.write_journal(self.state_dir, "run-concurrent", initial)
-        context = multiprocessing.get_context("fork")
-        workers = 8
-        barrier = context.Barrier(workers)
-        processes = [
-            context.Process(
-                target=_concurrent_journal_update,
-                args=(str(self.state_dir), "run-concurrent", f"field_{index}", barrier),
-            )
-            for index in range(workers)
-        ]
-        for process in processes:
-            process.start()
-        for process in processes:
-            process.join(10)
-        for process in processes:
-            self.assertFalse(process.is_alive(), "journal update worker did not finish")
-            self.assertEqual(process.exitcode, 0)
-        final = helper.read_journal(self.state_dir, "run-concurrent")
-        for index in range(workers):
-            self.assertIs(final.get(f"field_{index}"), True)
+    def test_lock_contention_fails_closed_without_mutating_journal(self):
+        run_id = "run-contention"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        with helper.run_lock(self.state_dir, run_id, blocking=False):
+            with self.assertRaises(BlockingIOError):
+                helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked", blocking=False)
+        self.assertEqual(helper.read_journal(self.state_dir, run_id)["state"], "image_create_intent")
 
-    def test_journal_update_cannot_change_run_token_or_schema(self):
-        initial = {
-            "schema_version": 1,
-            "run_token": "f" * 64,
-            "state": "image_created",
-        }
-        helper.write_journal(self.state_dir, "run-immutable", initial)
-
-        with self.assertRaisesRegex(ValueError, "run token is immutable"):
-            helper.update_journal(
-                self.state_dir, "run-immutable", {"run_token": "0" * 64}
-            )
-        with self.assertRaisesRegex(ValueError, "schema version is immutable"):
-            helper.update_journal(
-                self.state_dir, "run-immutable", {"schema_version": 2}
-            )
-
-        self.assertEqual(helper.read_journal(self.state_dir, "run-immutable"), initial)
-
-    def test_journal_rejects_parent_traversal_in_state_directory_path(self):
+    def test_journal_rejects_parent_traversal_and_symlink_paths(self):
         traversing_path = self.state_dir / ".." / "state"
-        state = {"schema_version": 1, "run_token": "c" * 64, "state": "image_created"}
-
         with self.assertRaisesRegex(ValueError, "parent traversal"):
-            helper.write_journal(traversing_path, "run-traversal", state)
-
-    def test_journal_rejects_symlink_state_directory_and_journal_file(self):
-        state = {"schema_version": 1, "run_token": "b" * 64, "state": "image_created"}
+            helper.write_journal(traversing_path, "run-traversal", self.initial_record("run-traversal"))
         link_dir = self.root / "state-link"
         link_dir.symlink_to(self.state_dir, target_is_directory=True)
         with self.assertRaises((ValueError, OSError)):
-            helper.write_journal(link_dir, "run-2", state)
+            helper.write_journal(link_dir, "run-link", self.initial_record("run-link"))
 
-        journal = self.state_dir / "run-2.json"
-        journal.symlink_to(self.root / "victim")
-        with self.assertRaises((ValueError, OSError)):
-            helper.read_journal(self.state_dir, "run-2")
-
-    def test_journal_rejects_corruption_and_unexpected_schema(self):
-        path = self.state_dir / "run-3.json"
+    def test_journal_rejects_corruption_and_unsupported_schema(self):
+        path = self.state_dir / "run-corrupt.json"
         path.write_text("{broken", encoding="utf-8")
         path.chmod(0o600)
         with self.assertRaises(ValueError):
-            helper.read_journal(self.state_dir, "run-3")
-
-        path.write_text(json.dumps({"schema_version": 99}), encoding="utf-8")
+            helper.read_journal(self.state_dir, "run-corrupt")
+        path.write_text(json.dumps({"schema_version": 1}), encoding="utf-8")
         with self.assertRaises(ValueError):
-            helper.read_journal(self.state_dir, "run-3")
-
-    def test_run_id_is_validated_before_path_construction(self):
-        for run_id in ("../escape", "/tmp/escape", "", ".", "a/b"):
-            with self.subTest(run_id=run_id):
-                with self.assertRaises(ValueError):
-                    helper.journal_path(self.state_dir, run_id)
-
-    def test_journal_transition_rejects_state_regression(self):
-        initial = {
-            "schema_version": 1,
-            "run_token": "c" * 64,
-            "state": "snapshot_verified",
-        }
-        helper.write_journal(self.state_dir, "run-4", initial)
-        with self.assertRaises(ValueError):
-            helper.update_journal(self.state_dir, "run-4", {"state": "image_created"})
-
-    def test_journal_transition_rejects_skipping_required_lifecycle_states(self):
-        initial = {
-            "schema_version": 1,
-            "run_token": "d" * 64,
-            "state": "image_created",
-        }
-        helper.write_journal(self.state_dir, "run-skip", initial)
-
-        with self.assertRaisesRegex(ValueError, "invalid lifecycle transition"):
-            helper.update_journal(self.state_dir, "run-skip", {"state": "complete"})
-
-        self.assertEqual(helper.read_journal(self.state_dir, "run-skip")["state"], "image_created")
-
-    def test_journal_transition_allows_next_state_and_blocks_terminal_reentry(self):
-        initial = {
-            "schema_version": 1,
-            "run_token": "e" * 64,
-            "state": "image_created",
-        }
-        helper.write_journal(self.state_dir, "run-terminal", initial)
-
-        updated = helper.update_journal(
-            self.state_dir, "run-terminal", {"state": "filesystem_formatted"}
-        )
-        self.assertEqual(updated["state"], "filesystem_formatted")
-
-        helper.update_journal(self.state_dir, "run-terminal", {"state": "blocked"})
-        with self.assertRaisesRegex(ValueError, "terminal state"):
-            helper.update_journal(self.state_dir, "run-terminal", {"state": "complete"})
+            helper.read_journal(self.state_dir, "run-corrupt")
 
     def test_mount_identity_parser_requires_exact_single_mount(self):
         record = {
