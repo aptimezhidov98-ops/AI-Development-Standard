@@ -560,9 +560,9 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                     image, target, {"image": expected}, attachment,
                     runner=runner, mountinfo_path=mountinfo,
                 )
-            self.assertEqual(commands[0][3], "nodev,nosuid")
-            self.assertEqual(commands[0][4], "/dev/loop7")
-            self.assertNotIn("loop", commands[0][3])
+            self.assertEqual(commands[0][2], "nodev,nosuid")
+            self.assertEqual(commands[0][3], "/dev/loop7")
+            self.assertNotIn("loop", commands[0][2])
             self.assertEqual((mounted["major"], mounted["minor"]), (7, 7))
         finally:
             attachment.close()
