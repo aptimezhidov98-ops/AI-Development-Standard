@@ -602,7 +602,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 open_fn=fake_open, fstat_fn=fake_fstat, ioctl_fn=fake_ioctl,
             )
         try:
-            self.assertEqual(attachment.path, str(loop_node))
+            self.assertEqual(attachment.path, "/dev/loop7")
             self.assertEqual(attachment.journal_identity(), record["identity"]["loop"])
             self.assertIsNotNone(os.fstat(attachment.fd))
         finally:
