@@ -129,7 +129,9 @@ def inspect_cgroup_v2_process_scope(
     if (
         not isinstance(timer_unit, str) or not timer_unit.endswith(".timer")
         or not isinstance(service_unit, str) or not service_unit.endswith(".service")
-        or timer.get("load_state") != "loaded"
+        or timer.get("load_state") != "loaded" and not (
+            pre_stop_verified and timer.get("load_state") == "not-rechecked"
+        )
         or service_load_state != "loaded" and not (
             pre_stop_verified and service_load_state == "not-rechecked"
         )
