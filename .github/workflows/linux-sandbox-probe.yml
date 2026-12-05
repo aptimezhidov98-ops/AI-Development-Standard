@@ -6,7 +6,6 @@ on:
       - ".github/workflows/linux-sandbox-probe.yml"
       - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
       - "docs/benchmark-runs/GENERIC-RUNNER.md"
-      - "PROJECT_STATUS.md"
       - "examples/benchmark-profiles/*.json"
       - "scripts/agent_benchmark_generic.py"
       - "scripts/workspace_snapshot.py"
