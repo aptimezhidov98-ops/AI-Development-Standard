@@ -311,7 +311,7 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
         )
         if type(generation["generation"]) is not int or generation["generation"] != index:
             raise ValueError("mount generations must be contiguous and append-only")
-        if not isinstance(generation["mount_id"], str) or not generation["mount_id"].isdigit():
+        if not isinstance(generation["mount_id"], str) or not re.fullmatch(r"[1-9][0-9]*", generation["mount_id"]):
             raise ValueError("invalid mount generation ID")
         if generation["mount_id"] in seen_mount_ids:
             raise ValueError("mount generation IDs must be unique")
@@ -360,7 +360,7 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
                 if not _is_canonical_absolute_path(value["path"]) or not _is_int(value["device"]) or not _is_int(value["inode"]):
                     raise ValueError(f"invalid {category} identity")
             if category == "mount":
-                if not isinstance(value["mount_id"], str) or not value["mount_id"].isdigit():
+                if not isinstance(value["mount_id"], str) or not re.fullmatch(r"[1-9][0-9]*", value["mount_id"]):
                     raise ValueError("invalid mount identity")
                 if not all(isinstance(value[key], str) and value[key] for key in ("target", "filesystem", "source")):
                     raise ValueError("invalid mount identity strings")
@@ -419,7 +419,7 @@ def _validate_journal(state: dict) -> None:
         datetime.fromisoformat(state["created_at"].replace("Z", "+00:00"))
     except ValueError as error:
         raise ValueError("invalid journal creation timestamp") from error
-    if state["state"] not in _STATES_SET:
+    if not isinstance(state["state"], str) or state["state"] not in _STATES_SET:
         raise ValueError("invalid journal lifecycle state")
     if not _is_int(state["revision"]):
         raise ValueError("invalid journal revision")
