@@ -159,3 +159,69 @@ The stage is complete only when all steps are verified. Until then:
 - no remount/recovery actor is claimed;
 - `recovery_required` cannot be treated as success;
 - no merge, release, or change to `main` is authorized by this design.
+
+
+## 8. Normative schema-v5 shape and transition table
+
+This section resolves the data-model and transition details required before the first schema-v5 code change.
+
+### 8.1 Identity fields
+
+Schema v5 replaces the schema-v4 `identity.mount` field with:
+
+- `mount_history`: append-only array. Each entry has exactly:
+  - `generation`: positive contiguous integer, starting at 1;
+  - `mount_id`: positive decimal kernel mount ID, stored as a string;
+  - `mount_namespace_device` and `mount_namespace_inode`: non-negative integers from the observed mount namespace descriptor;
+  - `observed_revision`: the journal revision that atomically records this generation;
+  - `target`, `filesystem`, `source`, `major`, `minor`: the exact observed mount fingerprint.
+- `current_mount`: nullable positive integer referring to a generation in `mount_history`. When non-null it MUST equal the latest generation number. It is a pointer, not a second copy of mutable mount identity.
+
+The history is append-only even after unmount. Unmount clears `current_mount`; it never removes or edits a history entry. The first generation is not stored in a separate mutable field.
+
+**Mount ID reuse is valid.** Kernel mount IDs are namespace-scoped observations and may be reused after an earlier mount is independently proven absent. Therefore schema v5 MUST NOT require mount IDs to be globally unique across the history. Generation number and `observed_revision` are unique; a repeated mount ID is accepted only as a later generation after a verified unmount transition cleared `current_mount`. An actor must additionally prove fresh before/after mountinfo observations in the same recorded mount namespace. If it cannot prove the prior generation absent before creating the next one, it must block.
+
+The schema validator can validate the structural binding and revision sequence; it cannot itself prove kernel observations. Only the dedicated journal operation may append a generation, and only the actor may call it after independent live verification.
+
+### 8.2 Required state invariants
+
+- `mounted`, `lease_armed`, `lease_stop_intent`, `lease_stopped`, `freeze_intent`, `frozen`, `snapshot_copying`, `snapshot_verified`, `unmount_intent`, `watchdog_expiry_intent`, and `watchdog_unmount_intent` require `current_mount` to reference the latest history generation.
+- `unmounted`, `watchdog_unmounted`, `watchdog_lease_stop_intent`, `watchdog_lease_stopped`, `recovery_required`, `recovery_inspection_intent`, `recovery_inspected`, and `recovery_mount_intent` require `current_mount = null`.
+- `mount_intent` requires `current_mount = null`. It is only valid before generation one; later mounts use the recovery-specific intent.
+- `recovery_mounted`, `recovery_freeze_intent`, `recovery_frozen`, `recovery_snapshot_copying`, and `recovery_snapshot_verified` require `current_mount` to reference the latest generation.
+- `blocked` preserves whichever current-mount value was durably known when blocking occurred; it does not manufacture an observation.
+- For every generation, `observed_revision` equals the journal revision in which it was appended. No two generations may share an observed revision. The history must be contiguous and ordered by generation and revision.
+
+### 8.3 Normative transition graph
+
+The implementation must encode this graph explicitly; no numeric ordering shortcut may authorize transitions.
+
+**Initial prepare and normal finalization**
+
+`image_create_intent → image_created → filesystem_format_intent → filesystem_formatted → loop_attach_intent → loop_attached → mount_intent → mounted → lease_armed → lease_stop_intent → lease_stopped → freeze_intent → frozen → snapshot_copying → snapshot_verified → unmount_intent → unmounted → loop_detach_intent → loop_detached → restore_displace_intent → workspace_displaced → restore_publish_intent → workspace_restored → cleanup_intent → complete`
+
+**Watchdog branch**
+
+`lease_armed → watchdog_expiry_intent → watchdog_unmount_intent → watchdog_unmounted → watchdog_lease_stop_intent → watchdog_lease_stopped → recovery_required`
+
+The sole additional edge is `watchdog_expiry_intent → watchdog_unmounted`, and it is permitted only when a fresh independent observation proves the recorded current mount is already absent and no conflicting mount occupies the target.
+
+**Recovery branch**
+
+`recovery_required → recovery_inspection_intent → recovery_inspected → recovery_mount_intent → recovery_mounted → recovery_freeze_intent → recovery_frozen → recovery_snapshot_copying → recovery_snapshot_verified → unmount_intent`
+
+From `unmount_intent`, the existing normal finalization tail continues. The transition `recovery_inspected → recovery_mount_intent` is allowed only after the inspection proves the previous generation absent, the exact original loop/image identity unchanged, the candidate process scope empty, and watchdog timer/service quiescent. No candidate process is restarted.
+
+Any nonterminal state may transition to `blocked`. `blocked` and `complete` are terminal. No other transition is valid.
+
+### 8.4 Journal API boundaries
+
+The generic identity merge/update mechanism MUST reject `mount_history` and `current_mount` unconditionally. Schema v5 introduces dedicated locked operations:
+
+- `record_initial_mount(...)`: valid only for `mount_intent → mounted`, requires empty history and null current pointer, appends generation 1 and sets current pointer to 1.
+- `record_recovery_mount(...)`: valid only for `recovery_mount_intent → recovery_mounted`, requires null current pointer and a previously verified unmount state, appends exactly the next generation and points current to it.
+- `record_verified_unmount(...)`: valid only for the corresponding normal/watchdog unmount observation edge, requires current pointer to identify the exact latest generation and clears it without changing history.
+
+All three operations run through the held `LifecycleSession` lock and atomically persist state, revision, and identity in one fsynced journal replacement. Public convenience wrappers must acquire the same lock once and delegate to the already-locked implementation; actors must never reacquire it from inside a session.
+
+No actor, helper, or caller may append history by passing it through a generic identity patch. A kernel mount that exists without a corresponding journal generation is an orphaned side effect and blocks by default; automatic adoption is explicitly out of scope until a separate proof and crash matrix exist.
