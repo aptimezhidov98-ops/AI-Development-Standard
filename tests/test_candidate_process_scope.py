@@ -154,6 +154,23 @@ class CandidateScopeTests(unittest.TestCase):
         )
         self.assertTrue(result["available"])
 
+    def test_preflight_accepts_systemd_default_description_for_not_found_unit(self):
+        self.remove_scope()
+        self.runner.load_state = "not-found"
+        self.runner.description = UNIT
+        self.runner.active_state = "inactive"
+        self.runner.sub_state = "dead"
+        self.runner.control_group = ""
+        self.runner.unit_type = ""
+        self.runner.slice = ""
+        self.runner.kill_mode = ""
+        self.runner.send_sigkill = ""
+        self.runner.delegate = ""
+        result = candidate_process_scope.assert_candidate_scope_available(
+            RUN_ID, RUN_TOKEN, cgroup_root=self.root, runner=self.runner
+        )
+        self.assertTrue(result["available"])
+
     def test_preflight_rejects_a_leftover_cgroup_even_if_unit_is_not_found(self):
         self.runner.load_state = "not-found"
         self.runner.description = ""
@@ -419,6 +436,10 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                 "adapter_id": "test.live",
                 "launch_intent_revision": 7,
             }
+            available = candidate_process_scope.assert_candidate_scope_available(
+                run_id, run_token
+            )
+            self.assertTrue(available["available"])
             command = [
                 "/usr/bin/systemd-run",
                 "--system",
