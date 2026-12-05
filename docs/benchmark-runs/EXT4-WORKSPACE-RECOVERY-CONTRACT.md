@@ -224,4 +224,13 @@ The generic identity merge/update mechanism MUST reject `mount_history` and `cur
 
 All three operations run through the held `LifecycleSession` lock and atomically persist state, revision, and identity in one fsynced journal replacement. Public convenience wrappers must acquire the same lock once and delegate to the already-locked implementation; actors must never reacquire it from inside a session.
 
+
+### 8.5 Implemented finalization unmount boundary
+
+The helper now exposes `finalize_workspace_unmount(...)` for the verified-snapshot → unmount portion of normal finalization. It acquires one `LifecycleSession`, accepts only `snapshot_verified` or an already-persisted `unmount_intent`, persists `snapshot_verified → unmount_intent` when needed, and calls the already-locked unmount implementation using that same session. The session remains held across exact-generation observation, unmount, same-namespace absence/target-vacancy verification, and the durable `unmounted` transition.
+
+If an attempt fails after the intent is persisted, a later call may resume only from `unmount_intent`; it does not repeat the preceding snapshot stage or create a second intent transition. Other states are rejected. The lower-level `unmount_image_and_record(...)` remains available for watchdog/recovery paths that have already persisted their own unmount intent; it also delegates under one lock to the same already-locked implementation.
+
+This is a bounded finalization integration step, not the complete lifecycle: lease/timer ownership inspection, freeze and snapshot creation/verification, loop detach, workspace restoration/publication, cleanup, watchdog orchestration, recovery actor, and the full crash-injection matrix remain unimplemented. No workspace quota is enabled or authorized by this step.
+
 No actor, helper, or caller may append history by passing it through a generic identity patch. A kernel mount that exists without a corresponding journal generation is an orphaned side effect and blocks by default; automatic adoption is explicitly out of scope until a separate proof and crash matrix exist.
