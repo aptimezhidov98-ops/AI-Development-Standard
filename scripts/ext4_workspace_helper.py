@@ -89,6 +89,10 @@ def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def _is_canonical_absolute_path(value) -> bool:
+    return isinstance(value, str) and value.startswith("/") and os.path.normpath(value) == value and ".." not in Path(value).parts
+
+
 def _require_exact_keys(value: dict, keys: set, label: str) -> None:
     if not isinstance(value, dict) or set(value) != keys:
         raise ValueError(f"invalid {label} fields")
@@ -102,7 +106,7 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
     )
     workspace = identity["workspace"]
     _require_exact_keys(workspace, {"path", "parent_device", "parent_inode"}, "workspace identity")
-    if not isinstance(workspace["path"], str) or not workspace["path"].startswith("/"):
+    if not _is_canonical_absolute_path(workspace["path"]):
         raise ValueError("invalid workspace path")
     if not _is_int(workspace["parent_device"]) or not _is_int(workspace["parent_inode"]):
         raise ValueError("invalid workspace parent identity")
@@ -113,7 +117,7 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
         {"path", "parent_device", "parent_inode", "device", "inode", "size", "byte_limit", "inode_limit"},
         "image identity",
     )
-    if not isinstance(image["path"], str) or not image["path"].startswith("/"):
+    if not _is_canonical_absolute_path(image["path"]):
         raise ValueError("invalid image path")
     for key in ("parent_device", "parent_inode", "byte_limit", "inode_limit"):
         if not _is_int(image[key]) or (key in {"byte_limit", "inode_limit"} and image[key] == 0):
@@ -125,10 +129,13 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
     partial_image = any(image[key] is not None for key in ("device", "inode", "size"))
     if partial_image and not observed_image:
         raise ValueError("image identity observation must be complete")
-    if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX["image_created"] and not observed_image:
-        raise ValueError("image identity is required after image_created")
-    if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
-        raise ValueError("image identity cannot be observed before image_created")
+    if observed_image and image["size"] != image["byte_limit"]:
+        raise ValueError("observed image size must equal the configured byte ceiling")
+    if lifecycle_state != "blocked":
+        if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX["image_created"] and not observed_image:
+            raise ValueError("image identity is required after image_created")
+        if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
+            raise ValueError("image identity cannot be observed before image_created")
 
     optional_objects = {
         "loop": {"path", "major", "minor", "backing_device", "backing_inode", "offset", "size_limit"},
@@ -153,7 +160,7 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
                     if not _is_int(value[key]):
                         raise ValueError(f"invalid {category} identity number")
             if category in {"snapshot", "displaced"}:
-                if not isinstance(value["path"], str) or not value["path"].startswith("/") or not _is_int(value["device"]) or not _is_int(value["inode"]):
+                if not _is_canonical_absolute_path(value["path"]) or not _is_int(value["device"]) or not _is_int(value["inode"]):
                     raise ValueError(f"invalid {category} identity")
             if category == "mount":
                 if not isinstance(value["mount_id"], str) or not value["mount_id"].isdigit():
@@ -161,12 +168,33 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
                 if not all(isinstance(value[key], str) and value[key] for key in ("target", "filesystem", "source")):
                     raise ValueError("invalid mount identity strings")
             if category == "loop":
-                if not isinstance(value["path"], str) or not value["path"].startswith("/dev/loop"):
+                if not isinstance(value["path"], str) or not re.fullmatch(r"/dev/loop[0-9]+", value["path"]):
                     raise ValueError("invalid loop device path")
+                if (
+                    value["backing_device"] != image["device"]
+                    or value["backing_inode"] != image["inode"]
+                    or value["offset"] != 0
+                    or value["size_limit"] != image["byte_limit"]
+                ):
+                    raise ValueError("loop identity does not match the pinned image")
+            if category == "mount":
+                loop = identity["loop"]
+                if (
+                    loop is None
+                    or value["major"] != loop["major"]
+                    or value["minor"] != loop["minor"]
+                    or value["source"] != loop["path"]
+                    or value["filesystem"] != "ext4"
+                    or value["target"] != workspace["path"]
+                ):
+                    raise ValueError("mount identity does not match the recorded loop/workspace")
             if category == "lease" and (not isinstance(value["unit"], str) or not value["unit"]):
                 raise ValueError("invalid lease identity")
-        if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX[required_states[category]] and value is None:
-            raise ValueError(f"{category} identity is required after {required_states[category]}")
+        if lifecycle_state != "blocked":
+            if _STATE_INDEX[lifecycle_state] < _STATE_INDEX[required_states[category]] and value is not None:
+                raise ValueError(f"{category} identity cannot be present before {required_states[category]}")
+            if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX[required_states[category]] and value is None:
+                raise ValueError(f"{category} identity is required after {required_states[category]}")
 
 
 def _validate_journal(state: dict) -> None:
@@ -228,20 +256,26 @@ def _open_run_lock(dir_fd: int, run_id: str) -> int:
 
 
 @contextmanager
-def run_lock(state_dir: Path, run_id: str, blocking: bool = True):
-    """Acquire the stable per-run lock stored inside the protected state directory."""
-    journal_path(state_dir, run_id)  # validate run_id before deriving the lock name
+def _locked_state_dir(state_dir: Path, run_id: str, blocking: bool = False):
+    """Pin the protected state directory and acquire its stable per-run lock."""
+    journal_path(state_dir, run_id)
     dir_fd = _open_state_dir(state_dir)
     lock_fd = None
     try:
         lock_fd = _open_run_lock(dir_fd, run_id)
         fcntl.flock(lock_fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        yield lock_fd
+        yield dir_fd, lock_fd
     finally:
         if lock_fd is not None:
             os.close(lock_fd)
         os.close(dir_fd)
 
+
+@contextmanager
+def run_lock(state_dir: Path, run_id: str, blocking: bool = False):
+    """Acquire the stable per-run lock stored inside the protected state directory."""
+    with _locked_state_dir(state_dir, run_id, blocking=blocking) as (_, lock_fd):
+        yield lock_fd
 
 def _read_journal_at(dir_fd: int, run_id: str) -> dict:
     name = run_id + ".json"
@@ -318,12 +352,8 @@ def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
     _validate_journal(state)
     if state["run_id"] != run_id or state["state"] != "image_create_intent" or state["revision"] != 0:
         raise ValueError("initial journal must start at image_create_intent with revision zero")
-    with run_lock(state_dir, run_id):
-        dir_fd = _open_state_dir(state_dir)
-        try:
-            _write_journal_locked(dir_fd, run_id, state, initial=True)
-        finally:
-            os.close(dir_fd)
+    with _locked_state_dir(state_dir, run_id) as (dir_fd, _):
+        _write_journal_locked(dir_fd, run_id, state, initial=True)
     return journal_path(state_dir, run_id)
 
 
@@ -342,18 +372,19 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
         raise ValueError("unknown identity category")
     merged = json.loads(json.dumps(current))
     for category, value in updates.items():
-        if new_state != allowed_stage[category]:
-            raise ValueError(f"{category} identity can only be recorded at {allowed_stage[category]}")
         existing = merged[category]
         if category == "image":
             if existing["device"] is not None or existing["inode"] is not None or existing["size"] is not None:
                 raise ValueError("image identity is write-once")
+        elif existing is not None:
+            raise ValueError(f"{category} identity is write-once")
+        if new_state != allowed_stage[category]:
+            raise ValueError(f"{category} identity can only be recorded at {allowed_stage[category]}")
+        if category == "image":
             if not isinstance(value, dict) or set(value) != {"device", "inode", "size"}:
                 raise ValueError("image observation must contain device, inode, and size")
             merged[category].update(value)
         else:
-            if existing is not None:
-                raise ValueError(f"{category} identity is write-once")
             merged[category] = value
     return merged
 
@@ -368,28 +399,29 @@ def transition_journal(
 ) -> dict:
     """Perform one compare-and-transition under the lifecycle-wide per-run lock."""
     journal_path(state_dir, run_id)
-    if expected_state not in _STATE_INDEX or new_state not in _STATE_INDEX:
+    if (
+        not isinstance(expected_state, str)
+        or expected_state not in _STATE_INDEX
+        or not isinstance(new_state, str)
+        or new_state not in _STATE_INDEX
+    ):
         raise ValueError("unknown lifecycle state")
-    with run_lock(state_dir, run_id, blocking=blocking):
-        dir_fd = _open_state_dir(state_dir)
-        try:
-            current = _read_journal_at(dir_fd, run_id)
-            if current["state"] != expected_state:
-                raise ValueError("journal state changed; expected state mismatch")
-            if expected_state in {"complete", "blocked"}:
-                raise ValueError("terminal journal state cannot transition")
-            if new_state != "blocked" and _STATE_INDEX[new_state] != _STATE_INDEX[expected_state] + 1:
-                raise ValueError("invalid lifecycle transition")
-            updated = dict(current)
-            updated["state"] = new_state
-            updated["revision"] = current["revision"] + 1
-            if identity_updates is not None:
-                updated["identity"] = _merge_identity(current["identity"], identity_updates, new_state)
-            _validate_journal(updated)
-            _write_journal_locked(dir_fd, run_id, updated)
-            return updated
-        finally:
-            os.close(dir_fd)
+    with _locked_state_dir(state_dir, run_id, blocking=blocking) as (dir_fd, _):
+        current = _read_journal_at(dir_fd, run_id)
+        if current["state"] != expected_state:
+            raise ValueError("journal state changed; expected state mismatch")
+        if expected_state in {"complete", "blocked"}:
+            raise ValueError("terminal journal state cannot transition")
+        if new_state != "blocked" and _STATE_INDEX[new_state] != _STATE_INDEX[expected_state] + 1:
+            raise ValueError("invalid lifecycle transition")
+        updated = dict(current)
+        updated["state"] = new_state
+        updated["revision"] = current["revision"] + 1
+        if identity_updates is not None:
+            updated["identity"] = _merge_identity(current["identity"], identity_updates, new_state)
+        _validate_journal(updated)
+        _write_journal_locked(dir_fd, run_id, updated)
+        return updated
 
 def verify_mount_identity(mountinfo: str, record: dict) -> dict:
     matches = []
