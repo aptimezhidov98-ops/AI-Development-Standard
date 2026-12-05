@@ -150,6 +150,6 @@ A negative or unknown answer to any security-boundary question blocks production
 
 This function does not launch a process or call `systemd-run`. A post-write verification failure is an ambiguous durable state and must be reconciled from the journal; it must never be treated as permission to launch or blindly retried. The caller must hold `lifecycle_session(state_dir, run_id)` for the whole critical section.
 
-The implementation and its focused tests are present, but CI for the new HEAD has not yet been observed. Do not mark this stage verified until the exact-HEAD validation workflows finish successfully.
+Verification on exact HEAD `2aecab9f6acf3b6950116a1727a5714a85355a0d`: Validate standard SUCCESS (316 tests, 7 skipped; Windows finalization lock SUCCESS) and Linux sandbox probe SUCCESS, including live candidate-scope containment/quiescence. The focused suite includes a real `LifecycleSession` + schema-v6 journal integration test. This verifies durable launch-intent recording only; it does not verify or implement an agent launcher.
 
 No CLI has been selected. No agent launcher, provider credential handling, unrestricted egress, workspace quota, recovery actor, or production readiness is claimed.
