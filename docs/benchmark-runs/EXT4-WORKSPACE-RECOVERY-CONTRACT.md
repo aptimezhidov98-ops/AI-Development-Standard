@@ -254,3 +254,16 @@ The new scripts/systemd_lease.py module is a bounded helper layer, not a watchdo
 
 This checkpoint does **not** create timer/service units, check unit-name collisions, persist observed ownership, wire the helpers into LifecycleSession, implement a watchdog/finalizer actor, or prove behavior against a live systemd manager. The helper also does not eliminate races against unrelated privileged root actors. Those are separate required stages; no workspace quota is enabled.
 
+
+
+## 10. Read-only cgroup-v2 process-scope observer
+
+The next observer stage must independently prove that the exact systemd service scope is empty before a finalizer or recovery actor may proceed. A stopped service unit and an empty direct process list are not sufficient by themselves: descendants may remain in child cgroups.
+
+The observer must be read-only and bound to the exact `ControlGroup` reported by the already-validated service unit. The systemd lease inspection must require and return this property; the control-group path must be canonical, absolute, non-root, and end in the exact recorded service-unit name. Reject traversal, duplicate separators, symlinks, and path replacement.
+
+For an existing cgroup-v2 directory, inspect `cgroup.events`, `cgroup.procs`, and `cgroup.threads` through no-follow descriptor-relative opens. Require one valid `populated 0|1` event and strictly parse every PID/TID line. `populated=1` means the scope is not empty even when the direct process/thread files are empty, because descendants may be populated. `populated=0` combined with any listed PID/TID is contradictory evidence and must fail closed. Missing, malformed, oversized, unreadable, or contradictory files are UNKNOWN/BLOCKED, never empty.
+
+A cgroup directory that systemd has already removed may be treated as empty only when the same fresh lease observation proves both timer and service inactive and no pending job exists for either unit. A missing path with an active/transitional unit or pending job is not an empty observation. The observer must not create, freeze, move, kill, or otherwise mutate cgroups.
+
+Required tests: exact empty scope; direct process; direct thread; populated descendant with empty direct lists; malformed/duplicate/missing events; malformed PID/TID; contradictory populated/list data; path traversal and noncanonical paths; symlinked root/intermediate/final directories; missing cgroup with inactive/no-jobs versus active or pending lease; and proof that observation issues no write or systemctl mutation. The helper is an observer only: actor integration, process termination, cgroup creation, and crash recovery remain separate stages.
