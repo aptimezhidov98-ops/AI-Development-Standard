@@ -1,6 +1,6 @@
 """Partial privileged ext4 workspace primitives; not a complete lifecycle.
 
-This module provides image creation, a schema-v5 lifecycle journal and
+This module provides image creation, schema-v5/v6 lifecycle journals and a
 shared per-run lock, explicit loop-device allocation/verification, and
 explicit-device mount/unmount primitives. It does not yet implement lifecycle
 actor integration, a watchdog, freeze/snapshot/restore, or crash-safe end-to-end
@@ -270,6 +270,56 @@ _STATE_TRANSITIONS = {
     "recovery_snapshot_verified": {"unmount_intent"},
     "complete": set(), "blocked": set(),
 }
+_CANDIDATE_STATES = {
+    "candidate_launch_intent",
+    "candidate_started",
+    "candidate_stop_intent",
+    "candidate_stopped",
+    "watchdog_candidate_stop_intent",
+    "watchdog_candidate_stopped",
+}
+_CANDIDATE_STATES_REQUIRED = {
+    "candidate_launch_intent",
+    "candidate_started",
+    "candidate_stop_intent",
+    "candidate_stopped",
+    "watchdog_candidate_stop_intent",
+    "watchdog_candidate_stopped",
+}
+_STATES_V6_SET = _STATES_SET | _CANDIDATE_STATES
+_STATE_TRANSITIONS_V6 = {
+    state: set(targets) for state, targets in _STATE_TRANSITIONS.items()
+}
+_STATE_TRANSITIONS_V6["lease_armed"].add("candidate_launch_intent")
+_STATE_TRANSITIONS_V6["candidate_launch_intent"] = {
+    "candidate_started", "candidate_stop_intent", "watchdog_expiry_intent"
+}
+_STATE_TRANSITIONS_V6["candidate_started"] = {
+    "candidate_stop_intent", "watchdog_expiry_intent"
+}
+_STATE_TRANSITIONS_V6["candidate_stop_intent"] = {
+    "candidate_stopped", "watchdog_expiry_intent"
+}
+_STATE_TRANSITIONS_V6["candidate_stopped"] = {
+    "lease_stop_intent", "watchdog_expiry_intent"
+}
+_STATE_TRANSITIONS_V6["watchdog_expiry_intent"].add(
+    "watchdog_candidate_stop_intent"
+)
+_STATE_TRANSITIONS_V6["watchdog_candidate_stop_intent"] = {
+    "watchdog_candidate_stopped"
+}
+_STATE_TRANSITIONS_V6["watchdog_candidate_stopped"] = {
+    "watchdog_unmount_intent"
+}
+_V6_TO_V5_STATE = {
+    "candidate_launch_intent": "lease_armed",
+    "candidate_started": "lease_armed",
+    "candidate_stop_intent": "lease_armed",
+    "candidate_stopped": "lease_armed",
+    "watchdog_candidate_stop_intent": "watchdog_expiry_intent",
+    "watchdog_candidate_stopped": "watchdog_expiry_intent",
+}
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 
 
@@ -477,7 +527,7 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str, jou
             if lifecycle_state in required_states and value is None:
                 raise ValueError(f"{category} identity is required in this lifecycle state")
 
-def _validate_journal(state: dict) -> None:
+def _validate_journal_v5(state: dict) -> None:
     keys = {"schema_version", "run_id", "run_token", "created_at", "state", "revision", "identity"}
     _require_exact_keys(state, keys, "journal")
     if type(state["schema_version"]) is not int or state["schema_version"] != 5:
@@ -501,6 +551,86 @@ def _validate_journal(state: dict) -> None:
     if not isinstance(state["identity"], dict):
         raise ValueError("invalid journal identity")
     _validate_identity(state["identity"], state["state"], state["run_token"], state["revision"])
+
+
+def _validate_candidate_identity(candidate: dict | None, state: dict) -> None:
+    lifecycle_state = state["state"]
+    required = lifecycle_state in _CANDIDATE_STATES_REQUIRED
+    if candidate is None:
+        if required:
+            raise ValueError("candidate identity is required for this lifecycle state")
+        return
+    _require_exact_keys(
+        candidate,
+        {"scope_unit", "argv_sha256", "adapter_id", "launch_intent_revision"},
+        "candidate identity",
+    )
+    expected_unit = f"agent-candidate-{state['run_id']}-{state['run_token']}.scope"
+    if (
+        not isinstance(candidate["scope_unit"], str)
+        or candidate["scope_unit"] != expected_unit
+        or len(expected_unit.encode("utf-8")) > 255
+    ):
+        raise ValueError("candidate scope unit does not match the journal run identity")
+    if not isinstance(candidate["argv_sha256"], str) or not re.fullmatch(
+        r"[0-9a-f]{64}", candidate["argv_sha256"]
+    ):
+        raise ValueError("invalid candidate argv digest")
+    if not isinstance(candidate["adapter_id"], str) or not re.fullmatch(
+        r"[a-z0-9][a-z0-9._-]{0,63}", candidate["adapter_id"]
+    ):
+        raise ValueError("invalid candidate adapter identifier")
+    launch_revision = candidate["launch_intent_revision"]
+    if not _is_int(launch_revision) or launch_revision == 0 or launch_revision > state["revision"]:
+        raise ValueError("invalid candidate launch-intent revision")
+    if lifecycle_state == "candidate_launch_intent" and launch_revision != state["revision"]:
+        raise ValueError("candidate launch-intent revision must match the journal revision")
+    if lifecycle_state in {"image_create_intent", "image_created", "filesystem_format_intent",
+                           "filesystem_formatted", "loop_attach_intent", "loop_attached",
+                           "mount_intent", "mounted", "lease_armed"}:
+        raise ValueError("candidate identity cannot exist before candidate launch intent")
+
+
+def _validate_journal_v6(state: dict) -> None:
+    keys = {"schema_version", "run_id", "run_token", "created_at", "state", "revision", "identity"}
+    _require_exact_keys(state, keys, "journal")
+    if type(state["schema_version"]) is not int or state["schema_version"] != 6:
+        raise ValueError("unsupported journal schema")
+    if not isinstance(state["identity"], dict):
+        raise ValueError("invalid journal identity")
+    identity_keys = {
+        "workspace", "image", "loop", "mount_history", "current_mount",
+        "lease", "snapshot", "displaced", "candidate",
+    }
+    _require_exact_keys(state["identity"], identity_keys, "journal identity")
+    if not isinstance(state["state"], str) or state["state"] not in _STATES_V6_SET:
+        raise ValueError("invalid journal lifecycle state")
+
+    # Reuse the complete, security-sensitive v5 validator for every unchanged
+    # identity field and lifecycle invariant. Candidate-only states are mapped
+    # to their corresponding already-validated mounted/lease-held base state.
+    legacy = dict(state)
+    legacy["schema_version"] = 5
+    legacy["state"] = _V6_TO_V5_STATE.get(state["state"], state["state"])
+    legacy["identity"] = {
+        key: value for key, value in state["identity"].items() if key != "candidate"
+    }
+    _validate_journal_v5(legacy)
+    _validate_candidate_identity(state["identity"]["candidate"], state)
+
+
+def _validate_journal(state: dict) -> None:
+    if not isinstance(state, dict):
+        raise ValueError("invalid journal fields")
+    version = state.get("schema_version")
+    if type(version) is not int:
+        raise ValueError("unsupported journal schema")
+    if version == 5:
+        _validate_journal_v5(state)
+    elif version == 6:
+        _validate_journal_v6(state)
+    else:
+        raise ValueError("unsupported journal schema")
 
 
 def _create_unique_temp(dir_fd: int, prefix: str) -> tuple[str, int]:
@@ -627,11 +757,12 @@ def _write_journal_locked(dir_fd: int, run_id: str, state: dict, initial: bool =
 
 
 def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
-    """Create the initial schema-v5 journal under the same lock used by all actors."""
+    """Create an explicit schema-v5 or schema-v6 journal under the shared run lock."""
     journal_path(state_dir, run_id)
     if (
         not isinstance(state, dict)
         or state.get("run_id") != run_id
+        or state.get("schema_version") not in {5, 6}
         or state.get("state") != "image_create_intent"
         or state.get("revision") != 0
     ):
@@ -651,6 +782,7 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
         "lease": "lease_armed",
         "snapshot": "snapshot_verified",
         "displaced": "workspace_displaced",
+        "candidate": "candidate_launch_intent",
     }
     if set(updates) - set(allowed_stage):
         raise ValueError("unknown identity category")
@@ -753,12 +885,15 @@ def _transition_journal_at(
 ) -> dict:
     if (
         not isinstance(expected_state, str)
-        or expected_state not in _STATES_SET
+        or expected_state not in _STATES_V6_SET
         or not isinstance(new_state, str)
-        or new_state not in _STATES_SET
+        or new_state not in _STATES_V6_SET
     ):
         raise ValueError("unknown lifecycle state")
     current = _read_journal_at(dir_fd, run_id)
+    is_v6 = current["schema_version"] == 6
+    if not is_v6 and (expected_state in _CANDIDATE_STATES or new_state in _CANDIDATE_STATES):
+        raise ValueError("candidate lifecycle requires schema v6")
     if current["state"] != expected_state:
         raise ValueError("journal state changed; expected state mismatch")
     if (expected_state, new_state) in {
@@ -771,7 +906,14 @@ def _transition_journal_at(
         raise ValueError("mount identity transitions require a dedicated verified journal operation")
     if expected_state in {"complete", "blocked"}:
         raise ValueError("terminal journal state cannot transition")
-    if new_state != "blocked" and new_state not in _STATE_TRANSITIONS[expected_state]:
+    if is_v6 and expected_state == "watchdog_expiry_intent":
+        has_candidate = current["identity"]["candidate"] is not None
+        if new_state == "watchdog_unmount_intent" and has_candidate:
+            raise ValueError("candidate scope must be quiesced before watchdog unmount")
+        if new_state == "watchdog_candidate_stop_intent" and not has_candidate:
+            raise ValueError("watchdog candidate stop requires candidate identity")
+    transitions = _STATE_TRANSITIONS_V6 if is_v6 else _STATE_TRANSITIONS
+    if new_state != "blocked" and new_state not in transitions[expected_state]:
         raise ValueError("invalid lifecycle transition")
     updated = dict(current)
     updated["state"] = new_state
