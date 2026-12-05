@@ -41,12 +41,21 @@ class FakeSystemctl:
         self.control_group = f"/system.slice/{SERVICE_UNIT}"
         self.unload_service_after_timer_stop = False
         self.service_unloaded = False
+        self.unload_timer_after_stop = False
+        self.timer_unloaded = False
 
     def __call__(self, command, **kwargs):
         self.commands.append(command)
         if "show" in command:
             unit = command[-1]
             if unit == TIMER_UNIT:
+                if self.timer_unloaded:
+                    output = "\n".join((
+                        f"Id={TIMER_UNIT}",
+                        "ActiveState=inactive",
+                        "SubState=dead",
+                    ))
+                    return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
                 output = "\n".join((
                     f"Id={TIMER_UNIT}",
                     "LoadState=loaded",
@@ -96,6 +105,8 @@ class FakeSystemctl:
                 return subprocess.CompletedProcess(command, 1, stdout="", stderr="failed")
             if unit == TIMER_UNIT:
                 self.timer_state = "inactive"
+                if self.unload_timer_after_stop:
+                    self.timer_unloaded = True
                 if self.unload_service_after_timer_stop and self.service_state == "inactive":
                     self.service_unloaded = True
             elif unit == SERVICE_UNIT:
@@ -278,6 +289,7 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
     def test_quiesce_accepts_transient_service_unloaded_after_timer_stop(self):
         runner = FakeSystemctl()
         runner.unload_service_after_timer_stop = True
+        runner.unload_timer_after_stop = True
         result = systemd_lease.quiesce_systemd_lease(
             LEASE, RUN_ID, EXECUTABLE, ARGV, runner=runner
         )
