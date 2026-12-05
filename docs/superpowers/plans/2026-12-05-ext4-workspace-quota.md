@@ -69,7 +69,7 @@
 The design gate is satisfied for the explicit loop/mount primitives implemented below. Lifecycle actor integration and crash recovery remain separate unfinished work.
 
 1. **Pin the image first.** Open the image through a no-follow descriptor relative to a pinned, root-controlled parent directory. Retain the descriptor through loop attachment and verify its device, inode, and size against the journal.
-2. **Own loop allocation explicitly.** Allocate a loop device through `/dev/loop-control`; configure it against the already-open image descriptor using the Linux loop-device API (prefer the atomic `LOOP_CONFIGURE` operation where supported, otherwise a carefully serialized attach sequence). Request exclusive use where supported. Do not pass the `loop` option to `mount`, and do not let `mount` choose an implicit loop device.
+2. **Own loop allocation explicitly.** Allocate a loop device through `/dev/loop-control`; configure it against the already-open image descriptor using atomic `LOOP_CONFIGURE`. If the kernel does not support this ioctl, fail closed; do not silently fall back to a multi-ioctl attach sequence. Concurrent claims are resolved by the kernel's atomic unbound-device check; an allocation race fails without mounting. Do not pass the `loop` option to `mount`, and do not let `mount` choose an implicit loop device.
 3. **Verify the loop binding.** Read back kernel loop status and verify the loop device's major/minor and backing-file device/inode identity against the pinned image descriptor. Independently inspect the corresponding sysfs backing-file identity where available. Reject a reused device, changed image, unexpected offset/size limit, or any duplicate/ambiguous attachment. Keep the loop device descriptor open while the mount is active.
 4. **Persist intent before side effects.** Extend the journal lifecycle with durable intent/confirmation stages for loop attachment and mount creation. Fsync the journal and state directory before starting each externally visible operation. Record the loop device identity before invoking mount. A crash between an operation and its confirmation must be recoverable by inspecting kernel state against the previously persisted intent; if the match is not unique, transition to BLOCKED and preserve the image.
 5. **Mount the explicit device.** Mount `/dev/loopN` (not the image path and not `-o loop`) at the pinned, verified target with `nodev,nosuid`. Afterward parse `/proc/self/mountinfo`: require exactly one entry for the target, filesystem `ext4`, and a major/minor matching the pinned loop device. Capture the kernel-assigned mount ID and source from that entry; do not accept caller-supplied mount identity as proof.
@@ -234,9 +234,9 @@ This design checkpoint is superseded in part by the implementation checkpoints b
 
 **Still open:** The primitives are not yet integrated into prepare/finalizer/watchdog/recovery as one locked lifecycle. Durable intent/reconciliation across crashes, lease lifecycle, freeze/snapshot/restore, path-race defenses, and full quota rollout remain unfinished. No workspace quota is enabled.
 
-**Still not implemented or not yet proven:**
-- The lifecycle-wide lock is infrastructure only. Prepare/finalizer/watchdog/recovery actors are not yet integrated to hold it across their external side effects.
-- Intent reconciliation, crash-injection boundaries, and the complete recovery matrix remain open.
-- Explicit loop allocation now uses atomic `LOOP_CONFIGURE` against a pinned image descriptor; kernel loop status and sysfs backing-file/offset/size/device identity are rechecked. The mount helper accepts only the open verified loop attachment and mounts its explicit `/dev/loopN` path without `-o loop`. A privileged Ubuntu 24.04 integration test exercises configure → mount → verify → unmount → detach. This is still a primitive, not a complete lifecycle actor.
-- Freeze, snapshot, restore, and end-to-end recovery remain unimplemented.
+**Remaining work (current status):**
+- The shared lock is infrastructure only. Prepare/finalizer/watchdog/recovery actors are not yet integrated to hold it across their external side effects.
+- Durable intent reconciliation, crash-injection boundaries, duplicate/reused loop detection, and the full recovery matrix remain open.
+- The explicit loop/mount functions are primitives; they are not yet orchestrated by a complete lifecycle API or persisted intent/observation flow.
+- Freeze, snapshot, restore, lease/watchdog integration, and end-to-end recovery remain unimplemented.
 - No workspace quota is enabled or claimed in shipped profiles.
