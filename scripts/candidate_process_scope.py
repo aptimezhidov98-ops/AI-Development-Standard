@@ -8,7 +8,11 @@ import re
 import subprocess
 
 from scripts import process_scope
-from scripts.candidate_scope import candidate_scope_control_group, candidate_scope_unit
+from scripts.candidate_scope import (
+    candidate_scope_control_group,
+    candidate_scope_description,
+    candidate_scope_unit,
+)
 
 
 _HAS_SECURE_DIR_OPEN = process_scope._HAS_SECURE_DIR_OPEN
@@ -19,6 +23,7 @@ _ADAPTER_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _PROPERTIES = (
     "Id",
+    "Description",
     "LoadState",
     "ActiveState",
     "SubState",
@@ -93,7 +98,7 @@ def _validate_candidate_identity(
     candidate_identity: dict,
     run_id: str,
     run_token: str,
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     if not isinstance(candidate_identity, dict) or set(candidate_identity) != {
         "scope_unit",
         "argv_sha256",
@@ -118,7 +123,7 @@ def _validate_candidate_identity(
     revision = candidate_identity["launch_intent_revision"]
     if type(revision) is not int or revision < 1:
         raise ValueError("candidate launch intent revision is invalid")
-    return expected_unit, expected_control_group
+    return expected_unit, expected_control_group, candidate_scope_description(run_id, run_token)
 
 
 def _read_systemd_snapshot(unit: str, runner) -> tuple[dict[str, str], list[dict[str, str]]]:
@@ -147,6 +152,7 @@ def _validate_systemd_scope(
     properties: dict[str, str],
     unit: str,
     expected_control_group: str,
+    expected_description: str,
 ) -> tuple[bool, bool]:
     """Return (unit_loaded, unit_active) after exact ownership checks."""
     load_state = properties["LoadState"]
@@ -163,7 +169,8 @@ def _validate_systemd_scope(
 
     if load_state == "loaded":
         if (
-            properties["Type"] != "scope"
+            properties["Description"] != expected_description
+            or properties["Type"] != "scope"
             or properties["Slice"] != "system.slice"
             or properties["KillMode"] != "control-group"
             or properties["SendSIGKILL"].lower() != "yes"
@@ -181,6 +188,7 @@ def _validate_systemd_scope(
             active_state != "inactive"
             or sub_state != "dead"
             or control_group != ""
+            or properties["Description"] != ""
             or properties["Type"] != ""
             or properties["Slice"] != ""
         ):
@@ -209,12 +217,12 @@ def inspect_candidate_scope(
         raise NotImplementedError(
             "candidate scope observation requires POSIX descriptor-relative no-follow opens"
         )
-    unit, expected_control_group = _validate_candidate_identity(
+    unit, expected_control_group, expected_description = _validate_candidate_identity(
         candidate_identity, run_id, run_token
     )
     before, _ = _read_systemd_snapshot(unit, runner)
     unit_loaded, unit_active = _validate_systemd_scope(
-        before, unit, expected_control_group
+        before, unit, expected_control_group, expected_description
     )
 
     actual_control_group = before["ControlGroup"] or expected_control_group
