@@ -679,22 +679,6 @@ def _record_mount_at(
     current = _read_journal_at(dir_fd, run_id)
     if current["state"] != expected_state:
         raise ValueError("journal state changed; expected state mismatch")
-    if (expected_state, new_state) in {
-        ("mount_intent", "mounted"),
-        ("recovery_mount_intent", "recovery_mounted"),
-        ("unmount_intent", "unmounted"),
-        ("watchdog_unmount_intent", "watchdog_unmounted"),
-        ("watchdog_expiry_intent", "watchdog_unmounted"),
-    }:
-        raise ValueError("mount identity transitions require a dedicated verified journal operation")
-    if (expected_state, new_state) in {
-        ("mount_intent", "mounted"),
-        ("recovery_mount_intent", "recovery_mounted"),
-        ("unmount_intent", "unmounted"),
-        ("watchdog_unmount_intent", "watchdog_unmounted"),
-        ("watchdog_expiry_intent", "watchdog_unmounted"),
-    }:
-        raise ValueError("mount identity transitions require a dedicated verified journal operation")
     if (expected_state, new_state) not in {
         ("mount_intent", "mounted"),
         ("recovery_mount_intent", "recovery_mounted"),
@@ -777,6 +761,14 @@ def _transition_journal_at(
     current = _read_journal_at(dir_fd, run_id)
     if current["state"] != expected_state:
         raise ValueError("journal state changed; expected state mismatch")
+    if (expected_state, new_state) in {
+        ("mount_intent", "mounted"),
+        ("recovery_mount_intent", "recovery_mounted"),
+        ("unmount_intent", "unmounted"),
+        ("watchdog_unmount_intent", "watchdog_unmounted"),
+        ("watchdog_expiry_intent", "watchdog_unmounted"),
+    }:
+        raise ValueError("mount identity transitions require a dedicated verified journal operation")
     if expected_state in {"complete", "blocked"}:
         raise ValueError("terminal journal state cannot transition")
     if new_state != "blocked" and new_state not in _STATE_TRANSITIONS[expected_state]:
