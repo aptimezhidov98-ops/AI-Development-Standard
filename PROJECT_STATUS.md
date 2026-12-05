@@ -8,13 +8,13 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Проверенный HEAD: `bb8bb34207c7b32dd903dda32d5d02672f5eca88`
+- Проверенный HEAD до этой документационной правки: `d2923a25586c13004e82d8977d0e99182b5b1a07`
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; основная ветка не изменялась.
-- На точном HEAD `bb8bb34207c7b32dd903dda32d5d02672f5eca88` все три запуска GitHub Actions завершились SUCCESS:
-  - Validate standard (PR): [47543410636](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47543410636)
-  - Linux sandbox probe (PR): [47543410566](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47543410566)
-  - Linux sandbox probe (push): [47543403122](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47543403122)
+- На точном HEAD `d2923a25586c13004e82d8977d0e99182b5b1a07` все три запуска GitHub Actions завершились SUCCESS:
+  - Validate standard (PR): [47545831631](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47545831631)
+  - Linux sandbox probe (PR): [47545831754](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47545831754)
+  - Linux sandbox probe (push): [47545826935](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47545826935)
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Эти SHA и статусы — контрольная точка, а не замена новой проверке.
 
@@ -52,7 +52,6 @@
 ## Аудит и инструменты
 
 - Историческая контрольная точка до этого краткого формата: [PROJECT_STATUS_HISTORY.md](docs/archive/PROJECT_STATUS_HISTORY.md).
-- Graphify подключён к инструментам, но на момент аудита его API сообщает, что в workspace нет репозиториев, разрешённых для agent analysis (`needs_github`). Поэтому граф зависимостей пока не проверен. Для Graphify нужно установить GitHub App на аккаунт владельца репозитория и включить этот репозиторий в Graphify → Repositories, затем дождаться индексации.
 - Предварительно выявленный источник лишней нагрузки на контекст — прежний длинный журнал контрольных точек. История сохранена, но теперь не должна читаться целиком при каждом продолжении. Размер исходного журнала был около 88 тыс. символов; краткая сводка заменяет его в корневом файле.
 
 ## Правило продолжения
