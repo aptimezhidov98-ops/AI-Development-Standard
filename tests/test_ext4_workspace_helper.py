@@ -166,6 +166,110 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             helper.read_journal(self.state_dir, "run-corrupt")
 
+    def test_complete_ordered_lifecycle_accepts_every_transition_and_preserves_write_once_identity(self):
+        run_id = "run-full-sequence"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        image = {"device": 8, "inode": 1234, "size": 67108864}
+        loop = {
+            "path": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+            "backing_device": 8,
+            "backing_inode": 1234,
+            "offset": 0,
+            "size_limit": 67108864,
+        }
+        mount = {
+            "mount_id": "42",
+            "target": "/var/lib/benchmark/workspace",
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+        }
+        snapshot = {"path": "/var/lib/benchmark/workspace.snapshot", "device": 8, "inode": 1235}
+        displaced = {"path": "/var/lib/benchmark/workspace.displaced", "device": 8, "inode": 1236}
+        steps = [
+            ("image_create_intent", "image_created", {"image": image}, "image"),
+            ("image_created", "filesystem_format_intent", None, None),
+            ("filesystem_format_intent", "filesystem_formatted", None, None),
+            ("filesystem_formatted", "loop_attach_intent", None, None),
+            ("loop_attach_intent", "loop_attached", {"loop": loop}, "loop"),
+            ("loop_attached", "mount_intent", None, None),
+            ("mount_intent", "mounted", {"mount": mount}, "mount"),
+            ("mounted", "lease_armed", {"lease": {"unit": "benchmark-run.timer"}}, "lease"),
+            ("lease_armed", "lease_stop_intent", None, None),
+            ("lease_stop_intent", "lease_stopped", None, None),
+            ("lease_stopped", "freeze_intent", None, None),
+            ("freeze_intent", "frozen", None, None),
+            ("frozen", "snapshot_copying", None, None),
+            ("snapshot_copying", "snapshot_verified", {"snapshot": snapshot}, "snapshot"),
+            ("snapshot_verified", "unmount_intent", None, None),
+            ("unmount_intent", "unmounted", None, None),
+            ("unmounted", "loop_detach_intent", None, None),
+            ("loop_detach_intent", "loop_detached", None, None),
+            ("loop_detached", "restore_displace_intent", None, None),
+            ("restore_displace_intent", "workspace_displaced", {"displaced": displaced}, "displaced"),
+            ("workspace_displaced", "restore_publish_intent", None, None),
+            ("restore_publish_intent", "workspace_restored", None, None),
+            ("workspace_restored", "cleanup_intent", None, None),
+            ("cleanup_intent", "complete", None, None),
+        ]
+        for revision, (expected, new, updates, category) in enumerate(steps, start=1):
+            if category is not None:
+                with self.assertRaisesRegex(ValueError, "write-once"):
+                    helper.transition_journal(
+                        self.state_dir, run_id, expected, new, {category: updates[category]}
+                    )
+            result = helper.transition_journal(self.state_dir, run_id, expected, new, updates)
+            self.assertEqual(result["state"], new)
+            self.assertEqual(result["revision"], revision)
+        final = helper.read_journal(self.state_dir, run_id)
+        self.assertEqual(final["state"], "complete")
+        self.assertEqual(final["revision"], len(steps))
+        self.assertEqual(final["identity"]["loop"], loop)
+        self.assertEqual(final["identity"]["mount"], mount)
+        self.assertEqual(final["identity"]["snapshot"], snapshot)
+        self.assertEqual(final["identity"]["displaced"], displaced)
+        self.assertFalse(hasattr(helper, "update_journal"))
+
+    def test_nonterminal_state_can_fail_closed_to_blocked_without_losing_observed_identity(self):
+        run_id = "run-blocked-mounted"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        helper.transition_journal(
+            self.state_dir, run_id, "image_create_intent", "image_created",
+            {"image": {"device": 8, "inode": 1234, "size": 67108864}},
+        )
+        helper.transition_journal(self.state_dir, run_id, "image_created", "filesystem_format_intent")
+        helper.transition_journal(self.state_dir, run_id, "filesystem_format_intent", "filesystem_formatted")
+        helper.transition_journal(self.state_dir, run_id, "filesystem_formatted", "loop_attach_intent")
+        loop = {
+            "path": "/dev/loop7", "major": 7, "minor": 7,
+            "backing_device": 8, "backing_inode": 1234,
+            "offset": 0, "size_limit": 67108864,
+        }
+        helper.transition_journal(self.state_dir, run_id, "loop_attach_intent", "loop_attached", {"loop": loop})
+        helper.transition_journal(self.state_dir, run_id, "loop_attached", "mount_intent")
+        mount = {
+            "mount_id": "42", "target": "/var/lib/benchmark/workspace",
+            "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
+        }
+        helper.transition_journal(self.state_dir, run_id, "mount_intent", "mounted", {"mount": mount})
+        blocked = helper.transition_journal(self.state_dir, run_id, "mounted", "blocked")
+        self.assertEqual(blocked["state"], "blocked")
+        self.assertEqual(blocked["identity"]["loop"], loop)
+        self.assertEqual(blocked["identity"]["mount"], mount)
+
+    def test_workspace_identity_cannot_be_mutated_through_transition_api(self):
+        run_id = "run-no-generic-patch"
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        with self.assertRaisesRegex(ValueError, "unknown identity category"):
+            helper.transition_journal(
+                self.state_dir, run_id, "image_create_intent", "blocked",
+                {"workspace": {"path": "/tmp/replaced", "parent_device": 8, "parent_inode": 999}},
+            )
+        self.assertEqual(helper.read_journal(self.state_dir, run_id)["identity"]["workspace"]["parent_inode"], 100)
+
     def test_mount_identity_parser_requires_exact_single_mount(self):
         record = {
             "mount_id": "42",
