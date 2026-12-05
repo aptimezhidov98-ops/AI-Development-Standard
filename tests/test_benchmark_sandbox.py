@@ -460,14 +460,14 @@ print("PASS: runtime and host system paths are not writable")
             "Path('/workspace/detached-descendant-write.txt').write_text('late')"
         )
         script = (
-            "import subprocess, sys, time\\n"
-            "from pathlib import Path\\n"
-            "subprocess.Popen([ '/usr/bin/python3', '-S', '-c', " + repr(child) + "])\\n"
-            "deadline = time.monotonic() + 2\\n"
-            "started = Path('/workspace/detached-descendant-started.txt')\\n"
-            "while not started.exists() and time.monotonic() < deadline:\\n"
-            "    time.sleep(0.01)\\n"
-            "if not started.exists():\\n"
+            "import subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            "subprocess.Popen([ '/usr/bin/python3', '-S', '-c', " + repr(child) + "])\n"
+            "deadline = time.monotonic() + 2\n"
+            "started = Path('/workspace/detached-descendant-started.txt')\n"
+            "while not started.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.01)\n"
+            "if not started.exists():\n"
             "    raise SystemExit('child did not create a new session')"
         )
         result = run_command(self.config(script), self.workspace)
