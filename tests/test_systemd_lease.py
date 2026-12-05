@@ -452,8 +452,15 @@ class FakeLeaseArmRunner:
                     command, 0, stdout=load_state + "\n", stderr=""
                 )
             if "list-jobs" in command:
+                output = (
+                    "\n".join(
+                        f"{job_id} {unit} {job_type} {state}"
+                        for job_id, unit, job_type, state in self.pending_jobs
+                    )
+                    if self.pending_jobs else "No jobs running.\n"
+                )
                 return subprocess.CompletedProcess(
-                    command, 0, stdout="No jobs running.\n", stderr=""
+                    command, 0, stdout=output, stderr=""
                 )
             raise AssertionError("unexpected systemctl command")
         if command[0] == systemd_lease._SYSTEMD_RUN:
