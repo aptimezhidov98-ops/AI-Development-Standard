@@ -49,6 +49,7 @@ def _syscall(name: str, *args: object) -> int:
     if numbers is None or name not in numbers:
         raise OSError("the Linux new mount API is unsupported on this architecture")
     libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
     converted = []
     for arg in args:
         if isinstance(arg, bytes):
@@ -98,6 +99,8 @@ def _open_workspace_target(target: Path, workspace_identity: dict) -> tuple[int,
         or target.name in {"", ".", ".."}
     ):
         raise ValueError("mount target must be a canonical absolute directory")
+    if workspace_identity.get("path") != str(target):
+        raise ValueError("mount target does not match the recorded workspace path")
     parent_fd = _open_directory_path(target.parent)
     target_fd = None
     try:
