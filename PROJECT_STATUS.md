@@ -8,13 +8,13 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Проверенный HEAD до этой документационной правки: `d2923a25586c13004e82d8977d0e99182b5b1a07`
+- Последний проверенный HEAD до этой документационной правки: `c774deb22acacb8263b0374816f96512a47de33d`
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
-- PR #13 направлен в `main`; основная ветка не изменялась.
-- На точном HEAD `d2923a25586c13004e82d8977d0e99182b5b1a07` все три запуска GitHub Actions завершились SUCCESS:
-  - Validate standard (PR): [47545831631](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47545831631)
-  - Linux sandbox probe (PR): [47545831754](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47545831754)
-  - Linux sandbox probe (push): [47545826935](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47545826935)
+- PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
+- На точном HEAD `c774deb22acacb8263b0374816f96512a47de33d` обе проверки PR завершились SUCCESS:
+  - Linux sandbox probe (PR): [47559520653](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47559520653)
+  - Validate standard (PR): [47559520436](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47559520436)
+- На предыдущем HEAD `5f1ed4357657b2398a83a9c785e91d50953a4679` также успешно прошли Linux sandbox probe, Validate standard и Windows finalization lock.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Эти SHA и статусы — контрольная точка, а не замена новой проверке.
 
@@ -48,6 +48,17 @@
 5. Отдельно решить workspace quota. Она сейчас вне текущего этапа и не должна незаметно добавляться в candidate lifecycle work.
 
 Следующий этап: candidate-scope observer/quiescer с TDD и live systemd integration. После изменений — diff, целевые тесты, полный CI на точном новом HEAD и обновление этой контрольной точки.
+
+## CI и оптимизация — 2026-12-05
+
+В рабочей ветке выполнены три точечных изменения CI:
+1. Удалён отдельный push-триггер Linux sandbox probe: на PR этот же специализированный workflow выполняется один раз, без дублирующего push-запуска.
+2. Полный набор repository unit tests в Linux sandbox workflow запускается только при ручном `workflow_dispatch`; для каждого PR полный набор уже выполняет `Validate standard`. Специализированные Linux/live probes сохранены.
+3. `PROJECT_STATUS.md` исключён из path filter Linux sandbox probe: административное обновление контрольной точки не меняет sandbox-код и не требует повторять live systemd/ext4 probes. Проверка PR через `Validate standard` остаётся обязательной.
+
+Изменения проверены на указанных выше HEAD и CI runs. Защитные проверки и сами тесты не удалялись.
+
+Текущий приоритет — завершить аудит/оптимизацию репозитория без параллельного начала следующего этапа schema-v6 разработки. Graphify в рабочий процесс не включать.
 
 ## Аудит и инструменты
 
