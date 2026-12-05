@@ -55,6 +55,30 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(journal.read_bytes(), before)
         self.assertEqual(helper.read_journal(self.state_dir, "run-no-clobber"), original)
 
+    def test_journal_creation_ignores_stale_temporary_file_without_overwriting_it(self):
+        token = "1" * 64
+        stale = self.state_dir / (".run-stale.json.tmp-" + token[:12])
+        stale.write_text("stale crash residue", encoding="utf-8")
+        state = {"schema_version": 1, "run_token": token, "state": "image_created"}
+
+        path = helper.write_journal(self.state_dir, "run-stale", state)
+
+        self.assertEqual(helper.read_journal(self.state_dir, "run-stale"), state)
+        self.assertEqual(stale.read_text(encoding="utf-8"), "stale crash residue")
+
+    def test_journal_update_ignores_stale_temporary_file_without_overwriting_it(self):
+        token = "2" * 64
+        initial = {"schema_version": 1, "run_token": token, "state": "image_created"}
+        helper.write_journal(self.state_dir, "run-update-stale", initial)
+        stale = self.state_dir / (".run-update-stale.json.update-" + token[:12])
+        stale.write_text("stale crash residue", encoding="utf-8")
+
+        updated = helper.update_journal(self.state_dir, "run-update-stale", {"state": "mounted"})
+
+        self.assertEqual(updated["state"], "mounted")
+        self.assertEqual(helper.read_journal(self.state_dir, "run-update-stale")["state"], "mounted")
+        self.assertEqual(stale.read_text(encoding="utf-8"), "stale crash residue")
+
     def test_journal_update_cannot_change_run_token_or_schema(self):
         initial = {
             "schema_version": 1,
