@@ -1,8 +1,9 @@
-"""Controller-owned, journal-first candidate launch preparation.
+"""Controller-owned candidate lifecycle actors.
 
-This module records launch intent only. It never starts a process, invokes
-systemd-run, reads credential values, or changes the lease/watchdog state.
-The caller must hold the shared per-run LifecycleSession lock throughout.
+These actors persist journal intent and verify exact candidate systemd scopes.
+They do not start an external agent, invoke systemd-run, or read credential
+values. The caller must hold the shared per-run LifecycleSession lock
+throughout each operation.
 """
 
 from __future__ import annotations
