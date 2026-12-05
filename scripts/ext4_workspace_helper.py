@@ -552,7 +552,7 @@ def _write_journal_locked(dir_fd: int, run_id: str, state: dict, initial: bool =
 
 
 def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
-    """Create the initial schema-v3 journal under the same lock used by all actors."""
+    """Create the initial schema-v4 journal under the same lock used by all actors."""
     journal_path(state_dir, run_id)
     if (
         not isinstance(state, dict)
