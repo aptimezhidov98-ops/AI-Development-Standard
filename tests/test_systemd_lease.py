@@ -254,7 +254,7 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
             nonlocal list_jobs_calls
             if "list-jobs" in command:
                 list_jobs_calls += 1
-                if list_jobs_calls >= 4:
+                if list_jobs_calls >= 3:
                     return subprocess.CompletedProcess(
                         command, 0,
                         stdout=f"22 {SERVICE_UNIT} start waiting",
