@@ -739,6 +739,14 @@ def assert_systemd_lease_available(
     return {"available": True, **observed}
 
 
+def _retain_elapsed_timer(lease: dict, runner=subprocess.run) -> None:
+    """Make the exact v7 timer observable after elapse and verify by readback."""
+    _invoke_systemctl(
+        ["set-property", "--runtime", lease["timer_unit"], "RemainAfterElapse=yes"],
+        runner,
+    )
+
+
 def _invoke_systemd_run(
     lease: dict,
     executable: str,
@@ -822,6 +830,11 @@ def reconcile_systemd_lease_arm(
         pass
     else:
         raise ValueError("watchdog lease is only partially present; leaving durable arm intent")
+
+    # Transient timers default to unloading after elapse on this path. Set
+    # the exact timer's runtime property before it can fire; readback below
+    # proves the setting actually took effect.
+    _retain_elapsed_timer(lease, runner=runner)
 
     observation = inspect_systemd_lease(
         lease, run_id, executable, argv,
