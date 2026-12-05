@@ -125,10 +125,11 @@ def _validate_identity(identity: dict, lifecycle_state: str) -> None:
     partial_image = any(image[key] is not None for key in ("device", "inode", "size"))
     if partial_image and not observed_image:
         raise ValueError("image identity observation must be complete")
-    if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX["image_created"] and not observed_image:
-        raise ValueError("image identity is required after image_created")
-    if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
-        raise ValueError("image identity cannot be observed before image_created")
+    if lifecycle_state != "blocked":
+        if _STATE_INDEX[lifecycle_state] >= _STATE_INDEX["image_created"] and not observed_image:
+            raise ValueError("image identity is required after image_created")
+        if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
+            raise ValueError("image identity cannot be observed before image_created")
 
     optional_objects = {
         "loop": {"path", "major", "minor", "backing_device", "backing_inode", "offset", "size_limit"},
