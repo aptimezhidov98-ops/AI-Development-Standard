@@ -30,13 +30,16 @@ IDENTITY = {
 
 
 class FakeLifecycleSession:
-    def __init__(self, *, state="candidate_stop_intent", identity=IDENTITY):
-        self._run_id = RUN_ID
+    def __init__(
+        self, *, state="candidate_stop_intent", identity=IDENTITY,
+        run_id=RUN_ID, run_token=RUN_TOKEN,
+    ):
+        self._run_id = run_id
         self._dir_fd = 1
         self.journal = {
             "schema_version": 6,
-            "run_id": RUN_ID,
-            "run_token": RUN_TOKEN,
+            "run_id": run_id,
+            "run_token": run_token,
             "revision": 9,
             "state": state,
             "identity": {"candidate": identity},
@@ -518,9 +521,10 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
             child_pid_file = Path(directory) / "child.pid"
             script = (
                 "import subprocess,sys,time; "
-                "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)']); "
-                "open(sys.argv[1],'w',encoding='ascii').write(str(child.pid)); "
-                "time.sleep(300)"
+                "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)'], "
+                "start_new_session=True); "
+                "with open(sys.argv[1],'w',encoding='ascii') as marker: marker.write(str(child.pid)); "
+                "os._exit(0)"
             )
             argv = ["/usr/bin/python3", "-c", script, str(child_pid_file)]
             identity = {
@@ -565,6 +569,11 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                         )
                     time.sleep(0.05)
                 self.assertTrue(child_pid_file.exists(), "candidate child did not start")
+                time.sleep(0.1)
+                self.assertIsNone(
+                    process.poll(),
+                    "systemd-run scope ended when its detached descendant remained",
+                )
                 child_pid = int(child_pid_file.read_text(encoding="ascii"))
                 observed = candidate_process_scope.inspect_candidate_scope(
                     identity, run_id, run_token
@@ -576,7 +585,12 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                 self.assertIn(str(child_pid), pids)
 
                 stopped = candidate_process_scope.quiesce_candidate_scope(
-                    FakeLifecycleSession(state="candidate_stop_intent", identity=identity)
+                    FakeLifecycleSession(
+                        state="candidate_stop_intent",
+                        identity=identity,
+                        run_id=run_id,
+                        run_token=run_token,
+                    )
                 )
                 self.assertTrue(stopped["quiesced"])
                 self.assertTrue(stopped["empty"])
