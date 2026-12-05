@@ -1715,5 +1715,199 @@ class Ext4LoopDeviceIntegrationTests(unittest.TestCase):
             self.assertTrue(image.is_file())
 
 
+    @unittest.skipUnless(
+        os.geteuid() == 0 and Path("/dev/loop-control").exists(),
+        "requires root and Linux loop-control device",
+    )
+    def test_real_loop_mount_journal_finalizer_recovers_after_unmount_before_journal_write(self):
+        with tempfile.TemporaryDirectory(prefix="ext4-journal-finalizer-") as directory:
+            root = Path(directory)
+            state_dir = root / "state"
+            state_dir.mkdir(mode=0o700)
+            target = root / "workspace"
+            target.mkdir(mode=0o700)
+            image = root / "workspace.img"
+            snapshot = root / "snapshot.img"
+            run_id = "run-real-finalizer"
+            run_token = "c" * 64
+            image_parent = image.parent.stat()
+            workspace_parent = target.parent.stat()
+            image_identity = helper.create_image(
+                image, 64 * 1024 * 1024, inode_limit=1024
+            )
+            initial = {
+                "schema_version": 5,
+                "run_id": run_id,
+                "run_token": run_token,
+                "created_at": "2026-12-05T00:00:00+00:00",
+                "state": "image_create_intent",
+                "revision": 0,
+                "identity": {
+                    "workspace": {
+                        "path": str(target),
+                        "parent_device": workspace_parent.st_dev,
+                        "parent_inode": workspace_parent.st_ino,
+                    },
+                    "image": {
+                        "path": str(image),
+                        "parent_device": image_parent.st_dev,
+                        "parent_inode": image_parent.st_ino,
+                        "device": None,
+                        "inode": None,
+                        "size": None,
+                        "byte_limit": 64 * 1024 * 1024,
+                        "inode_limit": 1024,
+                    },
+                    "loop": None,
+                    "mount_history": [],
+                    "current_mount": None,
+                    "lease": None,
+                    "snapshot": None,
+                    "displaced": None,
+                },
+            }
+            attachment = None
+            try:
+                helper.write_journal(state_dir, run_id, initial)
+                with helper.lifecycle_session(state_dir, run_id) as session:
+                    session.transition(
+                        "image_create_intent",
+                        "image_created",
+                        {
+                            "image": {
+                                "device": image_identity["device"],
+                                "inode": image_identity["inode"],
+                                "size": image_identity["size"],
+                            }
+                        },
+                    )
+                    session.transition("image_created", "filesystem_format_intent")
+                    session.transition("filesystem_format_intent", "filesystem_formatted")
+                    session.transition("filesystem_formatted", "loop_attach_intent")
+
+                attachment = helper.attach_loop_device(image, image_identity)
+                with helper.lifecycle_session(state_dir, run_id) as session:
+                    session.transition(
+                        "loop_attach_intent",
+                        "loop_attached",
+                        {"loop": attachment.journal_identity()},
+                    )
+                    session.transition("loop_attached", "mount_intent")
+
+                mounted_journal = helper.mount_image_and_record(
+                    state_dir, run_id, image, target, attachment
+                )
+                self.assertEqual(mounted_journal["state"], "mounted")
+                self.assertEqual(mounted_journal["identity"]["current_mount"], 1)
+                (target / "candidate-data.txt").write_text(
+                    "real kernel mount and journal", encoding="utf-8"
+                )
+
+                # The finalizer's preconditions are represented in the journal.
+                # Timer ownership, filesystem freeze, and snapshot creation are
+                # not actors in this integration test; the snapshot identity is
+                # a prepared fixture, not evidence that those actors exist.
+                snapshot.write_bytes(b"prepared snapshot fixture")
+                snapshot_stat = snapshot.stat()
+                lease = {
+                    "timer_unit": "real-finalizer.timer",
+                    "service_unit": "real-finalizer.service",
+                    "run_token": run_token,
+                    "timer_trigger": "real-finalizer.service",
+                }
+                with helper.lifecycle_session(state_dir, run_id) as session:
+                    session.transition("mounted", "lease_armed", {"lease": lease})
+                    session.transition("lease_armed", "lease_stop_intent")
+                    session.transition("lease_stop_intent", "lease_stopped")
+                    session.transition("lease_stopped", "freeze_intent")
+                    session.transition("freeze_intent", "frozen")
+                    session.transition("frozen", "snapshot_copying")
+                    session.transition(
+                        "snapshot_copying",
+                        "snapshot_verified",
+                        {
+                            "snapshot": {
+                                "path": str(snapshot),
+                                "device": snapshot_stat.st_dev,
+                                "inode": snapshot_stat.st_ino,
+                            }
+                        },
+                    )
+
+                real_absence_verifier = helper.verify_mount_absent_in_namespace
+
+                def interrupt_after_real_unmount(*args, **kwargs):
+                    # Run the genuine namespace/target-vacancy verifier first,
+                    # then simulate process loss before the journal write.
+                    real_absence_verifier(*args, **kwargs)
+                    raise OSError("simulated interruption after kernel unmount")
+
+                with mock.patch.object(
+                    helper,
+                    "verify_mount_absent_in_namespace",
+                    side_effect=interrupt_after_real_unmount,
+                ):
+                    with self.assertRaisesRegex(
+                        RuntimeError, "same-namespace absence or target vacancy"
+                    ):
+                        helper.finalize_workspace_unmount(state_dir, run_id, target)
+
+                interrupted = helper.read_journal(state_dir, run_id)
+                self.assertEqual(interrupted["state"], "unmount_intent")
+                self.assertEqual(interrupted["identity"]["current_mount"], 1)
+                self.assertEqual(len(interrupted["identity"]["mount_history"]), 1)
+                helper.verify_mount_absent_in_namespace(
+                    target,
+                    interrupted["identity"]["mount_history"][-1]["mount_namespace_device"],
+                    interrupted["identity"]["mount_history"][-1]["mount_namespace_inode"],
+                )
+
+                # Retry must reconcile the already-absent exact mount, not
+                # attempt a second unmount or guess from a pathname.
+                finalized = helper.finalize_workspace_unmount(state_dir, run_id, target)
+                self.assertEqual(finalized["state"], "unmounted")
+                self.assertIsNone(finalized["identity"]["current_mount"])
+                self.assertEqual(len(finalized["identity"]["mount_history"]), 1)
+                self.assertEqual(
+                    finalized["identity"]["mount_history"][0]["mount_id"],
+                    interrupted["identity"]["mount_history"][0]["mount_id"],
+                )
+                self.assertEqual(
+                    finalized["identity"]["snapshot"]["inode"], snapshot_stat.st_ino
+                )
+                self.assertEqual(
+                    (root / "workspace.img").stat().st_ino, image_identity["inode"]
+                )
+            finally:
+                if attachment is not None:
+                    # Cleanup is restricted to the exact loop identity created
+                    # above. Never detach while a matching mount is still live.
+                    try:
+                        observation = helper.observe_mount_namespace(
+                            target, attachment.journal_identity()
+                        )
+                    except ValueError:
+                        observation = None
+                    if observation is not None:
+                        helper.unmount_exact(
+                            target,
+                            {
+                                "mount": {
+                                    key: observation[key]
+                                    for key in (
+                                        "mount_id", "target", "filesystem",
+                                        "source", "major", "minor",
+                                    )
+                                },
+                                "workspace": {
+                                    "path": str(target),
+                                    "parent_device": workspace_parent.st_dev,
+                                    "parent_inode": workspace_parent.st_ino,
+                                },
+                            },
+                        )
+                    helper.detach_loop_device(attachment, image_identity)
+
+
 if __name__ == "__main__":
     unittest.main()
