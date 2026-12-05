@@ -252,8 +252,11 @@ def run_lock(lock_path: Path, blocking: bool = True):
         os.close(fd)
 
 
-def _run(command: list[str], runner=subprocess.run):
-    return runner(command, check=True, text=True, capture_output=True)
+def _run(command: list[str], runner=subprocess.run, pass_fds: tuple[int, ...] = ()):
+    kwargs = {"check": True, "text": True, "capture_output": True}
+    if pass_fds:
+        kwargs["pass_fds"] = pass_fds
+    return runner(command, **kwargs)
 
 
 def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
@@ -271,13 +274,22 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
         os.fsync(fd)
         created = os.fstat(fd)
         created_identity = {"device": created.st_dev, "inode": created.st_ino}
-    finally:
-        os.close(fd)
-    try:
-        _run(["/usr/sbin/mkfs.ext4", "-F", "-N", str(max(128, image_bytes // (1024 * 1024))), "-m", "0", str(image)], runner)
+        # Pass the already-open inode to mkfs. Re-resolving the pathname in
+        # the child would permit a rename/replacement race to format another file.
+        _run(
+            ["/usr/sbin/mkfs.ext4", "-F", "-N", str(max(128, image_bytes // (1024 * 1024))), "-m", "0", f"/proc/self/fd/{fd}"],
+            runner,
+            pass_fds=(fd,),
+        )
+        current = os.stat(image, follow_symlinks=False)
+        if not stat.S_ISREG(current.st_mode) or (
+            current.st_dev, current.st_ino
+        ) != (created_identity["device"], created_identity["inode"]):
+            raise ValueError("backing image path changed during formatting")
+        os.fsync(fd)
     except BaseException:
-        # Formatting can fail after partially modifying the newly-created image.
-        # Remove it only if the pathname still identifies the inode we created.
+        # Remove only the path that still names the inode created above.
+        # If it was replaced, leave the replacement untouched for inspection.
         try:
             current = os.stat(image, follow_symlinks=False)
             if (
@@ -294,6 +306,8 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
         except FileNotFoundError:
             pass
         raise
+    finally:
+        os.close(fd)
     return image_identity(image)
 
 
