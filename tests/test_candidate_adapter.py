@@ -50,6 +50,10 @@ class CandidateLaunchSpecTests(unittest.TestCase):
         ).hexdigest()
         self.assertEqual(spec.argv_sha256, expected)
         self.assertEqual(spec.argv, self.argv)
+        self.assertEqual(
+            spec.executable_sha256,
+            hashlib.sha256(Path(self.executable).read_bytes()).hexdigest(),
+        )
         self.assertEqual(spec.environment_names, ("LANG", "TERM"))
         self.assertEqual(spec.workspace, str(self.workspace.resolve()))
         self.assertEqual(spec.working_directory, str(self.project.resolve()))
