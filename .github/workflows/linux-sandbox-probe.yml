@@ -3,7 +3,6 @@ name: Probe Linux benchmark sandbox
 on:
   push:
     branches:
-      - feat/linux-bwrap-sandbox-probe
       - feat/linux-bwrap-runner-integration
     paths:
       - ".github/workflows/linux-sandbox-probe.yml"
