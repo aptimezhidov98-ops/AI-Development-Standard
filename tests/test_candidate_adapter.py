@@ -137,7 +137,7 @@ class CandidateLaunchSpecTests(unittest.TestCase):
             self.build(working_directory=self.workspace / "missing")
         file_path = self.workspace / "file"
         file_path.write_text("x", encoding="utf-8")
-        with self.assertRaisesRegex(ValueError, "directories"):
+        with self.assertRaisesRegex(ValueError, "working directory"):
             self.build(working_directory=file_path)
 
     def test_rejects_symlink_that_escapes_workspace(self):
