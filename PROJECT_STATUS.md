@@ -562,3 +562,16 @@
 - При этом новый cgroup observer подтверждает пустоту **watchdog service scope**, а не отдельного candidate execution scope. Generic runner создаёт `agent-benchmark-…scope`; durable binding этого unit в ext4 lifecycle journal/watchdog lease пока отсутствует. Не объявлять candidate process-scope recovery завершённым.
 - Уже существующие и подтверждённые части: schema v5 journal/state machine и dedicated mount-history operations; initial mount actor; exact-generation unmount actor; normal finalizer; watchdog unmount actor для точной границы снятия mount. Полная watchdog orchestration и end-to-end recovery actor ещё не завершены. `recover_image(...)` пока только проверяет identity image и помечает необходимость ручного восстановления; это не recovery actor.
 - Следующий этап: определить durable candidate-scope identity от generic runner до journal/watchdog lease, добавить независимое наблюдение/подтверждение пустоты именно candidate scope, затем связать эти доказательства с recovery actor и crash-injection matrix. Workspace quota не включена и не объявляется готовой; macOS остаётся вне объёма.
+
+
+
+## 50. Controller-managed candidate-agent execution architecture — 2026-12-05
+
+- Проверено фактическое состояние PR #13: ветка feat/linux-bwrap-runner-integration, base main, PR открыт и остаётся Draft. Контрольный HEAD перед этим checkpoint: 494aaf494e693b02ad584c0da1bf454a85396f24. main не изменялась.
+- На контрольном HEAD оба предыдущих workflow для коммита b2203ef846d5588e1b9f3b00a73b7ef492b4c1d9 завершились SUCCESS. Для документационного коммита acd8a06e92081e7ed1054373243c783ded5191d3 и последующего plan update пока нет workflow runs; итоговую проверку следует делать на новом HEAD после status update.
+- По решению пользователя AI agent остаётся внешним заменяемым executable, но запускается только через controller-owned adapter. Контроллер отвечает за run lock, окружение, process containment, лимиты, durable identity и cleanup. Vendor-specific runtime не встраивается в lifecycle/recovery.
+- Добавлен контракт docs/benchmark-runs/CANDIDATE-AGENT-EXECUTION-CONTRACT.md. План работ дополнен соответствующим checkpoint.
+- Предлагаемая детерминированная identity: agent-candidate-{run_id}-{run_token}.scope, вычисляемая из существующих schema-v5 run_id и 64-hex run_token. Текущие ограничения run_id дают имя длиной не более 167 символов. Повторно использовать уже загруженный unit запрещено; конфликт должен блокировать запуск.
+- Это только контракт. Код адаптера, candidate-scope observer/quiescer и их тесты ещё не реализованы. Нельзя путать candidate scope с текущим generic runner scope: последний содержит baseline/final acceptance commands, но не внешний AI agent.
+- До реализации observer требуется проверить, можно ли выразить launch intent, подтверждённый запуск и подтверждённую quiescence существующими append-only journal operations. Если нет — нужен явный schema-version bump; запрещено незаметно расширять strict schema v5.
+- Следующий шаг: исследовать journal operation/state transition API и реализовать изолированный deterministic scope-identity helper с тестами. Затем отдельный candidate-scope observer/quiescer, адаптер запуска и crash/race tests. Workspace quota остаётся выключенной; end-to-end recovery не реализована.
