@@ -91,7 +91,7 @@ class CandidateJournalV6Tests(unittest.TestCase):
         )
         return run_id
 
-    def candidate_identity(self, run_id="run-v6", token="a" * 64, revision=8):
+    def candidate_identity(self, run_id="run-v6", token="a" * 64, revision=9):
         return {
             "scope_unit": f"agent-candidate-{run_id}-{token}.scope",
             "argv_sha256": "b" * 64,
@@ -118,12 +118,12 @@ class CandidateJournalV6Tests(unittest.TestCase):
 
     def test_candidate_launch_identity_is_write_once_at_launch_intent(self):
         run_id = self.mounted_with_lease()
-        identity = self.candidate_identity(run_id, revision=8)
+        identity = self.candidate_identity(run_id, revision=9)
         started = helper.transition_journal(
             self.state_dir, run_id, "lease_armed", "candidate_launch_intent",
             {"candidate": identity},
         )
-        self.assertEqual(started["revision"], 8)
+        self.assertEqual(started["revision"], 9)
         self.assertEqual(started["identity"]["candidate"], identity)
         with self.assertRaisesRegex(ValueError, "write-once"):
             helper.transition_journal(
@@ -160,7 +160,7 @@ class CandidateJournalV6Tests(unittest.TestCase):
         run_id = self.mounted_with_lease()
         invalid = [
             {"scope_unit": "other.scope", "argv_sha256": "b" * 64,
-             "adapter_id": "codex-cli", "launch_intent_revision": 8},
+             "adapter_id": "codex-cli", "launch_intent_revision": 9},
             {"scope_unit": f"agent-candidate-{run_id}-{'a' * 64}.scope",
              "argv_sha256": "B" * 64, "adapter_id": "codex-cli",
              "launch_intent_revision": 8},
@@ -174,7 +174,7 @@ class CandidateJournalV6Tests(unittest.TestCase):
         for candidate in invalid:
             record = helper.read_journal(self.state_dir, run_id)
             record["state"] = "candidate_launch_intent"
-            record["revision"] = 8
+            record["revision"] = 9
             record["identity"]["candidate"] = candidate
             with self.subTest(candidate=candidate), self.assertRaises(ValueError):
                 helper._validate_journal(record)
