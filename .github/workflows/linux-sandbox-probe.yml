@@ -16,6 +16,8 @@ on:
       - "tests/test_process_scope.py"
       - "scripts/candidate_scope.py"
       - "tests/test_candidate_scope.py"
+      - "scripts/candidate_process_scope.py"
+      - "tests/test_candidate_process_scope.py"
       - "docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md"
       - "docs/superpowers/plans/2026-12-05-ext4-workspace-quota.md"
       - "tests/test_benchmark_sandbox.py"
