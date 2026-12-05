@@ -29,6 +29,22 @@ IDENTITY = {
 }
 
 
+class FakeLifecycleSession:
+    def __init__(self, *, state="candidate_stop_intent", identity=IDENTITY):
+        self._run_id = RUN_ID
+        self._dir_fd = 1
+        self.journal = {
+            "schema_version": 6,
+            "run_id": RUN_ID,
+            "run_token": RUN_TOKEN,
+            "state": state,
+            "identity": {"candidate": identity},
+        }
+
+    def read(self):
+        return self.journal
+
+
 class FakeSystemctl:
     def __init__(self, *, stop_result=0, remove_after_stop=True):
         self.load_state = "loaded"
@@ -107,6 +123,7 @@ class CandidateScopeTests(unittest.TestCase):
         self.group.mkdir(parents=True)
         self.write_scope(events="populated 1\nfrozen 0\n")
         self.runner = FakeSystemctl()
+        self.session = FakeLifecycleSession()
 
     def tearDown(self):
         self.temp.cleanup()
@@ -344,12 +361,31 @@ class CandidateScopeTests(unittest.TestCase):
         self.assertEqual(len(stop_commands), 1)
         self.assertEqual(stop_commands[0][-1], UNIT)
 
+    def test_quiescer_requires_schema_v6_and_durable_candidate_stop_intent(self):
+        for state, version in (("candidate_started", 6), ("candidate_stop_intent", 5)):
+            session = FakeLifecycleSession(state=state)
+            session.journal["schema_version"] = version
+            with self.subTest(state=state, version=version):
+                with self.assertRaises(ValueError):
+                    candidate_process_scope.quiesce_candidate_scope(
+                        session, cgroup_root=self.root, runner=self.runner
+                    )
+        self.assertFalse(any("stop" in command for command in self.runner.commands))
+
+    def test_quiescer_rejects_session_for_a_different_run(self):
+        session = FakeLifecycleSession()
+        session._run_id = "other-run"
+        with self.assertRaises(ValueError):
+            candidate_process_scope.quiesce_candidate_scope(
+                session, cgroup_root=self.root, runner=self.runner
+            )
+        self.assertFalse(any("stop" in command for command in self.runner.commands))
+
     def test_quiescer_does_not_stop_when_pre_stop_inspection_is_ambiguous(self):
         self.runner.pending_jobs = [(21, UNIT, "start", "waiting")]
         with self.assertRaises(ValueError):
             candidate_process_scope.quiesce_candidate_scope(
-                IDENTITY, RUN_ID, RUN_TOKEN,
-                cgroup_root=self.root, runner=self.runner,
+                self.session, cgroup_root=self.root, runner=self.runner,
             )
         self.assertFalse(any("stop" in command for command in self.runner.commands))
 
@@ -358,8 +394,7 @@ class CandidateScopeTests(unittest.TestCase):
         self.write_scope(events="populated 1\nfrozen 0\n", procs="123\n")
         with self.assertRaises(Exception):
             candidate_process_scope.quiesce_candidate_scope(
-                IDENTITY, RUN_ID, RUN_TOKEN,
-                cgroup_root=self.root, runner=self.runner,
+                self.session, cgroup_root=self.root, runner=self.runner,
             )
 
     def test_quiescer_rechecks_population_and_pending_jobs_after_stop(self):
@@ -369,8 +404,7 @@ class CandidateScopeTests(unittest.TestCase):
         self.runner.on_stop = keep_populated
         with self.assertRaises(ValueError):
             candidate_process_scope.quiesce_candidate_scope(
-                IDENTITY, RUN_ID, RUN_TOKEN,
-                cgroup_root=self.root, runner=self.runner,
+                self.session, cgroup_root=self.root, runner=self.runner,
             )
 
     def test_quiescer_is_idempotent_for_a_proven_garbage_collected_scope(self):
@@ -483,7 +517,7 @@ class CandidateScopeIntegrationTests(unittest.TestCase):
                 self.assertIn(str(child_pid), pids)
 
                 stopped = candidate_process_scope.quiesce_candidate_scope(
-                    identity, run_id, run_token
+                    FakeLifecycleSession(state="candidate_stop_intent", identity=identity)
                 )
                 self.assertTrue(stopped["quiesced"])
                 self.assertTrue(stopped["empty"])
