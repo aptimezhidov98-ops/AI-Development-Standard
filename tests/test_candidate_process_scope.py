@@ -111,7 +111,7 @@ class CandidateScopeTests(unittest.TestCase):
         if self.group.is_dir() and not self.group.is_symlink():
             for child in self.group.iterdir():
                 child.unlink()
-            self.remove_scope()
+            self.group.rmdir()
 
     def inspect(self, runner=None, identity=IDENTITY):
         return candidate_process_scope.inspect_candidate_scope(
