@@ -1,6 +1,7 @@
 # Generation-aware ext4 workspace recovery contract
 
-**Status:** design checkpoint; not an implementation or production-readiness claim.  
+**Status:** historical design checkpoint; not an implementation or production-readiness claim. The initial schema-v4→v5 proposal below was superseded by implemented schemas v5/v6 and current schema v7.  
+**Current journal contracts:** [schema v6](CANDIDATE-JOURNAL-SCHEMA-V6.md) and [schema v7](CANDIDATE-JOURNAL-SCHEMA-V7.md). Older v4/v5 references in this document are retained as design history, not as the current journal specification.
 **Scope:** Linux ext4 loop-backed benchmark workspace on the existing PR #13 branch. Windows backend, macOS, and production workspace quota enablement are outside this change.
 
 ## 1. Purpose and safety boundary

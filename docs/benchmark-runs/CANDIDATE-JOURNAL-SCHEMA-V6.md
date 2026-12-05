@@ -1,6 +1,6 @@
 # Candidate lifecycle journal schema v6
 
-**Status:** implemented journal-format and transition-graph contract; not a complete agent launcher, process observer, watchdog, or recovery actor.  
+**Status:** frozen schema-v6 journal format and transition graph. Candidate lifecycle actors and scope observer/quiescer are implemented for v6/v7; no complete agent launcher, watchdog actor, or recovery actor is claimed.  
 **Compatibility:** schema v5 remains a separately validated legacy format. No automatic migration is performed.
 
 ## 1. Why v6 exists
@@ -93,9 +93,10 @@ Implemented in this stage:
 Not implemented by this stage:
 
 - adapter process launch inside the systemd scope;
-- candidate-specific systemd unit inspection and cgroup-v2 observer/quiescer;
-- live proof that the agent and detached descendants are inside the scope;
-- watchdog/recovery actor wiring to the new states;
-- schema-v6 full crash-injection and live systemd integration matrix.
+- live proof that a real external agent and all detached descendants are inside the scope;
+- watchdog/recovery actor wiring to the candidate states;
+- schema-v6 full crash-injection matrix.
+
+The candidate-scope observer/quiescer and journal-locked launch/start/stop actors were implemented in subsequent stages. Schema v7 adds the separate pre-side-effect lease-arm intent; see [schema v7](CANDIDATE-JOURNAL-SCHEMA-V7.md).
 
 No workspace quota, full recovery, or production readiness is claimed until those remaining items pass CI and live Linux integration tests on the exact candidate HEAD.

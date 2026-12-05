@@ -1,6 +1,6 @@
 # Controller-owned agent adapter protocol
 
-**Status:** the vendor-neutral immutable launch-specification primitive is implemented. No lifecycle actor, process launcher, or vendor CLI adapter is implemented.
+**Status:** the vendor-neutral immutable launch-specification primitive and journal-locked candidate lifecycle actors (launch-intent preparation, start verification, stop/quiescence) are implemented. No external process launcher or vendor CLI adapter is implemented.
 **Applies to:** schema-v6/v7 candidate lifecycle on PR #13.
 **Decision:** keep the controller interface vendor-neutral; admit a concrete CLI only after its execution, authentication, and tool-process boundaries pass the gates below.
 

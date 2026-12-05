@@ -1,6 +1,6 @@
 # Candidate agent execution and process-scope contract
 
-**Status:** architecture decision and implementation contract. Candidate-scope observer/quiescer primitives and a live Ubuntu probe are implemented; controller adapter, watchdog/recovery actor wiring, and production readiness are not claimed.  
+**Status:** architecture decision and implementation contract. Candidate-scope observer/quiescer primitives, a live Ubuntu probe, and journal-locked launch-intent/start/stop actors are implemented; external CLI process launcher, watchdog/recovery actor wiring, and production readiness are not claimed.  
 **Scope:** Linux systemd/cgroup-v2 candidate-agent execution for the ext4 workspace lifecycle on PR #13. Windows and macOS execution backends are separate work.
 
 ## 1. Decision
@@ -18,7 +18,7 @@ The adapter must execute the real agent command as a child of the systemd scope.
 
 ## 2. Durable scope identity
 
-For schema-v5-compatible identity derivation, the candidate scope unit name is deterministic:
+For schema-v6/v7-compatible candidate identity derivation, the candidate scope unit name is deterministic:
 
     agent-candidate-{run_id}-{run_token}.scope
 
