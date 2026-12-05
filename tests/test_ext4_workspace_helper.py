@@ -1312,6 +1312,48 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
         session.record_verified_unmount.return_value = {"state": "unmounted"}
         return attachment, journal, session, context, observation
 
+    def test_finalizer_holds_one_session_across_intent_and_verified_unmount(self):
+        session = mock.MagicMock()
+        session.read.return_value = {"state": "snapshot_verified"}
+        context = mock.MagicMock()
+        context.__enter__.return_value = session
+        context.__exit__.return_value = False
+        expected = {"state": "unmounted"}
+        with mock.patch.object(helper, "_require_root"), \\
+             mock.patch.object(helper, "lifecycle_session", return_value=context) as lock, \\
+             mock.patch.object(helper, "_unmount_image_and_record_at", return_value=expected) as unmount:
+            result = helper.finalize_workspace_unmount(
+                self.root, "run-finalizer", self.target,
+                mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+            )
+        self.assertEqual(result, expected)
+        lock.assert_called_once_with(self.root, "run-finalizer")
+        session.transition.assert_called_once_with("snapshot_verified", "unmount_intent")
+        unmount.assert_called_once_with(
+            session, self.target,
+            mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+        )
+
+    def test_finalizer_retries_persisted_unmount_intent_without_retransition(self):
+        session = mock.MagicMock()
+        session.read.return_value = {"state": "unmount_intent"}
+        context = mock.MagicMock()
+        context.__enter__.return_value = session
+        context.__exit__.return_value = False
+        with mock.patch.object(helper, "_require_root"), \\
+             mock.patch.object(helper, "lifecycle_session", return_value=context), \\
+             mock.patch.object(helper, "_unmount_image_and_record_at", return_value={"state": "unmounted"}) as unmount:
+            result = helper.finalize_workspace_unmount(
+                self.root, "run-finalizer-retry", self.target,
+                mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+            )
+        self.assertEqual(result, {"state": "unmounted"})
+        session.transition.assert_not_called()
+        unmount.assert_called_once_with(
+            session, self.target,
+            mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+        )
+
     def test_unmount_actor_verifies_exact_generation_and_records_only_after_absence(self):
         attachment, journal, session, context, observation = self._unmount_actor_fixture()
         try:
