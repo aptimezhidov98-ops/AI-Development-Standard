@@ -201,7 +201,8 @@ def inspect_systemd_lease(
     control_group = service["ControlGroup"]
     group_parts = control_group.split("/") if isinstance(control_group, str) else []
     if (
-        not control_group.startswith("/")
+        not isinstance(control_group, str)
+        or not control_group.startswith("/")
         or control_group == "/"
         or control_group != os.path.normpath(control_group)
         or any(part in {"", ".", ".."} for part in group_parts[1:])
