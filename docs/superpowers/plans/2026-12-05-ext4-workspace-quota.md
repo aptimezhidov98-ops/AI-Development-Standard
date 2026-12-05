@@ -393,3 +393,14 @@ The schema-v3 journal is advanced to schema v4 before changing its identity shap
 - The Linux-only descriptor-relative observer is safe to import on platforms without POSIX no-follow directory opens; its tests skip where those primitives are unavailable.
 - The privileged live-systemd integration test now passes the quiescer's post-stop observation into the cgroup-v2 observer and requires an empty scope.
 - Focused process-scope coverage: 18 tests. Full repository suite: 239 tests.
+
+
+
+### Controller-managed candidate-agent execution contract checkpoint — 2026-12-05
+
+- Architecture decision: keep the AI agent as a replaceable external executable, but launch it only through a controller-owned adapter. The adapter owns the run lock, environment boundary, process containment, resource limits, and cleanup. Do not embed a vendor-specific agent runtime in lifecycle/recovery code.
+- Added docs/benchmark-runs/CANDIDATE-AGENT-EXECUTION-CONTRACT.md with the adapter, scope identity, observer/quiescence, lifecycle ordering, recovery gate, and required test contracts.
+- Candidate scope identity is derived as agent-candidate-{run_id}-{run_token}.scope from the exact schema-v5 journal identity. Current run-ID and token bounds keep the name within systemd's unit-name length limit. A collision is rejected; arbitrary unit names and the generic runner's acceptance-test scope are not candidate identity.
+- This derivation avoids a redundant persisted unit-name field, but does not yet solve durable launch-state tracking. Before implementation, prove that the existing append-only journal operations can represent launch intent, verified activation, and verified quiescence. If not, design an explicit schema bump; never silently add a field to schema v5.
+- The generic runner's systemd scope still encloses baseline/final acceptance commands only. It must not be presented as containment of the external agent.
+- Next: inspect the journal transition/operation API and systemd command boundary; implement and test the pure deterministic scope-identity helper first. Then implement the separate candidate-scope observer/quiescer and adapter wiring. Do not enable workspace quota or claim recovery complete.
