@@ -1523,10 +1523,13 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
                  mock.patch.object(helper, "lifecycle_session", return_value=context) as lock, \
                  mock.patch.object(helper, "observe_mount_namespace", return_value=observation) as observe, \
                  mock.patch.object(helper, "unmount_exact") as unmount, \
-                 mock.patch.object(helper, "verify_mount_absent_in_namespace", return_value={
-                     "mount_namespace_device": observation["mount_namespace_device"],
-                     "mount_namespace_inode": observation["mount_namespace_inode"],
-                 }) as absent:
+                 mock.patch.object(helper, "verify_mount_absent_in_namespace", side_effect=[
+                     ValueError("mount target remains occupied after unmount"),
+                     {
+                         "mount_namespace_device": observation["mount_namespace_device"],
+                         "mount_namespace_inode": observation["mount_namespace_inode"],
+                     },
+                 ]) as absent:
                 result = helper.unmount_image_and_record(
                     self.root, "run-unmount-actor", self.target,
                     mountinfo_path=self.mountinfo, namespace_path=self.namespace,
@@ -1544,7 +1547,8 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
                 )}, "workspace": journal["identity"]["workspace"]},
                 mountinfo_path=self.mountinfo,
             )
-            absent.assert_called_once_with(
+            self.assertEqual(absent.call_count, 2)
+            absent.assert_called_with(
                 self.target, observation["mount_namespace_device"],
                 observation["mount_namespace_inode"],
                 mountinfo_path=self.mountinfo, namespace_path=self.namespace,
@@ -1560,6 +1564,7 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
             with mock.patch.object(helper, "_require_root"), \
                  mock.patch.object(helper, "lifecycle_session", return_value=context), \
                  mock.patch.object(helper, "observe_mount_namespace", return_value=changed), \
+                 mock.patch.object(helper, "verify_mount_absent_in_namespace", side_effect=ValueError("mount target remains occupied after unmount")), \
                  mock.patch.object(helper, "unmount_exact") as unmount:
                 with self.assertRaisesRegex(ValueError, "does not match"):
                     helper.unmount_image_and_record(
@@ -1578,7 +1583,10 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
                  mock.patch.object(helper, "lifecycle_session", return_value=context), \
                  mock.patch.object(helper, "observe_mount_namespace", return_value=observation), \
                  mock.patch.object(helper, "unmount_exact"), \
-                 mock.patch.object(helper, "verify_mount_absent_in_namespace", side_effect=ValueError("occupied")):
+                 mock.patch.object(helper, "verify_mount_absent_in_namespace", side_effect=[
+                     ValueError("mount target remains occupied after unmount"),
+                     ValueError("occupied"),
+                 ]):
                 with self.assertRaisesRegex(RuntimeError, "absence or target vacancy"):
                     helper.unmount_image_and_record(
                         self.root, "run-unmount-actor", self.target,
@@ -1596,7 +1604,10 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
                  mock.patch.object(helper, "lifecycle_session", return_value=context), \
                  mock.patch.object(helper, "observe_mount_namespace", return_value=observation), \
                  mock.patch.object(helper, "unmount_exact"), \
-                 mock.patch.object(helper, "verify_mount_absent_in_namespace", return_value={}):
+                 mock.patch.object(helper, "verify_mount_absent_in_namespace", side_effect=[
+                     ValueError("mount target remains occupied after unmount"),
+                     {},
+                 ]):
                 with self.assertRaisesRegex(RuntimeError, "journal persistence failed"):
                     helper.unmount_image_and_record(
                         self.root, "run-unmount-actor", self.target,
