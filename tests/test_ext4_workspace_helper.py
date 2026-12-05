@@ -1,0 +1,127 @@
+"""Unit tests for ext4 workspace lifecycle journal and identity validation."""
+
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from scripts import ext4_workspace_helper as helper
+
+
+class Ext4WorkspaceJournalTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.state_dir = self.root / "state"
+        self.state_dir.mkdir(mode=0o700)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_journal_is_created_atomically_with_restrictive_permissions(self):
+        state = {
+            "schema_version": 1,
+            "run_token": "a" * 64,
+            "state": "image_created",
+            "image": {"path": "/var/lib/benchmark/run.img", "device": 8, "inode": 123},
+        }
+        path = helper.write_journal(self.state_dir, "run-1", state)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(path.stat().st_uid, os.getuid())
+        self.assertEqual(helper.read_journal(self.state_dir, "run-1"), state)
+        self.assertFalse(list(self.state_dir.glob("*.tmp")))
+
+    def test_journal_rejects_symlink_state_directory_and_journal_file(self):
+        state = {"schema_version": 1, "run_token": "b" * 64, "state": "image_created"}
+        link_dir = self.root / "state-link"
+        link_dir.symlink_to(self.state_dir, target_is_directory=True)
+        with self.assertRaises((ValueError, OSError)):
+            helper.write_journal(link_dir, "run-2", state)
+
+        journal = self.state_dir / "run-2.json"
+        journal.symlink_to(self.root / "victim")
+        with self.assertRaises((ValueError, OSError)):
+            helper.read_journal(self.state_dir, "run-2")
+
+    def test_journal_rejects_corruption_and_unexpected_schema(self):
+        path = self.state_dir / "run-3.json"
+        path.write_text("{broken", encoding="utf-8")
+        path.chmod(0o600)
+        with self.assertRaises(ValueError):
+            helper.read_journal(self.state_dir, "run-3")
+
+        path.write_text(json.dumps({"schema_version": 99}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            helper.read_journal(self.state_dir, "run-3")
+
+    def test_run_id_is_validated_before_path_construction(self):
+        for run_id in ("../escape", "/tmp/escape", "", ".", "a/b"):
+            with self.subTest(run_id=run_id):
+                with self.assertRaises(ValueError):
+                    helper.journal_path(self.state_dir, run_id)
+
+    def test_journal_transition_rejects_state_regression(self):
+        initial = {
+            "schema_version": 1,
+            "run_token": "c" * 64,
+            "state": "snapshot_verified",
+        }
+        helper.write_journal(self.state_dir, "run-4", initial)
+        with self.assertRaises(ValueError):
+            helper.update_journal(self.state_dir, "run-4", {"state": "image_created"})
+
+    def test_mount_identity_parser_requires_exact_single_mount(self):
+        record = {
+            "mount_id": "42",
+            "target": "/run/benchmark/workspace",
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+        }
+        mountinfo = (
+            "42 30 7:7 / /run/benchmark/workspace rw,relatime - ext4 /dev/loop7 rw\n"
+            "43 30 7:8 / /run/benchmark/workspace rw,relatime - ext4 /dev/loop8 rw\n"
+        )
+        with self.assertRaises(ValueError):
+            helper.verify_mount_identity(mountinfo, record)
+
+    def test_mount_identity_parser_rejects_wrong_type_source_and_mount_id(self):
+        record = {
+            "mount_id": "42",
+            "target": "/run/benchmark/workspace",
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+        }
+        for line in (
+            "41 30 7:7 / /run/benchmark/workspace rw - ext4 /dev/loop7 rw",
+            "42 30 7:7 / /run/benchmark/workspace rw - tmpfs tmpfs rw",
+            "42 30 7:7 / /run/benchmark/workspace rw - ext4 /dev/loop8 rw",
+        ):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                helper.verify_mount_identity(line, record)
+
+    def test_image_identity_checks_device_and_inode_not_path_only(self):
+        image = self.root / "workspace.img"
+        image.write_bytes(b"image")
+        identity = helper.image_identity(image)
+        self.assertEqual(identity["device"], image.stat().st_dev)
+        self.assertEqual(identity["inode"], image.stat().st_ino)
+        replacement = self.root / "replacement.img"
+        replacement.write_bytes(b"image")
+        with self.assertRaises(ValueError):
+            helper.verify_image_identity(replacement, identity)
+
+    def test_shared_lock_is_exclusive_and_released_after_exception(self):
+        lock_path = self.state_dir / "run-5.lock"
+        with helper.run_lock(lock_path):
+            with self.assertRaises(BlockingIOError):
+                with helper.run_lock(lock_path, blocking=False):
+                    pass
+        with helper.run_lock(lock_path, blocking=False):
+            pass
+
+
+if __name__ == "__main__":
+    unittest.main()
