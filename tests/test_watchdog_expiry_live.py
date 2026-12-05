@@ -150,7 +150,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                         "/usr/bin/systemctl", "--system", "edit", "--runtime", "--stdin",
                         lease["timer_unit"],
                     ],
-                    input="[Timer]\\nRemainAfterElapse=yes\\n",
+                    input="[Timer]\nRemainAfterElapse=yes\n",
                     check=True, text=True, capture_output=True, timeout=10,
                 )
 
