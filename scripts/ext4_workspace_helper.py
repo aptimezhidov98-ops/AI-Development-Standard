@@ -1770,77 +1770,77 @@ def _unmount_image_and_record_at(
     mountinfo_path = Path(mountinfo_path)
     namespace_path = Path(namespace_path)
 
-journal = session.read()
-expected_state = journal.get("state")
-if expected_state not in {"unmount_intent", "watchdog_unmount_intent"}:
-    raise ValueError("journal is not in a supported unmount-intent state")
-identity = journal["identity"]
-workspace = identity.get("workspace")
-if not isinstance(workspace, dict) or workspace.get("path") != target_text:
-    raise ValueError("unmount target does not match the journal workspace")
-history = identity.get("mount_history")
-current_generation = identity.get("current_mount")
-if (
-    not isinstance(history, list) or not history
-    or type(current_generation) is not int
-    or current_generation != len(history)
-):
-    raise ValueError("journal does not identify a current latest mount generation")
-generation = history[-1]
-if generation.get("generation") != current_generation:
-    raise ValueError("current mount generation does not match append-only history")
+    journal = session.read()
+    expected_state = journal.get("state")
+    if expected_state not in {"unmount_intent", "watchdog_unmount_intent"}:
+        raise ValueError("journal is not in a supported unmount-intent state")
+    identity = journal["identity"]
+    workspace = identity.get("workspace")
+    if not isinstance(workspace, dict) or workspace.get("path") != target_text:
+        raise ValueError("unmount target does not match the journal workspace")
+    history = identity.get("mount_history")
+    current_generation = identity.get("current_mount")
+    if (
+        not isinstance(history, list) or not history
+        or type(current_generation) is not int
+        or current_generation != len(history)
+    ):
+        raise ValueError("journal does not identify a current latest mount generation")
+    generation = history[-1]
+    if generation.get("generation") != current_generation:
+        raise ValueError("current mount generation does not match append-only history")
 
-loop_identity = identity.get("loop")
-observed = observe_mount_namespace(
-    target,
-    loop_identity,
-    mountinfo_path=mountinfo_path,
-    namespace_path=namespace_path,
-)
-expected_fields = (
-    "mount_id", "target", "filesystem", "source", "major", "minor",
-    "mount_namespace_device", "mount_namespace_inode",
-)
-if any(generation.get(key) != observed.get(key) for key in expected_fields):
-    raise ValueError("live mount observation does not match the journal's current generation")
-
-mount_record = {
-    key: generation[key]
-    for key in ("mount_id", "target", "filesystem", "source", "major", "minor")
-}
-try:
-    unmount_exact(
+    loop_identity = identity.get("loop")
+    observed = observe_mount_namespace(
         target,
-        {"mount": mount_record, "workspace": workspace},
-        mountinfo_path=mountinfo_path,
-    )
-except Exception as error:
-    raise RuntimeError(
-        "exact-generation unmount failed; the journal current mount was not cleared"
-    ) from error
-
-try:
-    verify_mount_absent_in_namespace(
-        target,
-        generation["mount_namespace_device"],
-        generation["mount_namespace_inode"],
+        loop_identity,
         mountinfo_path=mountinfo_path,
         namespace_path=namespace_path,
     )
-except Exception as error:
-    raise RuntimeError(
-        "unmount returned but same-namespace absence or target vacancy "
-        "could not be independently verified; journal current mount remains recorded"
-    ) from error
+    expected_fields = (
+        "mount_id", "target", "filesystem", "source", "major", "minor",
+        "mount_namespace_device", "mount_namespace_inode",
+    )
+    if any(generation.get(key) != observed.get(key) for key in expected_fields):
+        raise ValueError("live mount observation does not match the journal's current generation")
 
-new_state = "unmounted" if expected_state == "unmount_intent" else "watchdog_unmounted"
-try:
-    return session.record_verified_unmount(expected_state, new_state)
-except Exception as error:
-    raise RuntimeError(
-        "mount absence was verified but journal persistence failed; "
-        "the current mount pointer remains recorded for reconciliation"
-    ) from error
+    mount_record = {
+        key: generation[key]
+        for key in ("mount_id", "target", "filesystem", "source", "major", "minor")
+    }
+    try:
+        unmount_exact(
+            target,
+            {"mount": mount_record, "workspace": workspace},
+            mountinfo_path=mountinfo_path,
+        )
+    except Exception as error:
+        raise RuntimeError(
+            "exact-generation unmount failed; the journal current mount was not cleared"
+        ) from error
+
+    try:
+        verify_mount_absent_in_namespace(
+            target,
+            generation["mount_namespace_device"],
+            generation["mount_namespace_inode"],
+            mountinfo_path=mountinfo_path,
+            namespace_path=namespace_path,
+        )
+    except Exception as error:
+        raise RuntimeError(
+            "unmount returned but same-namespace absence or target vacancy "
+            "could not be independently verified; journal current mount remains recorded"
+        ) from error
+
+    new_state = "unmounted" if expected_state == "unmount_intent" else "watchdog_unmounted"
+    try:
+        return session.record_verified_unmount(expected_state, new_state)
+    except Exception as error:
+        raise RuntimeError(
+            "mount absence was verified but journal persistence failed; "
+            "the current mount pointer remains recorded for reconciliation"
+        ) from error
 
 
 def unmount_image_and_record(
