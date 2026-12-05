@@ -158,3 +158,14 @@
 Новые тесты проверяют активность/population перед started, порядок stop-intent → quiesce → stopped, восстановление из stop-intent и сохранение stop-intent при ошибке quiescence.
 
 Проверено на точном HEAD `a6fbfb737f0ac2aec25218e1d439f95c5542cef1`: Validate standard SUCCESS (321 tests, 7 skipped; Windows finalization lock SUCCESS), Linux sandbox probe SUCCESS. Эти actors управляют только журналом и уже созданным scope. Они не запускают внешний CLI и не обрабатывают credentials/network.
+
+
+## Текущая контрольная точка — 2026-12-06
+
+- Фактический PR #13 HEAD: `774c02ca9a12674e9271bde05e9adc220ca2284f`, ветка `feat/linux-bwrap-runner-integration`, PR остаётся Draft/open.
+- На этом точном HEAD обе проверки завершились SUCCESS: Validate standard #47578276957 и Linux sandbox probe #47578276948. Windows finalization lock также SUCCESS; Linux live probes, включая ext4 orphan-mount watchdog probe и v7 systemd lease creation/quiescence, SUCCESS.
+- Schema-v7 lease creator/reconciler уже реализованы в `scripts/systemd_lease.py`; повторно их не реализовывать.
+- Важно: live ext4 watchdog probe в CI — отдельный shell helper. Он не является production watchdog actor и не вызывает journal-bound candidate lifecycle.
+- Следующий этап: production watchdog expiry actor. До изменения кода определить и протестировать подтверждение фактического срабатывания timer, корректную обработку race из `lease_arm_intent`, durable expiry intent, exact candidate-scope quiescence, exact-generation ext4 unmount и штатный выход watchdog service без самостановки.
+- После этого: controller recovery actor, freeze/thaw + verified snapshot/restore, crash-injection matrix. Workspace quota остаётся выключенной.
+- Не начинать реализацию watchdog до согласования переходов schema-v7 и зависимостей между systemd_lease, candidate_lifecycle и ext4 helper; не ослаблять существующие v5/v6 contracts.
