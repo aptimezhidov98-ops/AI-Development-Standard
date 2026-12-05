@@ -268,7 +268,7 @@ def create_image(image: Path, image_bytes: int, runner=subprocess.run) -> dict:
     if image.is_symlink() or image.exists():
         raise ValueError("backing image destination must be absent")
     image.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd = os.open(image, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fd = os.open(image, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         os.ftruncate(fd, image_bytes)
         os.fsync(fd)
