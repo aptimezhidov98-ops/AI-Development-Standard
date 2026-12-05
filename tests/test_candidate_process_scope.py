@@ -37,12 +37,16 @@ class FakeLifecycleSession:
             "schema_version": 6,
             "run_id": RUN_ID,
             "run_token": RUN_TOKEN,
+            "revision": 9,
             "state": state,
             "identity": {"candidate": identity},
         }
 
     def read(self):
         return self.journal
+
+    def transition(self, *args, **kwargs):
+        raise AssertionError("quiescer must not mutate journal transitions")
 
 
 class FakeSystemctl:
