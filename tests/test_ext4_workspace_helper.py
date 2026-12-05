@@ -592,8 +592,18 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         target_stat = target.stat()
         parent_fd, target_fd, identity = helper._open_workspace_target(
             target,
-            {"parent_device": parent_stat.st_dev, "parent_inode": parent_stat.st_ino},
-        )
+
+            {
+
+                "path": str(target),
+
+                "parent_device": parent_stat.st_dev,
+
+                "parent_inode": parent_stat.st_ino,
+
+            },
+
+            )
         moved_parent = self.root / "workspace-parent-original"
         replacement_parent = self.root / "workspace-parent-replacement"
         try:
