@@ -490,6 +490,7 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
 
     def test_requires_timer_fire_and_exact_current_service_invocation(self):
         runner = FakeSystemctl()
+        runner.service_state = "active"
         evidence = self.inspect(runner)
         self.assertEqual(evidence["timer"]["last_trigger_monotonic_usec"], 123456789)
         self.assertEqual(evidence["service"]["main_pid"], os.getpid())
@@ -505,11 +506,13 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
 
     def test_rejects_wrong_main_pid_or_invocation_id(self):
         runner = FakeSystemctl()
+        runner.service_state = "active"
         runner.main_pid = str(os.getpid() + 1)
         with self.assertRaisesRegex(ValueError, "MainPID"):
             self.inspect(runner)
 
         runner = FakeSystemctl()
+        runner.service_state = "active"
         runner.invocation_id = "e" * 32
         with self.assertRaisesRegex(ValueError, "invocation ID"):
             self.inspect(runner)
@@ -521,12 +524,14 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
             self.inspect(runner)
 
         runner = FakeSystemctl()
+        runner.service_state = "active"
         runner.pending_jobs = [(23, SERVICE_UNIT, "stop", "waiting")]
         with self.assertRaisesRegex(ValueError, "pending systemd jobs"):
             self.inspect(runner)
 
     def test_timer_stop_never_stops_its_own_service(self):
         runner = FakeSystemctl()
+        runner.service_state = "active"
         evidence = systemd_lease.stop_watchdog_timer_for_current_invocation(
             LEASE, RUN_ID, EXECUTABLE, ARGV,
             pid=os.getpid(), invocation_id="d" * 32, runner=runner,
@@ -536,7 +541,7 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
         ]
         self.assertEqual(stop_targets, [TIMER_UNIT])
         self.assertTrue(evidence["timer_stop_verified"])
-        self.assertEqual(runner.service_state, "inactive" if False else "inactive")
+        self.assertEqual(runner.service_state, "active")
 
 
 class SystemdLeaseLifecycleTests(unittest.TestCase):
