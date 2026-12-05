@@ -28,7 +28,6 @@ _PROPERTIES = (
     "ActiveState",
     "SubState",
     "ControlGroup",
-    "Type",
     "Slice",
     "KillMode",
     "SendSIGKILL",
@@ -181,7 +180,6 @@ def _validate_systemd_scope(
             )
         if (
             properties["Description"] != expected_description
-            or properties["Type"] != "scope"
             or properties["Slice"] != "system.slice"
             or properties["KillMode"] != "control-group"
             or properties["SendSIGKILL"].lower() != "yes"
@@ -200,7 +198,6 @@ def _validate_systemd_scope(
             or sub_state != "dead"
             or control_group != ""
             or properties.get("Description", "") not in {"", unit}
-            or properties.get("Type", "") != ""
             or properties.get("Slice", "") != ""
         ):
             raise ValueError("garbage-collected candidate scope has contradictory unit state")
