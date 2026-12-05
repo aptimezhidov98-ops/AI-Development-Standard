@@ -231,6 +231,7 @@ class CandidateScopeTests(unittest.TestCase):
         self.remove_scope()
         runner = FakeSystemctl()
         runner.load_state = "not-found"
+        runner.description = ""
         runner.active_state = "inactive"
         runner.sub_state = "dead"
         runner.control_group = ""
@@ -249,6 +250,7 @@ class CandidateScopeTests(unittest.TestCase):
         (self.root / "system.slice").rmdir()
         runner = FakeSystemctl()
         runner.load_state = "not-found"
+        runner.description = ""
         runner.active_state = "inactive"
         runner.sub_state = "dead"
         runner.control_group = ""
