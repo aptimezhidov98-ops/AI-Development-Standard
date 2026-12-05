@@ -21,6 +21,7 @@ _COMMAND_TIMEOUT_SECONDS = 10
 
 _TIMER_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "Triggers", "FragmentPath",
+    "RemainAfterElapse",
 )
 _SERVICE_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "TriggeredBy",
@@ -226,6 +227,8 @@ def inspect_systemd_lease(
         raise ValueError("watchdog service is not configured to run as root")
     if require_timer_only_start and service["RefuseManualStart"].lower() != "yes":
         raise ValueError("watchdog service permits manual start outside its timer trigger")
+    if require_timer_only_start and timer["RemainAfterElapse"].lower() != "yes":
+        raise ValueError("watchdog timer is not retained after elapse for independent firing proof")
 
     actual_executable, actual_argv = _parse_exec_start(service["ExecStart"])
     if actual_executable != expected_executable or actual_argv != " ".join(expected_argv):
@@ -243,6 +246,7 @@ def inspect_systemd_lease(
             "sub_state": timer["SubState"],
             "triggers": timer["Triggers"],
             "fragment_path": timer["FragmentPath"],
+            "remain_after_elapse": timer["RemainAfterElapse"].lower(),
         },
         "service": {
             "unit": service_unit,
@@ -748,6 +752,7 @@ def _invoke_systemd_run(
         "--quiet",
         f"--unit={base}",
         f"--on-active={delay_seconds}s",
+        "--timer-property=RemainAfterElapse=yes",
         "--property=User=root",
         "--property=Group=root",
         "--property=RefuseManualStart=yes",
