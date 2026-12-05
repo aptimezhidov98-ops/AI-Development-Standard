@@ -147,9 +147,10 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 )
                 subprocess.run(
                     [
-                        "/usr/bin/systemctl", "--system", "set-property", "--runtime",
-                        lease["timer_unit"], "RemainAfterElapse=yes",
+                        "/usr/bin/systemctl", "--system", "edit", "--runtime", "--stdin",
+                        lease["timer_unit"],
                     ],
+                    input="[Timer]\\nRemainAfterElapse=yes\\n",
                     check=True, text=True, capture_output=True, timeout=10,
                 )
 
