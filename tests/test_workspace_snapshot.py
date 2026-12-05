@@ -4,6 +4,7 @@ import os
 import stat
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 try:
@@ -125,6 +126,68 @@ class WorkspaceSnapshotTests(unittest.TestCase):
         parent_link.symlink_to(real_parent, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "real directory"):
             self.api().create_verified_snapshot(real_source, parent_link / "snapshot")
+
+
+    def test_destination_created_after_absence_check_is_never_overwritten(self):
+        (self.source / "result.txt").write_text("candidate", encoding="utf-8")
+        destination = self.root / "snapshot"
+        api = self.api()
+        original_mkdir = workspace_snapshot.os.mkdir
+        injected = False
+
+        def create_racing_destination(path, mode=0o777, *, dir_fd=None):
+            nonlocal injected
+            if path == "snapshot" and dir_fd is not None and not injected:
+                injected = True
+                original_mkdir(path, mode, dir_fd=dir_fd)
+                child_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY, dir_fd=dir_fd)
+                try:
+                    sentinel_fd = os.open(
+                        "keep.txt", os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                        0o600, dir_fd=child_fd,
+                    )
+                    try:
+                        os.write(sentinel_fd, b"unrelated")
+                    finally:
+                        os.close(sentinel_fd)
+                finally:
+                    os.close(child_fd)
+            return original_mkdir(path, mode, dir_fd=dir_fd)
+
+        with mock.patch.object(workspace_snapshot.os, "mkdir", side_effect=create_racing_destination):
+            with self.assertRaises(FileExistsError):
+                api.create_verified_snapshot(self.source, destination)
+
+        self.assertEqual((destination / "keep.txt").read_text(encoding="utf-8"), "unrelated")
+
+    def test_open_directory_rejects_ancestor_replaced_with_symlink_after_validation(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "sentinel.txt").write_text("outside", encoding="utf-8")
+        original_root = self.root
+        moved_root = self.root.with_name(self.root.name + "-moved")
+        original_open = os.open
+        swapped = False
+
+        def replace_ancestor_then_open(path, flags, *args, **kwargs):
+            nonlocal swapped
+            if path == "/" and not swapped:
+                root_fd = original_open(path, flags, *args, **kwargs)
+                os.rename(original_root, moved_root)
+                os.symlink(outside, original_root)
+                swapped = True
+                return root_fd
+            return original_open(path, flags, *args, **kwargs)
+
+        try:
+            with mock.patch.object(workspace_snapshot.os, "open", side_effect=replace_ancestor_then_open):
+                with self.assertRaisesRegex(ValueError, "real directory"):
+                    workspace_snapshot.inventory_tree(original_root / "workspace")
+        finally:
+            if original_root.is_symlink():
+                original_root.unlink()
+            if moved_root.exists():
+                os.rename(moved_root, original_root)
 
 
 if __name__ == "__main__":
