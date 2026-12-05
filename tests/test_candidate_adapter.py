@@ -86,6 +86,11 @@ class CandidateLaunchSpecTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "absolute"):
             self.build(executable="python", argv=("python", "--version"))
 
+    def test_rejects_missing_or_non_executable_program(self):
+        missing = str(self.workspace / "missing-agent")
+        with self.assertRaisesRegex(ValueError, "installed executable"):
+            self.build(executable=missing, argv=(missing, "--version"))
+
     def test_rejects_argv_that_does_not_start_with_exact_executable(self):
         with self.assertRaisesRegex(ValueError, "argv\[0\]"):
             self.build(argv=("python", "--version"))
