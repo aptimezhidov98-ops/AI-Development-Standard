@@ -169,3 +169,22 @@
 - Следующий этап: production watchdog expiry actor. До изменения кода определить и протестировать подтверждение фактического срабатывания timer, корректную обработку race из `lease_arm_intent`, durable expiry intent, exact candidate-scope quiescence, exact-generation ext4 unmount и штатный выход watchdog service без самостановки.
 - После этого: controller recovery actor, freeze/thaw + verified snapshot/restore, crash-injection matrix. Workspace quota остаётся выключенной.
 - Не начинать реализацию watchdog до согласования переходов schema-v7 и зависимостей между systemd_lease, candidate_lifecycle и ext4 helper; не ослаблять существующие v5/v6 contracts.
+
+
+## Watchdog timer-fire proof primitives — 2026-12-06
+
+На точном code HEAD `5517cb0782e94352bdb6a28a018fbd364db1b64b` добавлены в `scripts/systemd_lease.py`:
+
+- `inspect_fired_watchdog_invocation()`: отдельная read-only проверка требует ненулевой `LastTriggerUSecMonotonic`, точного `MainPID` текущего процесса и совпадения systemd `InvocationID` с переменной окружения процесса. Дополнительно повторно проверяются точная timer/service pair, trigger relationship, ExecStart argv, root identity, ControlGroup и отсутствие pending jobs.
+- `stop_watchdog_timer_for_current_invocation()`: сначала повторяет всю проверку, останавливает только точный timer, затем независимо подтверждает inactive timer и что та же watchdog service продолжает работать с теми же MainPID/InvocationID. Остановка собственного service не вызывается.
+
+Добавлены тесты на отсутствие/нулевое/некорректное время срабатывания, несовпадение PID и InvocationID, неактивную service, pending jobs и запрет останавливать собственную service.
+
+Проверки на точном HEAD:
+- Validate standard #47579528826 — SUCCESS; основной набор — 342 tests, включая новые тесты; документационные проверки и consumer-project tests также SUCCESS.
+- Windows finalization lock — SUCCESS.
+- Linux sandbox probe #47579528814 — SUCCESS; все privileged live probes SUCCESS, включая ext4, systemd lease и candidate scope. Полный набор unit tests в этом workflow штатно пропущен, поскольку он уже выполняется в Validate standard.
+
+**Граница этапа:** это только доказательство срабатывания таймера и безопасная остановка таймера. Production watchdog expiry actor ещё не реализован: durable `watchdog_expiry_intent`, candidate quiescence, exact-generation ext4 unmount, service-exit reconciliation и crash-injection matrix остаются открытыми. Workspace quota остаётся выключенной.
+
+Следующий шаг: связать эти проверенные примитивы с schema-v7 journal под одним `lifecycle_session` lock и добавить actor-level crash/retry tests. Затем добавить настоящий privileged live test production actor; существующий shell watchdog probe не считать доказательством actor.
