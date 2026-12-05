@@ -129,6 +129,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     f"--unit={unit_base}",
                     "--on-active=2s",
                     "--timer-property=AccuracySec=1us",
+                    "--timer-property=RemainAfterElapse=yes",
                     "--property=User=root",
                     "--property=Group=root",
                     "--property=RefuseManualStart=yes",
@@ -156,7 +157,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 if observed["state"] != "watchdog_lease_stop_intent":
                     properties = (
                         "Id,LoadState,ActiveState,SubState,Triggers,TriggeredBy,"
-                        "LastTriggerUSecMonotonic,Result,MainPID,InvocationID,"
+                        "LastTriggerUSecMonotonic,RemainAfterElapse,Result,MainPID,InvocationID,"
                         "RefuseManualStart,User,Group,ControlGroup,FragmentPath"
                     )
                     diagnostics = {}
@@ -166,7 +167,9 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                              f"--property={properties}", unit],
                             check=False, text=True, capture_output=True, timeout=5,
                         )
-                        diagnostics[unit.rsplit(".", 1)[-1]] = shown.stdout.strip() or shown.stderr.strip()
+                        diagnostics[unit.rsplit(".", 1)[-1]] = (
+                            shown.stdout.strip() or shown.stderr.strip()
+                        ).replace(run_token, "<redacted>")
                     logs = subprocess.run(
                         ["/usr/bin/journalctl", "--system", "-u", lease["service_unit"],
                          "--no-pager", "-n", "40"],
@@ -175,7 +178,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     self.fail(
                         "watchdog actor did not reach service-exit intent; "
                         f"journal_state={observed['state']}; units={diagnostics}; "
-                        f"service_log={logs.stdout[-8000:]}"
+                        f"service_log={logs.stdout.replace(run_token, '<redacted>')[-8000:]}"
                     )
                 self.assertIsNone(observed["identity"]["current_mount"])
 
