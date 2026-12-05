@@ -860,7 +860,7 @@ def open_recorded_loop_device(
             "size": image_record["size"],
         }
         attachment = LoopDeviceAttachment(
-            Path(loop_record["path"]), actual_major, actual_minor, loop_fd,
+            loop_path, actual_major, actual_minor, loop_fd,
             image_path, image_identity_record,
         )
         observed = verify_loop_attachment(

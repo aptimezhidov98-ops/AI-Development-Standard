@@ -596,11 +596,15 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 return 0
             raise AssertionError(f"unexpected ioctl {command:#x}")
 
-        with mock.patch.object(helper.os, "geteuid", return_value=0):
+        with (
+            mock.patch.object(helper.os, "geteuid", return_value=0),
+            mock.patch.object(helper, "verify_image_identity") as verify_image,
+        ):
             attachment = helper.open_recorded_loop_device(
                 record, dev_root, self.root / "sys",
                 open_fn=fake_open, fstat_fn=fake_fstat, ioctl_fn=fake_ioctl,
             )
+            verify_image.assert_called_once_with(image, record["identity"]["image"])
         try:
             self.assertEqual(attachment.path, "/dev/loop7")
             self.assertEqual(attachment.journal_identity(), record["identity"]["loop"])
@@ -671,12 +675,16 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 })()
             return actual
 
-        with mock.patch.object(helper.os, "geteuid", return_value=0):
+        with (
+            mock.patch.object(helper.os, "geteuid", return_value=0),
+            mock.patch.object(helper, "verify_image_identity") as verify_image,
+        ):
             with self.assertRaisesRegex(ValueError, "major/minor"):
                 helper.open_recorded_loop_device(
                     record, dev_root, self.root / "sys",
                     open_fn=fake_open, fstat_fn=fake_fstat,
                 )
+            verify_image.assert_called_once_with(image, record["identity"]["image"])
         self.assertIsNotNone(opened.get("loop"))
 
     def test_attach_loop_device_configures_and_verifies_pinned_image(self):
