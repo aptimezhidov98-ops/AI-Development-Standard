@@ -323,6 +323,9 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             "mount_id": "42", "target": "/var/lib/benchmark/workspace",
             "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
         }
+        record["identity"]["mount_history"] = [{
+            "generation": 1, **record["identity"]["mount"],
+        }]
         record["identity"]["lease"] = {
             "timer_unit": "benchmark-run.timer", "service_unit": "other.service",
             "run_token": "f" * 64, "timer_trigger": "other.service",
@@ -636,7 +639,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         (sysfs_loop / "sizelimit").write_text(str(image_info["size"]), encoding="ascii")
         (sysfs_loop.parent / "dev").write_text("7:7", encoding="ascii")
         record = {
-            "schema_version": 3,
+            "schema_version": 4,
             "run_id": "run-reopen",
             "run_token": "b" * 64,
             "created_at": "2026-12-05T00:00:00+00:00",
@@ -666,6 +669,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                     "size_limit": image_info["size"],
                 },
                 "mount": None,
+                "mount_history": [],
                 "lease": None,
                 "snapshot": None,
                 "displaced": None,
@@ -727,7 +731,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         dev_root.mkdir()
         (dev_root / "loop7").write_bytes(b"")
         record = {
-            "schema_version": 3,
+            "schema_version": 4,
             "run_id": "run-reopen-mismatch",
             "run_token": "c" * 64,
             "created_at": "2026-12-05T00:00:00+00:00",
@@ -757,6 +761,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                     "size_limit": image_info["size"],
                 },
                 "mount": None,
+                "mount_history": [],
                 "lease": None,
                 "snapshot": None,
                 "displaced": None,

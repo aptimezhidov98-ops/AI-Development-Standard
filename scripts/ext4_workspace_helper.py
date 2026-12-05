@@ -1,6 +1,6 @@
 """Partial privileged ext4 workspace primitives; not a complete lifecycle.
 
-This module provides image creation, a schema-v3 lifecycle journal and
+This module provides image creation, a schema-v4 lifecycle journal and
 shared per-run lock, explicit loop-device allocation/verification, and
 explicit-device mount/unmount primitives. It does not yet implement lifecycle
 actor integration, a watchdog, freeze/snapshot/restore, or crash-safe end-to-end
@@ -405,7 +405,7 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
 def _validate_journal(state: dict) -> None:
     keys = {"schema_version", "run_id", "run_token", "created_at", "state", "revision", "identity"}
     _require_exact_keys(state, keys, "journal")
-    if state["schema_version"] != 4:
+    if type(state["schema_version"]) is not int or state["schema_version"] != 4:
         raise ValueError("unsupported journal schema")
     if not isinstance(state["run_id"], str) or not _RUN_ID.fullmatch(state["run_id"]) or state["run_id"] in {".", ".."}:
         raise ValueError("invalid journal run identifier")
