@@ -497,7 +497,7 @@ class FakeLeaseArmRunner:
                 expected_unit = self.session.read()["identity"]["lease"]["timer_unit"]
                 if (
                     command[-1] != expected_unit
-                    or kwargs.get("input") != "[Timer]\\nRemainAfterElapse=yes\\n"
+                    or kwargs.get("input") != "[Timer]\nRemainAfterElapse=yes\n"
                 ):
                     raise AssertionError("runtime timer-retention drop-in is not journal-bound")
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
@@ -870,7 +870,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                         "/usr/bin/systemctl", "--system", "edit", "--runtime", "--stdin",
                         timer_unit,
                     ],
-                    input="[Timer]\\nRemainAfterElapse=yes\\n",
+                    input="[Timer]\nRemainAfterElapse=yes\n",
                     check=True, text=True, capture_output=True, timeout=10,
                 )
                 diagnostic = subprocess.run(
