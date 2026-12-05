@@ -1,7 +1,11 @@
 """Tests for fail-closed systemd watchdog lease inspection and quiescence."""
 
+import os
+import secrets
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from scripts import systemd_lease
 
@@ -282,6 +286,104 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
             systemd_lease.quiesce_systemd_lease(
                 LEASE, RUN_ID, EXECUTABLE, ARGV, runner=reactivating
             )
+
+
+class SystemdLeaseIntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(
+        os.geteuid() == 0
+        and Path("/usr/bin/systemctl").exists()
+        and Path("/usr/bin/systemd-run").exists(),
+        "requires root and a systemd system manager",
+    )
+    def test_real_systemd_transient_timer_pair_is_inspected_and_quiesced(self):
+        manager = subprocess.run(
+            ["/usr/bin/systemctl", "--system", "show-environment"],
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        if manager.returncode != 0:
+            self.skipTest("systemd system manager is unavailable")
+
+        run_id = f"systemd-probe-{os.getpid()}-{secrets.token_hex(4)}"
+        run_token = secrets.token_hex(32)
+        unit_base = f"benchmark-{run_id}"
+        timer_unit = unit_base + ".timer"
+        service_unit = unit_base + ".service"
+
+        with tempfile.TemporaryDirectory(prefix="systemd-lease-probe-") as directory:
+            script = Path(directory) / "watchdog_probe.py"
+            script.write_text("import time\\ntime.sleep(30)\\n", encoding="utf-8")
+            expected_argv = [
+                "/usr/bin/python3",
+                str(script),
+                "--run-id",
+                run_id,
+                "--run-token",
+                run_token,
+            ]
+            lease = {
+                "timer_unit": timer_unit,
+                "service_unit": service_unit,
+                "run_token": run_token,
+                "timer_trigger": service_unit,
+            }
+            try:
+                for unit in (timer_unit, service_unit):
+                    existing = subprocess.run(
+                        [
+                            "/usr/bin/systemctl", "--system", "show",
+                            "--property=LoadState", "--value", unit,
+                        ],
+                        check=False,
+                        text=True,
+                        capture_output=True,
+                        timeout=10,
+                    )
+                    if existing.returncode == 0 and existing.stdout.strip() not in {
+                        "", "not-found",
+                    }:
+                        self.skipTest("generated transient unit name already exists")
+
+                subprocess.run(
+                    [
+                        "/usr/bin/systemd-run",
+                        "--system",
+                        "--quiet",
+                        f"--unit={unit_base}",
+                        "--on-active=1h",
+                        *expected_argv,
+                    ],
+                    check=True,
+                    text=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+
+                inspected = systemd_lease.inspect_systemd_lease(
+                    lease, run_id, "/usr/bin/python3", expected_argv
+                )
+                self.assertEqual(inspected["timer"]["active_state"], "active")
+                self.assertEqual(inspected["service"]["active_state"], "inactive")
+
+                quiesced = systemd_lease.quiesce_systemd_lease(
+                    lease, run_id, "/usr/bin/python3", expected_argv
+                )
+                self.assertEqual(quiesced["timer"]["active_state"], "inactive")
+                self.assertEqual(quiesced["service"]["active_state"], "inactive")
+                self.assertEqual(quiesced["pending_jobs"], [])
+            finally:
+                subprocess.run(
+                    [
+                        "/usr/bin/systemctl", "--system", "stop",
+                        timer_unit, service_unit,
+                    ],
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                    timeout=15,
+                )
 
 
 if __name__ == "__main__":
