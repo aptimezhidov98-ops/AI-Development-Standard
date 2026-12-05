@@ -48,7 +48,10 @@ def _open_directory(path: Path) -> int:
 def _read_file_at(directory_fd: int, name: str) -> str:
     if name not in {"cgroup.controllers", "cgroup.events", "cgroup.procs", "cgroup.threads"}:
         raise ValueError("unsupported cgroup observation file")
-    fd = os.open(name, _FILE_FLAGS, dir_fd=directory_fd)
+    try:
+        fd = os.open(name, _FILE_FLAGS, dir_fd=directory_fd)
+    except FileNotFoundError as error:
+        raise ValueError("required cgroup observation file is missing") from error
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("cgroup observation file is not a regular pseudo-file")
@@ -154,10 +157,13 @@ def inspect_cgroup_v2_process_scope(
 
         if not stat.S_ISDIR(os.fstat(group_fd).st_mode):
             raise ValueError("recorded cgroup path is not a directory")
-        events = _parse_events(_read_file_at(group_fd, "cgroup.events"))
+        events_before = _parse_events(_read_file_at(group_fd, "cgroup.events"))
         processes = _parse_ids(_read_file_at(group_fd, "cgroup.procs"), "cgroup.procs")
         threads = _parse_ids(_read_file_at(group_fd, "cgroup.threads"), "cgroup.threads")
-        populated = events["populated"] == 1
+        events_after = _parse_events(_read_file_at(group_fd, "cgroup.events"))
+        if events_before["populated"] != events_after["populated"]:
+            raise ValueError("cgroup population changed during observation")
+        populated = events_after["populated"] == 1
         if not populated and (processes or threads):
             raise ValueError("cgroup.events and process lists contain contradictory observations")
         return {
