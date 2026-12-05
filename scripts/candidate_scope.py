@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 
@@ -12,12 +13,18 @@ _SYSTEMD_UNIT_NAME_MAX_BYTES = 255
 
 
 def candidate_scope_description(run_id: str, run_token: str) -> str:
-    """Derive a second ownership marker for the transient systemd scope."""
+    """Derive a non-secret second ownership marker for the transient scope."""
     candidate_scope_unit(run_id, run_token)
+    fingerprint = hashlib.sha256(
+        b"ai-development-standard-candidate\\0"
+        + run_id.encode("ascii")
+        + b"\\0"
+        + run_token.encode("ascii")
+    ).hexdigest()
     return (
         "AI Development Standard candidate "
         + "run_id=" + run_id
-        + " run_token=" + run_token
+        + " identity_sha256=" + fingerprint
     )
 
 
