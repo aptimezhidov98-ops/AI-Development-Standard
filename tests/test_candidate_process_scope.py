@@ -130,6 +130,46 @@ class CandidateScopeTests(unittest.TestCase):
             runner=self.runner if runner is None else runner,
         )
 
+    def test_preflight_rejects_an_existing_scope_name_instead_of_adopting_it(self):
+        with self.assertRaisesRegex(ValueError, "already loaded"):
+            candidate_process_scope.assert_candidate_scope_available(
+                RUN_ID, RUN_TOKEN, cgroup_root=self.root, runner=self.runner
+            )
+        self.assertFalse(any("stop" in command for command in self.runner.commands))
+
+    def test_preflight_accepts_only_not_found_unit_and_absent_derived_cgroup(self):
+        self.remove_scope()
+        self.runner.load_state = "not-found"
+        self.runner.description = ""
+        self.runner.active_state = "inactive"
+        self.runner.sub_state = "dead"
+        self.runner.control_group = ""
+        self.runner.unit_type = ""
+        self.runner.slice = ""
+        self.runner.kill_mode = ""
+        self.runner.send_sigkill = ""
+        self.runner.delegate = ""
+        result = candidate_process_scope.assert_candidate_scope_available(
+            RUN_ID, RUN_TOKEN, cgroup_root=self.root, runner=self.runner
+        )
+        self.assertTrue(result["available"])
+
+    def test_preflight_rejects_a_leftover_cgroup_even_if_unit_is_not_found(self):
+        self.runner.load_state = "not-found"
+        self.runner.description = ""
+        self.runner.active_state = "inactive"
+        self.runner.sub_state = "dead"
+        self.runner.control_group = ""
+        self.runner.unit_type = ""
+        self.runner.slice = ""
+        self.runner.kill_mode = ""
+        self.runner.send_sigkill = ""
+        self.runner.delegate = ""
+        with self.assertRaisesRegex(ValueError, "cgroup path already exists"):
+            candidate_process_scope.assert_candidate_scope_available(
+                RUN_ID, RUN_TOKEN, cgroup_root=self.root, runner=self.runner
+            )
+
     def test_exact_active_candidate_scope_is_observed(self):
         result = self.inspect()
         self.assertEqual(result["unit"], UNIT)
