@@ -435,6 +435,7 @@ class FakeLeaseArmRunner:
         self.timer_load = timer_load
         self.service_load = service_load
         self.fail_systemd_run = fail_systemd_run
+        self.pending_jobs = []
         self.systemd_run_commands = []
         self.state_at_systemd_run = None
         self.systemctl_commands = []
@@ -539,6 +540,33 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
                     session, sys.executable, (str(self.watchdog_script),), runner=runner
                 )
             self.assertEqual(session.read(), before)
+            self.assertEqual(runner.systemd_run_commands, [])
+
+    def test_preflight_pending_job_rejects_before_persisting_intent(self):
+        with journal_helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            before = session.read()
+            runner = FakeLeaseArmRunner(session)
+            lease = systemd_lease.systemd_lease_identity(self.run_id, self.run_token)
+            runner.pending_jobs = [(91, lease["timer_unit"], "start", "waiting")]
+            with self.assertRaisesRegex(ValueError, "pending systemd jobs"):
+                systemd_lease.arm_systemd_lease(
+                    session, sys.executable, (str(self.watchdog_script),), runner=runner
+                )
+            self.assertEqual(session.read(), before)
+            self.assertEqual(runner.systemd_run_commands, [])
+
+    def test_schema_v6_is_rejected_before_any_systemd_call(self):
+        other_state = self.root / "state-v6"
+        other_state.mkdir(mode=0o700)
+        other_run = "lease-arm-v6"
+        _create_mounted_v7_journal(other_state, other_run, self.run_token, version=6)
+        with journal_helper.lifecycle_session(other_state, other_run) as session:
+            runner = FakeLeaseArmRunner(session)
+            with self.assertRaisesRegex(ValueError, "schema-v7 mounted journal"):
+                systemd_lease.arm_systemd_lease(
+                    session, sys.executable, (str(self.watchdog_script),), runner=runner
+                )
+            self.assertEqual(runner.systemctl_commands, [])
             self.assertEqual(runner.systemd_run_commands, [])
 
     def test_systemd_run_failure_leaves_durable_arm_intent_for_reconciliation(self):

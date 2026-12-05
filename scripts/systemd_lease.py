@@ -443,6 +443,12 @@ def _watchdog_command(
     ):
         raise ValueError("watchdog executable must be a canonical absolute path")
     resolved = os.path.realpath(executable)
+    if (
+        any(character.isspace() for character in resolved)
+        or ";" in resolved
+        or chr(0) in resolved
+    ):
+        raise ValueError("resolved watchdog executable path is not a safe single token")
     if not os.path.isfile(resolved) or not os.access(resolved, os.X_OK):
         raise ValueError("watchdog executable is not an installed executable")
     if not isinstance(arguments, (tuple, list)):
@@ -458,6 +464,8 @@ def _watchdog_command(
         raise ValueError("watchdog arguments must be nonempty, single-token strings")
     if "--run-id" in arguments or "--run-token" in arguments:
         raise ValueError("watchdog run identity arguments are controller-owned")
+    if sum(len(argument) for argument in arguments) + len(resolved) + len(run_id) + len(run_token) > _MAX_OUTPUT:
+        raise ValueError("watchdog command exceeds the argument-size limit")
     argv = [
         resolved, *arguments,
         "--run-id", run_id,
@@ -533,7 +541,6 @@ def _invoke_systemd_run(
         f"--on-active={delay_seconds}s",
         "--property=User=root",
         "--property=Group=root",
-        "--",
         *argv,
     ]
     result = runner(
