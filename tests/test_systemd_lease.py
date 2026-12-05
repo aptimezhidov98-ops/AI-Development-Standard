@@ -499,7 +499,7 @@ class FakeLeaseArmRunner:
                 if (
                     command[-1] != expected_unit
                     or "--drop-in=retain-after-elapse.conf" not in command
-                    or not editor.startswith("/bin/cp /run/.watchdog-retain-timer-")
+                    or not editor.startswith("/bin/cp /tmp/.watchdog-retain-timer-")
                 ):
                     raise AssertionError("runtime timer-retention drop-in is not journal-bound")
                 return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
