@@ -1,8 +1,11 @@
 """Tests for exact candidate-scope observation and quiescence."""
 
+import hashlib
 import os
+import secrets
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -318,6 +321,109 @@ class CandidateScopeTests(unittest.TestCase):
         self.assertTrue(result["empty"])
         self.assertTrue(result["quiesced"])
         self.assertFalse(any("stop" in command for command in self.runner.commands))
+
+
+@unittest.skipUnless(
+    os.name == "posix"
+    and hasattr(os, "geteuid")
+    and os.geteuid() == 0
+    and Path("/usr/bin/systemctl").exists()
+    and Path("/usr/bin/systemd-run").exists(),
+    "requires root and a systemd system manager",
+)
+class CandidateScopeIntegrationTests(unittest.TestCase):
+    def test_real_systemd_candidate_scope_contains_and_quiesces_descendants(self):
+        manager = subprocess.run(
+            ["/usr/bin/systemctl", "--system", "show-environment"],
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        if manager.returncode != 0:
+            self.skipTest("systemd system manager is unavailable")
+
+        run_id = f"candidate-probe-{os.getpid()}-{secrets.token_hex(4)}"
+        run_token = secrets.token_hex(32)
+        unit = candidate_scope_unit(run_id, run_token)
+        control_group = candidate_scope_control_group(run_id, run_token)
+        cgroup_directory = Path("/sys/fs/cgroup") / control_group.lstrip("/")
+        if cgroup_directory.exists():
+            self.skipTest("generated candidate scope cgroup already exists")
+
+        with tempfile.TemporaryDirectory(prefix="candidate-scope-probe-") as directory:
+            child_pid_file = Path(directory) / "child.pid"
+            script = (
+                "import subprocess,sys,time; "
+                "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)']); "
+                "open(sys.argv[1],'w',encoding='ascii').write(str(child.pid)); "
+                "time.sleep(300)"
+            )
+            argv = ["/usr/bin/python3", "-c", script, str(child_pid_file)]
+            identity = {
+                "scope_unit": unit,
+                "argv_sha256": hashlib.sha256("\0".join(argv).encode()).hexdigest(),
+                "adapter_id": "test.live",
+                "launch_intent_revision": 7,
+            }
+            command = [
+                "/usr/bin/systemd-run",
+                "--system",
+                "--scope",
+                "--quiet",
+                f"--unit={unit}",
+                "--slice=system.slice",
+                "--property=KillMode=control-group",
+                "--property=SendSIGKILL=yes",
+                "--property=Delegate=no",
+                "--property=TimeoutStopSec=2s",
+                "--",
+                *argv,
+            ]
+            process = subprocess.Popen(
+                command,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and not child_pid_file.exists():
+                    if process.poll() is not None:
+                        stdout, stderr = process.communicate(timeout=2)
+                        self.fail(
+                            "systemd-run exited before candidate child started: "
+                            + stdout + stderr
+                        )
+                    time.sleep(0.05)
+                self.assertTrue(child_pid_file.exists(), "candidate child did not start")
+                child_pid = int(child_pid_file.read_text(encoding="ascii"))
+                observed = candidate_process_scope.inspect_candidate_scope(
+                    identity, run_id, run_token
+                )
+                self.assertTrue(observed["populated"])
+                self.assertFalse(observed["empty"])
+                pids = (Path("/sys/fs/cgroup") / observed["control_group"].lstrip("/")
+                        / "cgroup.procs").read_text(encoding="ascii").split()
+                self.assertIn(str(child_pid), pids)
+
+                stopped = candidate_process_scope.quiesce_candidate_scope(
+                    identity, run_id, run_token
+                )
+                self.assertTrue(stopped["quiesced"])
+                self.assertTrue(stopped["empty"])
+                process.wait(timeout=10)
+            finally:
+                subprocess.run(
+                    ["/usr/bin/systemctl", "--system", "stop", unit],
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)
 
 
 if __name__ == "__main__":
