@@ -9,7 +9,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import secrets
 import stat
 
 
@@ -46,22 +45,36 @@ def _canonical_existing_directory(path: Path) -> Path:
 
 
 def _open_directory(path: Path) -> int:
-    if not (getattr(os, "O_DIRECTORY", 0) and getattr(os, "O_NOFOLLOW", 0)):
-        raise RuntimeError("no-follow directory opens are unavailable")
-    canonical = _canonical_existing_directory(path)
-    try:
-        descriptor = os.open(canonical, _DIRECTORY_FLAGS)
-    except OSError as error:
-        raise ValueError("path must be an existing real directory") from error
-    opened = os.fstat(descriptor)
-    current = os.stat(canonical, follow_symlinks=False)
-    if (
-        not stat.S_ISDIR(opened.st_mode)
-        or (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino)
+    """Open every path component relative to a pinned directory descriptor.
+
+    O_NOFOLLOW on the final component alone is insufficient: an attacker could
+    replace an ancestor with a symlink between path validation and open().
+    """
+    if not (
+        getattr(os, "O_DIRECTORY", 0)
+        and getattr(os, "O_NOFOLLOW", 0)
+        and os.open in getattr(os, "supports_dir_fd", set())
     ):
+        raise RuntimeError("no-follow descriptor-relative directory opens are unavailable")
+
+    canonical = _canonical_existing_directory(path)
+    descriptor = os.open("/", _DIRECTORY_FLAGS)
+    try:
+        for component in canonical.parts[1:]:
+            next_descriptor = os.open(
+                component, _DIRECTORY_FLAGS, dir_fd=descriptor
+            )
+            os.close(descriptor)
+            descriptor = next_descriptor
+        if not stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise ValueError("path must be an existing real directory")
+        return descriptor
+    except OSError as error:
         os.close(descriptor)
-        raise ValueError("directory identity changed while opening it")
-    return descriptor
+        raise ValueError("path must be an existing real directory") from error
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def _same_object(before: os.stat_result, after: os.stat_result) -> bool:
