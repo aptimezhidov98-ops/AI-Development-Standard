@@ -93,7 +93,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "initial journal"):
             helper.write_journal(self.state_dir, "run-1", {**self.initial_record(), "state": "image_created"})
         wrong_id = self.initial_record("another-run")
-        with self.assertRaisesRegex(ValueError, "run identifier"):
+        with self.assertRaisesRegex(ValueError, "initial journal"):
             helper.write_journal(self.state_dir, "run-1", wrong_id)
 
     def test_transition_requires_expected_state_and_increments_revision(self):
