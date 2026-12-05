@@ -1312,6 +1312,160 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
         session.record_verified_unmount.return_value = {"state": "unmounted"}
         return attachment, journal, session, context, observation
 
+    @unittest.skipUnless(os.name == "posix", "requires POSIX flock semantics")
+    def test_finalizer_uses_real_journal_lock_observation_and_retry(self):
+        run_id = "run-finalizer-integration"
+        state_dir = self.root / "integration-state"
+        state_dir.mkdir(mode=0o700)
+        state_dir.chmod(0o700)
+
+        image = self.root / "integration-image.img"
+        image.write_bytes(b"x" * 4096)
+        image_stat = image.stat()
+        image_parent = image.parent.stat()
+        workspace_parent = self.target.parent.stat()
+        snapshot = self.root / "integration-snapshot.img"
+        snapshot.write_bytes(b"verified snapshot")
+        snapshot_stat = snapshot.stat()
+        namespace_stat = self.namespace.stat()
+        run_token = "b" * 64
+        initial = {
+            "schema_version": 5,
+            "run_id": run_id,
+            "run_token": run_token,
+            "created_at": "2026-12-05T00:00:00+00:00",
+            "state": "image_create_intent",
+            "revision": 0,
+            "identity": {
+                "workspace": {
+                    "path": str(self.target),
+                    "parent_device": workspace_parent.st_dev,
+                    "parent_inode": workspace_parent.st_ino,
+                },
+                "image": {
+                    "path": str(image),
+                    "parent_device": image_parent.st_dev,
+                    "parent_inode": image_parent.st_ino,
+                    "device": None,
+                    "inode": None,
+                    "size": None,
+                    "byte_limit": 4096,
+                    "inode_limit": 128,
+                },
+                "loop": None,
+                "mount_history": [],
+                "current_mount": None,
+                "lease": None,
+                "snapshot": None,
+                "displaced": None,
+            },
+        }
+        helper.write_journal(state_dir, run_id, initial)
+        loop_identity = {
+            "path": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+            "backing_device": image_stat.st_dev,
+            "backing_inode": image_stat.st_ino,
+            "offset": 0,
+            "size_limit": 4096,
+        }
+        lease_identity = {
+            "timer_unit": "integration-run.timer",
+            "service_unit": "integration-run.service",
+            "run_token": run_token,
+            "timer_trigger": "integration-run.service",
+        }
+        mount_observation = {
+            "mount_id": "42",
+            "target": str(self.target),
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+            "mount_namespace_device": namespace_stat.st_dev,
+            "mount_namespace_inode": namespace_stat.st_ino,
+        }
+        with helper.lifecycle_session(state_dir, run_id) as session:
+            session.transition(
+                "image_create_intent", "image_created",
+                {"image": {
+                    "device": image_stat.st_dev,
+                    "inode": image_stat.st_ino,
+                    "size": image_stat.st_size,
+                }},
+            )
+            session.transition("image_created", "filesystem_format_intent")
+            session.transition("filesystem_format_intent", "filesystem_formatted")
+            session.transition("filesystem_formatted", "loop_attach_intent")
+            session.transition("loop_attach_intent", "loop_attached", {"loop": loop_identity})
+            session.transition("loop_attached", "mount_intent")
+            session.record_initial_mount(mount_observation)
+            session.transition("mounted", "lease_armed", {"lease": lease_identity})
+            session.transition("lease_armed", "lease_stop_intent")
+            session.transition("lease_stop_intent", "lease_stopped")
+            session.transition("lease_stopped", "freeze_intent")
+            session.transition("freeze_intent", "frozen")
+            session.transition("frozen", "snapshot_copying")
+            session.transition(
+                "snapshot_copying", "snapshot_verified",
+                {"snapshot": {
+                    "path": str(snapshot),
+                    "device": snapshot_stat.st_dev,
+                    "inode": snapshot_stat.st_ino,
+                }},
+            )
+
+        self.mountinfo.write_text(
+            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\\n",
+            encoding="utf-8",
+        )
+        before = helper.read_journal(state_dir, run_id)
+        self.assertEqual(before["state"], "snapshot_verified")
+        self.assertEqual(before["identity"]["current_mount"], 1)
+
+        def fail_unmount_while_lock_is_held(*args, **kwargs):
+            with self.assertRaises(BlockingIOError):
+                with helper.run_lock(state_dir, run_id, blocking=False):
+                    pass
+            raise OSError("simulated interruption after intent persistence")
+
+        with mock.patch.object(helper, "_require_root"), \\
+             mock.patch.object(helper, "unmount_exact", side_effect=fail_unmount_while_lock_is_held):
+            with self.assertRaisesRegex(RuntimeError, "exact-generation unmount failed"):
+                helper.finalize_workspace_unmount(
+                    state_dir, run_id, self.target,
+                    mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+                )
+
+        interrupted = helper.read_journal(state_dir, run_id)
+        self.assertEqual(interrupted["state"], "unmount_intent")
+        self.assertEqual(interrupted["revision"], before["revision"] + 1)
+        self.assertEqual(interrupted["identity"]["current_mount"], 1)
+        with helper.run_lock(state_dir, run_id, blocking=False):
+            pass
+
+        def succeed_unmount_while_lock_is_held(*args, **kwargs):
+            with self.assertRaises(BlockingIOError):
+                with helper.run_lock(state_dir, run_id, blocking=False):
+                    pass
+            self.mountinfo.write_text("", encoding="utf-8")
+
+        with mock.patch.object(helper, "_require_root"), \\
+             mock.patch.object(helper, "unmount_exact", side_effect=succeed_unmount_while_lock_is_held):
+            result = helper.finalize_workspace_unmount(
+                state_dir, run_id, self.target,
+                mountinfo_path=self.mountinfo, namespace_path=self.namespace,
+            )
+
+        self.assertEqual(result["state"], "unmounted")
+        final = helper.read_journal(state_dir, run_id)
+        self.assertEqual(final["revision"], before["revision"] + 2)
+        self.assertEqual(final["identity"]["current_mount"], None)
+        self.assertEqual(len(final["identity"]["mount_history"]), 1)
+        self.assertEqual(final["identity"]["mount_history"][0]["mount_id"], "42")
+        self.assertEqual(final["identity"]["snapshot"]["inode"], snapshot_stat.st_ino)
+
     def test_finalizer_holds_one_session_across_intent_and_verified_unmount(self):
         session = mock.MagicMock()
         session.read.return_value = {"state": "snapshot_verified"}
