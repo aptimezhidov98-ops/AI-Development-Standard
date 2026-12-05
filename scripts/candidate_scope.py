@@ -16,9 +16,9 @@ def candidate_scope_description(run_id: str, run_token: str) -> str:
     """Derive a non-secret second ownership marker for the transient scope."""
     candidate_scope_unit(run_id, run_token)
     fingerprint = hashlib.sha256(
-        b"ai-development-standard-candidate\\0"
+        b"ai-development-standard-candidate\0"
         + run_id.encode("ascii")
-        + b"\\0"
+        + b"\0"
         + run_token.encode("ascii")
     ).hexdigest()
     return (
