@@ -349,9 +349,14 @@ def _write_journal_locked(dir_fd: int, run_id: str, state: dict, initial: bool =
 def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
     """Create the initial schema-v2 journal under the same lock used by all actors."""
     journal_path(state_dir, run_id)
-    _validate_journal(state)
-    if state["run_id"] != run_id or state["state"] != "image_create_intent" or state["revision"] != 0:
+    if (
+        not isinstance(state, dict)
+        or state.get("run_id") != run_id
+        or state.get("state") != "image_create_intent"
+        or state.get("revision") != 0
+    ):
         raise ValueError("initial journal must start at image_create_intent with revision zero")
+    _validate_journal(state)
     with _locked_state_dir(state_dir, run_id) as (dir_fd, _):
         _write_journal_locked(dir_fd, run_id, state, initial=True)
     return journal_path(state_dir, run_id)
