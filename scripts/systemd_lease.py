@@ -24,7 +24,7 @@ _TIMER_PROPERTIES = (
 )
 _SERVICE_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "TriggeredBy",
-    "ExecStart", "User", "Group", "FragmentPath",
+    "ExecStart", "User", "Group", "ControlGroup", "FragmentPath",
 )
 
 
@@ -198,6 +198,17 @@ def inspect_systemd_lease(
         raise ValueError("timer/service trigger relationship does not match the journal")
     if not timer["FragmentPath"].startswith("/") or not service["FragmentPath"].startswith("/"):
         raise ValueError("systemd lease unit fragment path is missing")
+    control_group = service["ControlGroup"]
+    group_parts = control_group.split("/") if isinstance(control_group, str) else []
+    if (
+        not control_group.startswith("/")
+        or control_group == "/"
+        or control_group != os.path.normpath(control_group)
+        or any(part in {"", ".", ".."} for part in group_parts[1:])
+        or not group_parts
+        or group_parts[-1] != service_unit
+    ):
+        raise ValueError("systemd service ControlGroup does not match the recorded unit")
     if service["User"] not in {"", "root", "0"} or service["Group"] not in {"", "root", "0"}:
         raise ValueError("watchdog service is not configured to run as root")
 
@@ -229,6 +240,7 @@ def inspect_systemd_lease(
             "user": service["User"],
             "group": service["Group"],
             "fragment_path": service["FragmentPath"],
+            "control_group": control_group,
         },
         "pending_jobs": [],
     }
