@@ -350,3 +350,15 @@ Schema v3 must represent mount observations as immutable history/generations rat
 - The original mount identity is still a single immutable record, not a mount-generation history. Recovery must not remount or overwrite it until a later schema-v3 extension records append-only mount generations.
 - No durable crash-injection matrix, freeze/snapshot/restore recovery, or production quota rollout exists.
 
+
+
+### Schema-v4 checkpoint — append-only mount-generation foundation — 2026-12-05
+
+The schema-v3 journal is advanced to schema v4 before changing its identity shape; v3 records are rejected as unsupported rather than being silently reinterpreted.
+
+- `identity.mount` remains the immutable first observed mount identity.
+- `identity.mount_history` is an explicit ordered list. The first verified mount observation appends generation 1; every entry records generation number, kernel mount ID, target, filesystem, source, and major/minor.
+- Validation requires contiguous generation numbers, unique mount IDs, the exact workspace target, ext4, and generation 1 to match the immutable initial mount identity.
+- Tests cover the initial generation, skipped generation numbers, duplicate mount IDs, and attempted replacement of the initial mount observation.
+
+**Boundary:** this checkpoint establishes and validates the history representation and first generation only. No recovery/remount actor exists yet, so no later generation can be appended by a runtime actor. Do not claim remount/recovery history is operational. Watchdog, recovery actors, systemd lease inspection, crash reconciliation, and quota rollout remain unfinished; no workspace quota is enabled.

@@ -24,7 +24,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
     def initial_record(self, run_id="run-1", token="a" * 64):
         return {
-            "schema_version": 3,
+            "schema_version": 4,
             "run_id": run_id,
             "run_token": token,
             "created_at": "2026-12-05T00:00:00+00:00",
@@ -48,6 +48,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 },
                 "loop": None,
                 "mount": None,
+                "mount_history": [],
                 "lease": None,
                 "snapshot": None,
                 "displaced": None,
@@ -256,6 +257,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(final["revision"], len(steps))
         self.assertEqual(final["identity"]["loop"], loop)
         self.assertEqual(final["identity"]["mount"], mount)
+        self.assertEqual(final["identity"]["mount_history"], [{"generation": 1, **mount}])
         self.assertEqual(final["identity"]["snapshot"], snapshot)
         self.assertEqual(final["identity"]["displaced"], displaced)
         self.assertFalse(hasattr(helper, "update_journal"))
@@ -305,6 +307,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         final = helper.read_journal(self.state_dir, run_id)
         self.assertEqual(final["state"], "recovery_required")
         self.assertEqual(final["identity"]["mount"]["mount_id"], "42")
+        self.assertEqual(final["identity"]["mount_history"], [{"generation": 1, **mount}])
         self.assertEqual(final["identity"]["lease"], lease)
 
     def test_lease_identity_rejects_wrong_run_token_and_unpaired_units(self):
@@ -363,6 +366,38 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 {"workspace": {"path": "/tmp/replaced", "parent_device": 8, "parent_inode": 999}},
             )
         self.assertEqual(helper.read_journal(self.state_dir, run_id)["identity"]["workspace"]["parent_inode"], 100)
+
+    def test_mount_history_requires_contiguous_unique_generations_and_preserves_initial_mount(self):
+        record = self.initial_record()
+        record["state"] = "mounted"
+        record["identity"]["image"].update({"device": 8, "inode": 1234, "size": 67108864})
+        record["identity"]["loop"] = {
+            "path": "/dev/loop7", "major": 7, "minor": 7,
+            "backing_device": 8, "backing_inode": 1234,
+            "offset": 0, "size_limit": 67108864,
+        }
+        mount = {
+            "mount_id": "42", "target": "/var/lib/benchmark/workspace",
+            "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
+        }
+        record["identity"]["mount"] = mount
+        record["identity"]["mount_history"] = [{"generation": 1, **mount}]
+        helper._validate_journal(record)
+
+        skipped = json.loads(json.dumps(record))
+        skipped["identity"]["mount_history"][0]["generation"] = 2
+        with self.assertRaisesRegex(ValueError, "contiguous"):
+            helper._validate_journal(skipped)
+
+        duplicate = json.loads(json.dumps(record))
+        duplicate["identity"]["mount_history"].append({"generation": 2, **mount})
+        with self.assertRaisesRegex(ValueError, "unique"):
+            helper._validate_journal(duplicate)
+
+        replaced = json.loads(json.dumps(record))
+        replaced["identity"]["mount_history"][0]["mount_id"] = "99"
+        with self.assertRaisesRegex(ValueError, "preserved"):
+            helper._validate_journal(replaced)
 
     def test_mount_identity_parser_requires_exact_single_mount(self):
         record = {

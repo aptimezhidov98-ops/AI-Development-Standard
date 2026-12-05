@@ -263,7 +263,7 @@ def _require_exact_keys(value: dict, keys: set, label: str) -> None:
 def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> None:
     _require_exact_keys(
         identity,
-        {"workspace", "image", "loop", "mount", "lease", "snapshot", "displaced"},
+        {"workspace", "image", "loop", "mount", "mount_history", "lease", "snapshot", "displaced"},
         "journal identity",
     )
     workspace = identity["workspace"]
@@ -298,6 +298,41 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
             raise ValueError("image identity is required after image_created")
         if _STATE_INDEX[lifecycle_state] < _STATE_INDEX["image_created"] and observed_image:
             raise ValueError("image identity cannot be observed before image_created")
+
+    mount_history = identity["mount_history"]
+    if not isinstance(mount_history, list):
+        raise ValueError("mount history must be a list")
+    seen_mount_ids = set()
+    for index, generation in enumerate(mount_history, start=1):
+        _require_exact_keys(
+            generation,
+            {"generation", "mount_id", "target", "filesystem", "source", "major", "minor"},
+            "mount generation",
+        )
+        if generation["generation"] != index:
+            raise ValueError("mount generations must be contiguous and append-only")
+        if not isinstance(generation["mount_id"], str) or not generation["mount_id"].isdigit():
+            raise ValueError("invalid mount generation ID")
+        if generation["mount_id"] in seen_mount_ids:
+            raise ValueError("mount generation IDs must be unique")
+        seen_mount_ids.add(generation["mount_id"])
+        if (
+            generation["target"] != workspace["path"]
+            or generation["filesystem"] != "ext4"
+            or not isinstance(generation["source"], str)
+            or not generation["source"]
+            or not _is_int(generation["major"])
+            or not _is_int(generation["minor"])
+        ):
+            raise ValueError("invalid mount generation identity")
+    mount = identity["mount"]
+    if mount is None:
+        if mount_history:
+            raise ValueError("mount history cannot exist before the first observed mount")
+    else:
+        first_generation = {"generation": 1, **mount}
+        if not mount_history or mount_history[0] != first_generation:
+            raise ValueError("initial mount identity must be preserved as generation one")
 
     optional_objects = {
         "loop": {"path", "major", "minor", "backing_device", "backing_inode", "offset", "size_limit"},
@@ -370,7 +405,7 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str) -> 
 def _validate_journal(state: dict) -> None:
     keys = {"schema_version", "run_id", "run_token", "created_at", "state", "revision", "identity"}
     _require_exact_keys(state, keys, "journal")
-    if state["schema_version"] != 3:
+    if state["schema_version"] != 4:
         raise ValueError("unsupported journal schema")
     if not isinstance(state["run_id"], str) or not _RUN_ID.fullmatch(state["run_id"]) or state["run_id"] in {".", ".."}:
         raise ValueError("invalid journal run identifier")
@@ -561,6 +596,8 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
             merged[category].update(value)
         else:
             merged[category] = value
+            if category == "mount":
+                merged["mount_history"].append({"generation": 1, **value})
     return merged
 
 
