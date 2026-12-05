@@ -1021,7 +1021,7 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
         self.namespace.write_bytes(b"pinned namespace test handle")
         self.mountinfo = self.root / "mountinfo"
         self.mountinfo.write_text(
-            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\\n",
+            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\n",
             encoding="utf-8",
         )
         self.loop = {"path": "/dev/loop7", "major": 7, "minor": 7}
@@ -1049,14 +1049,14 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
             )
 
     def test_observation_fails_closed_for_missing_or_ambiguous_target(self):
-        self.mountinfo.write_text("42 30 7:7 / /other rw - ext4 /dev/loop7 rw\\n")
+        self.mountinfo.write_text("42 30 7:7 / /other rw - ext4 /dev/loop7 rw\n")
         with self.assertRaisesRegex(ValueError, "missing or ambiguous"):
             helper.observe_mount_namespace(
                 self.target, self.loop, self.mountinfo, self.namespace
             )
         self.mountinfo.write_text(
-            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\\n"
-            f"43 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\\n"
+            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\n"
+            f"43 30 7:7 / {self.target} rw - ext4 /dev/loop7 rw\n"
         )
         with self.assertRaisesRegex(ValueError, "missing or ambiguous"):
             helper.observe_mount_namespace(
@@ -1065,9 +1065,9 @@ class Ext4MountNamespaceObservationTests(unittest.TestCase):
 
     def test_observation_rejects_source_and_device_mismatches(self):
         for line in (
-            f"42 30 7:8 / {self.target} rw - ext4 /dev/loop7 rw\\n",
-            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop8 rw\\n",
-            f"42 30 7:7 / {self.target} rw - xfs /dev/loop7 rw\\n",
+            f"42 30 7:8 / {self.target} rw - ext4 /dev/loop7 rw\n",
+            f"42 30 7:7 / {self.target} rw - ext4 /dev/loop8 rw\n",
+            f"42 30 7:7 / {self.target} rw - xfs /dev/loop7 rw\n",
         ):
             self.mountinfo.write_text(line, encoding="utf-8")
             with self.subTest(line=line), self.assertRaisesRegex(ValueError, "does not match"):
