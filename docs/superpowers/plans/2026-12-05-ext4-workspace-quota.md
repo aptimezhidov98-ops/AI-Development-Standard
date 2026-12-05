@@ -127,3 +127,63 @@ The current journal state list and schema are not yet sufficient for these inten
 - [ ] Keep all shipped profiles quota-disabled until Tasks 1–5 and the full Ubuntu 24.04 matrix pass.
 - [ ] Re-run complete CI on the final PR head; inspect the full diff and report all remaining limitations.
 
+
+
+#### Task 2A design contract: journal schema v2 and lifecycle serialization
+
+This section is the implementation contract for the design gate above. It is intentionally a design-only checkpoint: schema-v1 records are not migrated in place, and no loop or mount operation is implemented by this documentation change.
+
+**Schema version and compatibility**
+
+- New records use `schema_version: 2`. Readers accept only the explicitly supported version; a v1 record is reported as unsupported and preserved for operator inspection. Never infer v2 fields from a v1 record.
+- The journal has a stable `run_token`, `run_id`, and `created_at`; these are immutable after initial creation.
+- It contains `state`, `revision` (strictly increasing integer), and a structured `identity` object. The initial identity binds the canonical workspace path and pinned parent `st_dev/st_ino`, image path and `st_dev/st_ino/size`, configured image-byte ceiling, and explicit inode limit.
+- Kernel-assigned identities are initially absent, not guessed: `identity.loop` and `identity.mount` are populated only by their corresponding verified observation transitions. Lease/unit identity is similarly write-once when the lease is actually created and verified.
+- Identity values are write-once: a transition may fill a previously absent identity at its designated observation stage, but may never replace or clear a populated identity. A mismatch requires `blocked`, not mutation of the old identity. Path strings are descriptive locators; device/inode and kernel identities are the ownership evidence.
+- Every record is validated as a complete schema-v2 object, including exact types, nonnegative numeric bounds, required/forbidden fields for each state, token format, and identity consistency. Unknown keys are rejected so a typo cannot silently weaken validation.
+
+**State transition table**
+
+The ordered states are:
+
+1. `image_create_intent` — durable intent written before creating the image.
+2. `image_created` — image inode/device/size observed, fsynced, and recorded.
+3. `filesystem_format_intent` — durable intent before invoking mkfs on the pinned image descriptor.
+4. `filesystem_formatted` — ext4 format verified against the pinned image.
+5. `loop_attach_intent` — durable intent before allocating/configuring a loop device.
+6. `loop_attached` — exactly one loop binding verified against image device/inode, loop major/minor, offset zero, expected size limit, and sysfs where available.
+7. `mount_intent` — durable intent after loop identity is recorded and before mount.
+8. `mounted` — exactly one mountinfo entry observed for the pinned target; ext4 and source major/minor match the recorded loop device; kernel mount ID/source are captured.
+9. `lease_armed` — watchdog/timer identity created and independently verified.
+10. `frozen` — a verified write barrier is active.
+11. `snapshot_copying` — durable intent before snapshot creation.
+12. `snapshot_verified` — staging snapshot inventory/hash verified and all required file and parent directories fsynced.
+13. `unmounted` — exact mount and loop chain revalidated, then unmount/detach observed.
+14. `workspace_restored` — atomic restore completed, parent fsynced, and restored tree verified.
+15. `complete` — terminal success after all cleanup and evidence prerequisites.
+16. `blocked` — terminal fail-closed state; preserve journal and any backing image or candidate data that may be needed for recovery.
+
+Only the immediately next state is allowed. Any nonterminal state may transition to `blocked`; `complete` and `blocked` have no outgoing transitions. No generic caller-supplied patch/update API may change `state` or identity. Dedicated transition functions validate the expected current state, permitted newly populated identity fields, and revision increment.
+
+**Intent/observation recovery rule**
+
+An intent state means the external operation may or may not have happened. Recovery must inspect kernel/filesystem state and compare it with the durable pre-operation identity. It may advance only when exactly one match is proven. Zero matches, multiple matches, unsupported kernel evidence, or any mismatch transitions to `blocked` and preserves recoverable data. In particular, mount target or loop-device pathname alone is never sufficient authority to unmount/detach.
+
+**One lock for all lifecycle actors**
+
+- Replace the separate journal-update lock and arbitrary-path lifecycle lock with one root-owned per-run lock file in the protected state directory, named from the validated run ID.
+- Prepare, finalizer, watchdog, and recovery acquire this exact lock before reading lifecycle state or performing any external side effect. They retain it across the complete critical operation, including timer cancellation, mount/loop inspection, snapshot barrier, unmount, and restore steps as applicable.
+- Journal mutation while the lock is held uses an internal already-locked writer; it must not open/flock a second descriptor and deadlock itself. Public standalone journal-transition entry points acquire the same lock before reading and writing. Initial journal publication also occurs while holding this lock, with exclusive create semantics.
+- Lock acquisition failure is fail-closed: watchdog retries/exits without touching the mount; finalizer/recovery reports contention and does not proceed. Never unlink or replace the lock file, because doing so could split contenders across different inodes.
+- The lock serializes cooperating actors; exact kernel identity verification remains mandatory because a lock does not prevent unrelated privileged processes from changing mounts or loop devices.
+
+**Required tests before Task 2B implementation**
+
+- Accept a valid v2 record; reject v1, unknown versions/keys, malformed nested identity, invalid state-specific missing/present fields, and invalid revision.
+- Reject identity replacement, clearing, or mutation of run token, run ID, workspace parent identity, image identity, loop identity, mount identity, and lease identity after each has been recorded.
+- Exercise every allowed transition, every skipped/backward transition, every transition out of terminal states, and every nonterminal-to-`blocked` transition.
+- Prove an intent with no external side effect, an exact observed side effect, duplicate/ambiguous side effects, and mismatched identity map respectively to safe retry/advance/`blocked` outcomes as specified.
+- Prove initial journal creation, journal updates, finalizer, watchdog, and recovery contend on the same lock inode; lock contention must leave mount/image untouched. Prove internal locked journal writes do not recursively acquire the lock.
+- Inject process failure immediately before and after each durable intent/observation write and verify that restart never guesses ownership.
+
+This design checkpoint does not claim that schema v2, the shared lifecycle lock, loop allocation, mount ownership, watchdog, snapshot/restore, or crash recovery are implemented. Implementation begins only after the schema and tests are reviewed against this contract.
