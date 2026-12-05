@@ -501,3 +501,13 @@
 - The ext4 image size is the hard upper bound for the backing file; usable filesystem bytes are lower because ext4 metadata consumes part of the image. Configuration and reporting must distinguish image size from usable bytes.
 - The optional systemd `TemporaryFileSystem` scope property remains unsupported on the hosted manager. Do not rely on it. Direct privileged loopback mounting worked in CI.
 - `main` remains unchanged. PR #13 is the only active development PR, targets `main`; PR #11/#12 remain frozen historical drafts. macOS remains out of scope.
+
+
+## 44. Ext4 workspace watchdog and recovery probe — 2026-12-05
+
+- Added a second CI probe that mounts a disk-backed ext4 loop image, records the exact mount ID/source and backing-image device/inode identity, and schedules independent systemd-timer cleanup.
+- The watchdog helper unmounted only the exact recorded ext4 loop mount and preserved the root-owned backing image and ownership record. The test then remounted the image and recovered the candidate marker file.
+- Negative controls verified fail-closed behavior for a stale mount ID, ownership-record permissions that are too broad, a symlink ownership record, and replacement of the backing-image inode. In each case the helper refused destructive cleanup.
+- Hosted Ubuntu 24.04 CI passed on commit `dc2b8aec6f1ca6d0e9b3ab4086710dfc0cd5036b`: 26 focused sandbox tests, 134 full repository tests, Windows finalization fail-closed validation, ext4 quota probe, and ext4 watchdog/recovery probe.
+- This remains a capability/security probe in the workflow; the benchmark runner does not yet create or own ext4 workspace images. Production lifecycle integration, root-owned helper installation, shared lock, journal, freeze/snapshot/restore, crash recovery and retention are still open.
+- Continue only on PR #13 / `feat/linux-bwrap-runner-integration`; PR #11/#12 remain frozen. macOS remains out of scope.

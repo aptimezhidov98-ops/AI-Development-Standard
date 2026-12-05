@@ -199,3 +199,10 @@ Hosted Ubuntu 24.04 CI verified that a 64 MiB ext4 image can be created with `mk
 In addition to the existing snapshot/restore and crash-injection matrix, test loop-device reuse, a replaced backing-image path, image inode/device substitution, changed mount source, duplicate loop attachments, concurrent mount/unmount, filesystem corruption, image truncation, host disk-full during image allocation, and watchdog cleanup while finalization holds the shared lock. Verify that watchdog cleanup never deletes the image and that only successful verified restoration permits image deletion.
 
 Do not enable a workspace quota in shipped profiles until the complete lifecycle and test matrix pass on the supported Ubuntu 24.04 Linux environment. Windows remains a separate backend effort; macOS is not in scope.
+
+
+## Ext4 watchdog cleanup and recovery probe — 2026-12-05
+
+A second hosted Ubuntu 24.04 CI probe exercised an independent systemd-timer cleanup for an ext4 loopback workspace. The root-owned helper verified the ownership record, exact mount ID, ext4 type/source, loop-device backing-file path, and backing-image device/inode identity before unmounting. It preserved both the image and state record; after watchdog cleanup, CI remounted the same image and recovered the candidate marker file.
+
+Negative controls rejected a stale mount ID, an ownership record with broad permissions, a symlink ownership record, and a replaced backing-image inode. The helper refused each unsafe cleanup attempt without unmounting the live workspace. This verifies a cleanup/recovery primitive only; the benchmark runner does not yet manage ext4 workspace images, and the complete prepare/finalize lifecycle remains unimplemented.
