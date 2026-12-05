@@ -8,12 +8,12 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный code HEAD: `712bf5e507738fdbb102068d60777af63aaedeb7`
+- Последний проверенный HEAD перед этой записью: `e291f4c7e27eefbb2fe8e3a33f6fa6f78f4905ee`
 - `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
 - PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
-- На точном code HEAD `712bf5e507738fdbb102068d60777af63aaedeb7` все PR-проверки завершились SUCCESS:
-  - Linux sandbox probe (PR): [47565817604](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47565817604)
-  - Validate standard (PR): [47565817602](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47565817602)
+- На точном HEAD `e291f4c7e27eefbb2fe8e3a33f6fa6f78f4905ee` все PR-проверки завершились SUCCESS:
+  - Linux sandbox probe (PR): [47566221158](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47566221158)
+  - Validate standard (PR): [47566221153](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47566221153)
   - Windows finalization lock — SUCCESS в составе Validate standard.
 - На предыдущем HEAD `5f1ed4357657b2398a83a9c785e91d50953a4679` также успешно прошли Linux sandbox probe, Validate standard и Windows finalization lock.
 
@@ -62,7 +62,7 @@
 
 Изменения проверены на указанном выше точном code/workflow HEAD и CI runs. На этом HEAD live-проверки прошли: ext4 — 2/2, systemd — 1/1; основной набор тестов и Windows finalization lock также прошли. Защитные проверки и сами тесты не удалялись.
 
-Текущий приоритет — завершить аудит/оптимизацию репозитория без параллельного начала следующего этапа schema-v6 разработки. Graphify в рабочий процесс не включать.
+Аудит и оптимизация текущего набора модулей, тестов и документации завершены. Следующий этап разработки — candidate-scope observer/quiescer; подтверждённые пункты аудита не открывать повторно без нового основания. Graphify в рабочий процесс не включать.
 
 ## Аудит и оптимизация репозитория
 
@@ -75,7 +75,9 @@
 - Проверены пересечения тестов runner/sandbox, systemd lease/process observer, workspace inventory/snapshot, journal v5/v6 и fixture manifest. Похожие проверки сохранены там, где они защищают разные границы или публичные API; подтверждённых безопасных массовых удалений тестов/fixtures не найдено.
 - Исправлен регрессионный тест detached descendant: прежний `start_new_session=True` делал последующий `setsid()` недостижимым; теперь тест подтверждает успешное создание новой сессии handshake-файлом и проверяет, что sandbox завершает потомка. На code HEAD `712bf5e` тест прошёл в полном наборе: 257 passed, 6 skipped.
 - Повторяющаяся в `load_config()` и `run_command()` проверка sandbox settings вынесена в общую `_validate_sandbox_settings()` с единым `_SANDBOX_LIMITS`. Обе точки входа продолжают выполнять проверку; диапазоны, значения по умолчанию и fail-closed поведение сохранены.
-- Аудит не завершён: остаётся проверить оставшиеся cross-module call sites и точечные потенциальные дубли в тестах/документации. Код, тесты, fixtures и исторические доказательства в ходе этого аудита не удалялись.
+- Аудит модулей, зависимостей, тестов и документации завершён для текущего состояния репозитория. Подтверждённых неиспользуемых runtime-модулей и безопасных массовых удалений тестов/fixtures не найдено; повторять аудит без новых изменений или конкретного дефекта не требуется.
+- Повторяющиеся правила непрерывной сверки сведены к каноническому разделу 11 `AI-START-HERE.md`; `DEVELOPMENT_WORKFLOW.md` и `QUALITY_GATES.md` ссылаются на него. Сами требования сохранены, устранено только дублирование текста.
+- Код, тесты, fixtures и исторические доказательства в ходе аудита не удалялись.
 
 ## Правило продолжения
 
