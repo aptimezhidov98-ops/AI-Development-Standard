@@ -183,6 +183,7 @@ def verify_mount_identity(mountinfo: str, record: dict) -> dict:
         if target == record.get("target"):
             matches.append({
                 "mount_id": fields[0],
+                "target": target,
                 "filesystem": fields[separator + 1],
                 "source": fields[separator + 2],
             })
