@@ -108,11 +108,12 @@ def _validate_environment_names(names: Iterable[str]) -> tuple[str, ...]:
         raise ValueError("environment allowlist must be iterable") from error
     if len(values) > _MAX_ENV_NAMES:
         raise ValueError("environment allowlist exceeds the entry limit")
-    if len(set(values)) != len(values):
-        raise ValueError("environment allowlist contains duplicate names")
     for name in values:
         if not isinstance(name, str) or not _ENV_NAME.fullmatch(name):
             raise ValueError("environment allowlist contains an invalid variable name")
+    if len(set(values)) != len(values):
+        raise ValueError("environment allowlist contains duplicate names")
+    for name in values:
         if name in _FORBIDDEN_ENV_NAMES or any(
             marker in name for marker in ("TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "API_KEY")
         ):
