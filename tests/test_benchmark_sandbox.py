@@ -471,7 +471,7 @@ print("PASS: runtime and host system paths are not writable")
             "    raise SystemExit('child did not create a new session')"
         )
         result = run_command(self.config(script), self.workspace)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + (result.stderr or ""))
         self.assertTrue(started.exists(), "descendant did not successfully create a new session")
         time.sleep(0.9)
         self.assertFalse(
