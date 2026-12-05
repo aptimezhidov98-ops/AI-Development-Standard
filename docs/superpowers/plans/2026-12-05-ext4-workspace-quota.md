@@ -146,7 +146,7 @@ This section is the implementation contract for the design gate above. It is int
 
 The ordered states are:
 
-1. `image_create_intent` — durable intent written before creating the image.
+1. `image_create_intent` — durable intent before creating the image.
 2. `image_created` — image inode/device/size observed, fsynced, and recorded.
 3. `filesystem_format_intent` — durable intent before invoking mkfs on the pinned image descriptor.
 4. `filesystem_formatted` — ext4 format verified against the pinned image.
@@ -155,13 +155,23 @@ The ordered states are:
 7. `mount_intent` — durable intent after loop identity is recorded and before mount.
 8. `mounted` — exactly one mountinfo entry observed for the pinned target; ext4 and source major/minor match the recorded loop device; kernel mount ID/source are captured.
 9. `lease_armed` — watchdog/timer identity created and independently verified.
-10. `frozen` — a verified write barrier is active.
-11. `snapshot_copying` — durable intent before snapshot creation.
-12. `snapshot_verified` — staging snapshot inventory/hash verified and all required file and parent directories fsynced.
-13. `unmounted` — exact mount and loop chain revalidated, then unmount/detach observed.
-14. `workspace_restored` — atomic restore completed, parent fsynced, and restored tree verified.
-15. `complete` — terminal success after all cleanup and evidence prerequisites.
-16. `blocked` — terminal fail-closed state; preserve journal and any backing image or candidate data that may be needed for recovery.
+10. `lease_stop_intent` — durable intent before cancelling/stopping the watchdog lease during finalization.
+11. `lease_stopped` — timer cancellation and absence of pending/running watchdog work independently verified.
+12. `freeze_intent` — durable intent before establishing the workspace write barrier.
+13. `frozen` — read-only/freeze barrier is active and independently verified.
+14. `snapshot_copying` — durable intent before snapshot creation.
+15. `snapshot_verified` — staging snapshot inventory/hash verified and all required file and parent directories fsynced.
+16. `unmount_intent` — durable intent before unmounting the exact recorded mount.
+17. `unmounted` — absence of the recorded mount ID/target verified after unmount; no replacement mount is treated as the original.
+18. `loop_detach_intent` — durable intent before detaching the exact recorded loop device.
+19. `loop_detached` — loop device is verified detached and its prior identity is retained in the journal as immutable history.
+20. `restore_displace_intent` — durable intent before moving the original empty mountpoint aside.
+21. `workspace_displaced` — the displaced directory identity and staging-directory identity are recorded and verified after the first rename.
+22. `restore_publish_intent` — durable intent before publishing the verified staging tree at the workspace path.
+23. `workspace_restored` — atomic publish completed, parent fsynced, and restored tree verified.
+24. `cleanup_intent` — durable intent before deleting only identity-verified temporary/displaced objects and applying the documented image-retention policy.
+25. `complete` — terminal success after all cleanup and evidence prerequisites.
+26. `blocked` — terminal fail-closed state; preserve journal and any backing image, staging tree, or candidate data that may be needed for recovery.
 
 Only the immediately next state is allowed. Any nonterminal state may transition to `blocked`; `complete` and `blocked` have no outgoing transitions. No generic caller-supplied patch/update API may change `state` or identity. Dedicated transition functions validate the expected current state, permitted newly populated identity fields, and revision increment.
 
