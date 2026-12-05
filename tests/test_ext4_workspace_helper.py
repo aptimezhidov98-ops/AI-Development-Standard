@@ -215,15 +215,17 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             ("workspace_restored", "cleanup_intent", None, None),
             ("cleanup_intent", "complete", None, None),
         ]
-        for revision, (expected, new, updates, category) in enumerate(steps, start=1):
-            if category is not None:
-                with self.assertRaisesRegex(ValueError, "write-once"):
-                    helper.transition_journal(
-                        self.state_dir, run_id, expected, new, {category: updates[category]}
-                    )
+        for index, (expected, new, updates, category) in enumerate(steps):
             result = helper.transition_journal(self.state_dir, run_id, expected, new, updates)
             self.assertEqual(result["state"], new)
-            self.assertEqual(result["revision"], revision)
+            self.assertEqual(result["revision"], index + 1)
+            if category is not None:
+                next_expected, next_new, _, _ = steps[index + 1]
+                with self.assertRaisesRegex(ValueError, "write-once"):
+                    helper.transition_journal(
+                        self.state_dir, run_id, next_expected, next_new,
+                        {category: updates[category]},
+                    )
         final = helper.read_journal(self.state_dir, run_id)
         self.assertEqual(final["state"], "complete")
         self.assertEqual(final["revision"], len(steps))
