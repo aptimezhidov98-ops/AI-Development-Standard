@@ -127,7 +127,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     "--system",
                     "--quiet",
                     f"--unit={unit_base}",
-                    "--timer-property=OnActiveSec=2s",
+                    "--timer-property=OnActiveSec=5s",
                     "--timer-property=AccuracySec=1us",
                     "--timer-property=RemainAfterElapse=yes",
                     "--property=User=root",
@@ -144,6 +144,13 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 ]
                 subprocess.run(
                     command, check=True, text=True, capture_output=True, timeout=15
+                )
+                subprocess.run(
+                    [
+                        "/usr/bin/systemctl", "--system", "set-property", "--runtime",
+                        lease["timer_unit"], "RemainAfterElapse=yes",
+                    ],
+                    check=True, text=True, capture_output=True, timeout=10,
                 )
 
                 deadline = time.monotonic() + 30
