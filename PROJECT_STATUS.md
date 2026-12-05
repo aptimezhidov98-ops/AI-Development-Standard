@@ -490,3 +490,14 @@
 - The optional systemd `TemporaryFileSystem` scope property probe was not supported by the hosted systemd manager (`Unknown assignment`). This probe is non-blocking and does not provide workspace quota enforcement. Direct privileged tmpfs mounting and watchdog cleanup are available, but runner integration is not implemented.
 - Total candidate workspace usage remains unbounded. No workspace quota setting is enabled in shipped profiles. The full prepare→handoff→freeze→snapshot→restore→crash-recovery protocol and adversarial test matrix remain mandatory before claiming a quota.
 - macOS remains explicitly out of scope. The supported target matrix is Linux and Windows only; do not add macOS jobs, code, or design work.
+
+
+## 43. Durable ext4 workspace quota prototype — 2026-12-05
+
+- Added a hosted Ubuntu 24.04 CI capability probe for a fixed-size ext4 filesystem image backed by `/var/tmp`, mounted through a loop device.
+- Probe passed on commit `73c8a43d9ba1207ff2a5a014f32ce6355d8d73b9` (workflow run `47482444960`). The 64 MiB image exposed 1024 inodes, enforced `ENOSPC` on inode exhaustion and data writes, and preserved a marker after unmount/remount. Reported filesystem capacity was 62,607,360 bytes; the data-fill probe wrote 60,817,408 bytes before the filesystem limit.
+- This is a host capability probe only. The benchmark runner does not yet create or own ext4 workspace images, and no shipped profile has a workspace quota.
+- Design direction: prefer a bounded disk-backed ext4 loopback image over a tmpfs workspace. It can enforce both byte and inode ceilings while retaining candidate data in a root-owned backing image for recovery after a runner-process crash. The complete mount ownership, watchdog/finalizer lock, freeze, verified snapshot/restore, journal, recovery and retention lifecycle is still required.
+- The ext4 image size is the hard upper bound for the backing file; usable filesystem bytes are lower because ext4 metadata consumes part of the image. Configuration and reporting must distinguish image size from usable bytes.
+- The optional systemd `TemporaryFileSystem` scope property remains unsupported on the hosted manager. Do not rely on it. Direct privileged loopback mounting worked in CI.
+- `main` remains unchanged. PR #13 is the only active development PR, targets `main`; PR #11/#12 remain frozen historical drafts. macOS remains out of scope.

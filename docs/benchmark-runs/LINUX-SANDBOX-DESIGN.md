@@ -173,3 +173,29 @@ On Linux, finalization acquires an exclusive lock on the artifacts directory des
 On consolidated commit `e4d6fa3a2068ebf33ddda540f71cece8301ec223`, hosted Ubuntu 24.04 CI completed 26 focused Bubblewrap integration tests and 134 full repository unit tests successfully. The Linux probe also verified a privileged host tmpfs with a 64 MiB byte ceiling and 1024-inode ceiling, plus an independent systemd-timer watchdog that cleaned an orphaned tmpfs mount. Negative controls rejected a replaced mount ID, an ownership record with unsafe permissions, and a symlink substitution.
 
 The optional probe for systemd's `TemporaryFileSystem` scope property failed with `Unknown assignment` on the hosted manager. This is a capability-probe result, not a workflow failure. Direct privileged tmpfs mounting and watchdog cleanup are available on the runner, but the generic runner does not yet create, own, preserve, restore, or recover a quota-backed workspace. The candidate workspace remains unbounded. Do not interpret the successful CI workflow as workspace-quota enforcement, and do not enable a workspace quota in shipped profiles until the required lifecycle and adversarial matrix above pass.
+
+
+## Design decision: disk-backed ext4 image for workspace quotas — 2026-12-05
+
+The earlier tmpfs-only workspace quota protocol is superseded as the preferred implementation direction by a fixed-size, disk-backed ext4 filesystem image mounted through a loop device. A tmpfs workspace is not preferred because its contents disappear when the host reboots and may be lost when an orphaned mount is cleaned up. The private `/tmp` inside Bubblewrap remains a separate bounded tmpfs and is not affected by this decision.
+
+### Verified host capability
+
+Hosted Ubuntu 24.04 CI verified that a 64 MiB ext4 image can be created with `mkfs.ext4 -N 1024 -m 0`, mounted through `mount -o loop,nodev,nosuid`, and used by the unprivileged runner account. The filesystem reported 1024 inodes, rejected additional inode and data allocations with `ENOSPC`, and retained a marker file after unmount/remount. The measured filesystem capacity was 62,607,360 bytes and the data-fill test wrote 60,817,408 bytes before the byte limit. This was a capability probe, not a production runner integration or a reboot test.
+
+### Required production lifecycle
+
+- Store the fixed-size image and ownership journal in a root-owned state directory outside both the candidate workspace and evidence directory. The image must never be mounted or writable through the candidate namespace except via the intended workspace mount.
+- Format the image with an explicit inode count and zero reserved blocks; mount the loop filesystem with `nodev,nosuid`. Verify the exact loop backing-file identity, filesystem type, mount ID, mount target, image inode/device identity, byte limit and inode limit before returning `PREPARED`.
+- The configured `workspace_image_bytes` is the maximum backing-image size, not the usable ext4 data capacity. Record and report both values. An inode limit is independently required.
+- The root-owned state record binds a cryptographically random run token to the workspace path and parent identity, image path and inode identity, loop device, mount ID, filesystem type/source, limits, timer/unit identity and lifecycle state. State updates are atomic and fsynced.
+- A single root-owned per-run lock is shared by the finalizer and watchdog. The watchdog may unmount only the exact recorded loop mount. It must preserve the backing image and journal for recovery; it must not delete candidate data on lease expiry.
+- Before snapshotting, finalization stops the lease under the shared lock and establishes a verified read-only/write-freeze barrier. It creates a sibling staging tree without following symlinks, inventories and hashes supported objects, verifies the snapshot, and fsyncs it before unmounting.
+- After verifying the exact mount and loop backing image, finalization unmounts the loop filesystem, atomically restores the verified staging tree at the requested workspace path, fsyncs the parent, and verifies the restored tree. Only then may it mark the run terminal and remove the backing image/state according to a documented retention policy.
+- If the runner crashes before a verified snapshot exists, the watchdog unmounts the exact filesystem but preserves the image. A recovery operation must be able to remount that image and restore candidate data. If a crash occurs after snapshot verification, recovery must reconcile the journal and staging tree idempotently. Ambiguous states must remain BLOCKED and must never overwrite an unrelated path.
+
+### Additional adversarial tests
+
+In addition to the existing snapshot/restore and crash-injection matrix, test loop-device reuse, a replaced backing-image path, image inode/device substitution, changed mount source, duplicate loop attachments, concurrent mount/unmount, filesystem corruption, image truncation, host disk-full during image allocation, and watchdog cleanup while finalization holds the shared lock. Verify that watchdog cleanup never deletes the image and that only successful verified restoration permits image deletion.
+
+Do not enable a workspace quota in shipped profiles until the complete lifecycle and test matrix pass on the supported Ubuntu 24.04 Linux environment. Windows remains a separate backend effort; macOS is not in scope.
