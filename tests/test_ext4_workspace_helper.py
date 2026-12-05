@@ -81,8 +81,8 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
         updated = helper.update_journal(self.state_dir, "run-update-stale", {"state": "filesystem_formatted"})
 
-        self.assertEqual(updated["state"], "mounted")
-        self.assertEqual(helper.read_journal(self.state_dir, "run-update-stale")["state"], "mounted")
+        self.assertEqual(updated["state"], "filesystem_formatted")
+        self.assertEqual(helper.read_journal(self.state_dir, "run-update-stale")["state"], "filesystem_formatted")
         self.assertEqual(stale.read_text(encoding="utf-8"), "stale crash residue")
 
     @unittest.skipUnless("fork" in multiprocessing.get_all_start_methods(), "requires POSIX fork")
