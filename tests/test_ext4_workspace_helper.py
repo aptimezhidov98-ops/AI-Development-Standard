@@ -55,6 +55,44 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             },
         }
 
+    def initial_v7_record(self, run_id="run-v7", token="a" * 64):
+        record = self.initial_record(run_id, token)
+        record["schema_version"] = 7
+        record["identity"]["candidate"] = None
+        return record
+
+    def prepare_v7_mounted_journal(self, run_id):
+        record = self.initial_v7_record(run_id)
+        helper.write_journal(self.state_dir, run_id, record)
+        helper.transition_journal(
+            self.state_dir, run_id, "image_create_intent", "image_created",
+            {"image": {"device": 8, "inode": 1234, "size": 67108864}},
+        )
+        helper.transition_journal(self.state_dir, run_id, "image_created", "filesystem_format_intent")
+        helper.transition_journal(self.state_dir, run_id, "filesystem_format_intent", "filesystem_formatted")
+        loop = {
+            "path": "/dev/loop7", "major": 7, "minor": 7,
+            "backing_device": 8, "backing_inode": 1234,
+            "offset": 0, "size_limit": 67108864,
+        }
+        helper.transition_journal(self.state_dir, run_id, "filesystem_formatted", "loop_attach_intent")
+        helper.transition_journal(
+            self.state_dir, run_id, "loop_attach_intent", "loop_attached", {"loop": loop}
+        )
+        helper.transition_journal(self.state_dir, run_id, "loop_attached", "mount_intent")
+        mount = {
+            "mount_id": "42", "target": "/var/lib/benchmark/workspace",
+            "filesystem": "ext4", "source": "/dev/loop7", "major": 7, "minor": 7,
+            "mount_namespace_device": 1, "mount_namespace_inode": 2,
+        }
+        helper.record_initial_mount(self.state_dir, run_id, mount)
+        return {
+            "timer_unit": f"{run_id}.timer",
+            "service_unit": f"{run_id}.service",
+            "run_token": "a" * 64,
+            "timer_trigger": f"{run_id}.service",
+        }
+
     def observed_mount(self, mount, revision, namespace_device=1, namespace_inode=2):
         return {
             **mount,
@@ -74,6 +112,48 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
         self.assertEqual(lock.stat().st_nlink, 1)
         self.assertFalse(list(self.state_dir.glob("*.tmp-*")))
+
+    def test_schema_v7_persists_lease_identity_before_arm_confirmation(self):
+        run_id = "run-v7-lease"
+        lease = self.prepare_v7_mounted_journal(run_id)
+        with helper.lifecycle_session(self.state_dir, run_id) as session:
+            with self.assertRaisesRegex(ValueError, "invalid lifecycle transition"):
+                session.transition("mounted", "lease_armed", {"lease": lease})
+            with self.assertRaisesRegex(ValueError, "lease identity"):
+                session.transition("mounted", "lease_arm_intent")
+            intent = session.transition("mounted", "lease_arm_intent", {"lease": lease})
+            self.assertEqual(intent["state"], "lease_arm_intent")
+            self.assertEqual(intent["revision"], 7)
+            self.assertEqual(intent["identity"]["lease"], lease)
+            recovered = helper.read_journal(self.state_dir, run_id)
+            self.assertEqual(recovered["state"], "lease_arm_intent")
+            self.assertEqual(recovered["identity"]["lease"], lease)
+            armed = session.transition("lease_arm_intent", "lease_armed")
+            self.assertEqual(armed["state"], "lease_armed")
+            self.assertEqual(armed["revision"], 8)
+
+    def test_schema_v7_lease_arm_intent_can_be_preempted_by_watchdog_expiry(self):
+        run_id = "run-v7-watchdog"
+        lease = self.prepare_v7_mounted_journal(run_id)
+        with helper.lifecycle_session(self.state_dir, run_id) as session:
+            session.transition("mounted", "lease_arm_intent", {"lease": lease})
+            expired = session.transition("lease_arm_intent", "watchdog_expiry_intent")
+            self.assertEqual(expired["state"], "watchdog_expiry_intent")
+            self.assertEqual(expired["identity"]["lease"], lease)
+            unmount_intent = session.transition("watchdog_expiry_intent", "watchdog_unmount_intent")
+            self.assertEqual(unmount_intent["state"], "watchdog_unmount_intent")
+
+    def test_schema_v5_and_v6_do_not_accept_the_v7_lease_intent_state(self):
+        for version in (5, 6):
+            record = self.initial_record(f"run-legacy-{version}")
+            if version == 6:
+                record["identity"]["candidate"] = None
+            record["schema_version"] = version
+            record["state"] = "lease_arm_intent"
+            with self.subTest(version=version), self.assertRaisesRegex(
+                ValueError, "invalid journal lifecycle state"
+            ):
+                helper._validate_journal(record)
 
     def test_journal_creation_never_replaces_an_existing_record(self):
         original = self.initial_record("run-no-clobber", "d" * 64)

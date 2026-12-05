@@ -15,11 +15,11 @@ TOKEN = "a" * 64
 
 
 class FakeSession:
-    def __init__(self, workspace, *, state="lease_armed", revision=8):
+    def __init__(self, workspace, *, state="lease_armed", revision=8, schema_version=6):
         self._run_id = RUN_ID
         self._dir_fd = 10
         self.journal = {
-            "schema_version": 6,
+            "schema_version": schema_version,
             "run_id": RUN_ID,
             "run_token": TOKEN,
             "state": state,
@@ -100,15 +100,24 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         self.assertEqual(self.preflight_calls, [(RUN_ID, TOKEN)])
         self.assertEqual(len(self.session.transitions), 1)
 
-    def test_rejects_non_v6_or_non_lease_armed_state_before_preflight(self):
-        for state, version in (("mounted", 6), ("lease_armed", 5)):
-            session = FakeSession(self.workspace, state=state)
-            session.journal["schema_version"] = version
+    def test_rejects_unsupported_schema_or_non_lease_armed_state_before_preflight(self):
+        for state, version in (("mounted", 6), ("lease_armed", 5), ("lease_armed", 8)):
+            session = FakeSession(self.workspace, state=state, schema_version=version)
             with self.subTest(state=state, version=version):
                 with self.assertRaises(ValueError):
                     self.record(session=session)
                 self.assertEqual(session.transitions, [])
         self.assertEqual(self.preflight_calls, [])
+
+    def test_schema_v7_lease_armed_journal_uses_candidate_intent_contract(self):
+        session = FakeSession(self.workspace, schema_version=7)
+        result = self.record(session=session)
+        self.assertEqual(result["schema_version"], 7)
+        self.assertEqual(result["state"], "candidate_launch_intent")
+        self.assertEqual(result["revision"], 9)
+        self.assertEqual(session.transitions[0][0:2], (
+            "lease_armed", "candidate_launch_intent"
+        ))
 
     def test_preflight_collision_leaves_journal_unchanged(self):
         before = self.session.read()

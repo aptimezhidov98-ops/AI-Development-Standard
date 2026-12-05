@@ -307,7 +307,7 @@ def quiesce_candidate_scope(
     """Stop only the journal-bound candidate scope and independently prove it empty.
 
     The caller MUST hold the existing per-run lifecycle_session lock for the
-    entire operation. The session must show schema v6, the immutable candidate
+    entire operation. The session must show schema v6/v7, the immutable candidate
     identity, and a durable candidate-stop intent before this function may
     mutate systemd. The scope's KillMode=control-group, SendSIGKILL=yes, and
     Delegate=no properties are verified before stop. A successful systemctl
@@ -325,7 +325,7 @@ def quiesce_candidate_scope(
     journal = session.read()
     if (
         not isinstance(journal, dict)
-        or journal.get("schema_version") != 6
+        or journal.get("schema_version") not in {6, 7}
         or journal.get("run_id") != run_id
         or journal.get("state") not in {
             "candidate_stop_intent",
@@ -334,7 +334,7 @@ def quiesce_candidate_scope(
             "watchdog_candidate_stopped",
         }
     ):
-        raise ValueError("candidate quiescence requires a schema-v6 durable stop state")
+        raise ValueError("candidate quiescence requires a schema-v6/v7 durable stop state")
     identity = journal.get("identity")
     if not isinstance(identity, dict):
         raise ValueError("candidate journal identity is missing")

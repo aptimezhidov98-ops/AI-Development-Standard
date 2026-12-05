@@ -32,7 +32,7 @@ For schema-v5-compatible identity derivation, the candidate scope unit name is d
 - The exact unit name and expected cgroup path are derived independently by the controller and watchdog from the same journal identity. A PID, process name, workspace path, or generic runner scope name is not an acceptable substitute.
 - The .scope suffix and exact systemd Id establish the unit kind/identity; systemd does not expose a generic Type property for scope units.
 
-The candidate unit is derived from the run ID/token and stored as a checked immutable binding in the schema-v6 candidate identity. Schema v5 cannot represent launch intent, verified activation, or verified quiescence and remains a separate legacy format. See docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md for the exact v6 fields, transitions, watchdog gate, crash interpretation, and v5 compatibility policy.
+The candidate unit is derived from the run ID/token and stored as a checked immutable binding in the schema-v6/v7 candidate identity. Schema v5 cannot represent launch intent, verified activation, or verified quiescence and remains a separate legacy format. See docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md for the exact v6 fields, transitions, watchdog gate, crash interpretation, and v5 compatibility policy.
 
 ## 3. Controller-owned adapter boundary
 
@@ -56,11 +56,11 @@ The existing scripts/process_scope.py observer originally covered only the watch
 The implemented observer and quiescer enforce:
 
 - assert_candidate_scope_available(...) runs before launch intent. It requires the exact derived unit to be not-found, no matching systemd job, and the exact derived cgroup directory to be absent. Existing units or cgroup paths are collisions, never candidates to adopt.
-- inspect_candidate_scope(...) accepts only the complete immutable schema-v6 candidate identity. It queries only the derived unit and verifies exact Id, .scope identity, LoadState, ActiveState/SubState, run-bound Description, Slice=system.slice, exact derived ControlGroup, KillMode=control-group, SendSIGKILL=yes, and Delegate=no.
+- inspect_candidate_scope(...) accepts only the complete immutable schema-v6/v7 candidate identity. It queries only the derived unit and verifies exact Id, .scope identity, LoadState, ActiveState/SubState, run-bound Description, Slice=system.slice, exact derived ControlGroup, KillMode=control-group, SendSIGKILL=yes, and Delegate=no.
 - The observer samples systemd properties and pending jobs before and after the cgroup read. It rejects state changes, matching pending jobs, malformed/noncanonical paths, symlinks, path traversal, missing ancestors, contradictory state, malformed process/thread IDs, and changing cgroup.events: populated.
 - It checks both cgroup.procs and cgroup.threads; cgroup.events: populated also covers nested descendants that are not listed directly in the scope's files.
 - An inactive or garbage-collected unit may count as empty only when no matching job is pending and the exact token-derived cgroup path is independently observed empty or its final directory is absent while all ancestors remain present.
-- quiesce_candidate_scope(...) requires a schema-v6 LifecycleSession whose journal already contains the immutable candidate identity and a durable candidate_stop_intent or watchdog_candidate_stop_intent state. The caller must hold the shared per-run lifecycle_session lock for the entire operation.
+- quiesce_candidate_scope(...) requires a schema-v6/v7 LifecycleSession whose journal already contains the immutable candidate identity and a durable candidate_stop_intent or watchdog_candidate_stop_intent state. The caller must hold the shared per-run lifecycle_session lock for the entire operation.
 - The quiescer invokes systemctl stop only for the exact verified candidate unit, then repeats the systemd/job/cgroup observation. A successful stop command alone never proves quiescence.
 
 The read-only observer never calls systemctl stop/kill or writes cgroup files. The quiescer is the separate mutation path; it does not use broad process-name, PID-tree, or global systemd cleanup.
@@ -102,11 +102,11 @@ Still required before recovery integration: launch-intent crash windows, control
 
 Do not enable workspace quota or claim end-to-end recovery until those remaining stages and the full crash-injection matrix pass on the exact candidate HEAD.
 
-## 7. Implemented journal boundary (schema v6)
+## 7. Implemented journal boundary (schema v6/v7)
 
 The journal now has an explicit v6 format for candidate-enabled runs. It adds a write-once candidate identity (derived scope unit, canonical argv digest, adapter ID, and launch-intent revision) and explicit launch/start/stop/quiescence states. The watchdog path has separate candidate-stop intent and verified-stopped states; an existing candidate identity blocks direct watchdog unmount.
 
-Schema v5 remains strict and readable as a legacy format, but cannot enter candidate lifecycle states. New candidate-enabled runs must be created as schema v6. No automatic migration is performed. This journal implementation does not itself launch or stop a process: the controller adapter and independent candidate-scope observer must supply the external evidence before advancing these states.
+Schema v5 remains strict and readable as a legacy format, but cannot enter candidate lifecycle states. New candidate-enabled runs must be created as schema v6/v7. No automatic migration is performed. This journal implementation does not itself launch or stop a process: the controller adapter and independent candidate-scope observer must supply the external evidence before advancing these states.
 
 
 

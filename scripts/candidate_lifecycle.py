@@ -65,11 +65,11 @@ def record_candidate_launch_intent(
     run_id = session._run_id
     if (
         not isinstance(journal, dict)
-        or journal.get("schema_version") != 6
+        or journal.get("schema_version") not in {6, 7}
         or journal.get("run_id") != run_id
         or journal.get("state") != "lease_armed"
     ):
-        raise ValueError("candidate launch requires a schema-v6 lease_armed journal")
+        raise ValueError("candidate launch requires a schema-v6/v7 lease_armed journal")
     revision = journal.get("revision")
     run_token = journal.get("run_token")
     identity = journal.get("identity")
@@ -99,7 +99,7 @@ def record_candidate_launch_intent(
 
     current = session.read()
     if (
-        current.get("schema_version") != 6
+        current.get("schema_version") not in {6, 7}
         or current.get("run_id") != run_id
         or current.get("run_token") != run_token
         or current.get("state") != "lease_armed"
@@ -140,14 +140,14 @@ def _candidate_session_identity(session) -> tuple[dict, str, str]:
     run_id = session._run_id
     if (
         not isinstance(journal, dict)
-        or journal.get("schema_version") != 6
+        or journal.get("schema_version") not in {6, 7}
         or journal.get("run_id") != run_id
         or not isinstance(journal.get("run_token"), str)
         or type(journal.get("revision")) is not int
         or not isinstance(journal.get("identity"), dict)
         or not isinstance(journal["identity"].get("candidate"), dict)
     ):
-        raise ValueError("a complete schema-v6 candidate journal is required")
+        raise ValueError("a complete schema-v6/v7 candidate journal is required")
     candidate = journal["identity"]["candidate"]
     launch_revision = candidate.get("launch_intent_revision")
     if type(launch_revision) is not int or launch_revision < 1 or launch_revision > journal["revision"]:
