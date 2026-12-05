@@ -109,6 +109,19 @@ A native Windows implementation must not assume that `NtCreateFile` plus `OBJECT
 
 On POSIX, each benchmark command runs in a dedicated process group. The runner terminates remaining group members both after the command leader exits and when the command times out, preventing ordinary background descendants from continuing to write through the inherited process group. This does not contain descendants that deliberately create a new session/process group. On non-POSIX platforms the compatibility path currently terminates only the direct process; use an OS sandbox/job-object based executor for stronger process-tree containment.
 
+#### Cross-platform execution containment audit
+
+The current executor is **not a security boundary** and its process-tree guarantees differ by platform:
+
+| Platform | Current behavior | Security consequence |
+|---|---|---|
+| Linux | Starts a new session and kills the invocation process group after completion or timeout | Ordinary descendants in that group are stopped. A descendant that deliberately calls `setsid()` or otherwise escapes the group is not contained. |
+| Windows | The compatibility path terminates only the direct child process | Descendants may survive and continue changing the workspace. A descendant retaining inherited stdout/stderr handles may also delay pipe EOF after timeout. |
+| Other platforms | No backend support is claimed; untrusted execution must be rejected. | No process-tree or sandbox guarantee is made. |
+
+The current CI validates Linux only; it does not establish Windows containment. Before claiming Windows process-tree containment, add a Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, assign the child before untrusted code can execute, and add adversarial Windows CI tests. Until then, Windows execution remains fail-closed for finalization and is not an approved untrusted-code sandbox.
+
+
 
 Evidence verification reads the manifest, run/final metadata, and hashed artifact files through a no-follow regular-file reader. On POSIX, each path component is opened relative to a pinned directory descriptor; the root directory itself is also opened with no-follow semantics. File identity and metadata are checked before and after reading. Platforms lacking these primitives use a documented weaker path-based fallback.
 

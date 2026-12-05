@@ -1281,6 +1281,66 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
         text_test_runner = unittest.TextTestRunner
         text_result_class = unittest.runner.TextTestResult
         test_result_class = unittest.TestResult
+        test_loader_class = unittest.TestLoader
+        default_test_loader = unittest.defaultTestLoader
+        def method_identity(method):
+            # Bound-method objects are recreated on attribute access; compare
+            # their stable owner/function pair instead of object identity.
+            return (
+                getattr(method, "__self__", None),
+                getattr(method, "__func__", method),
+            )
+
+        trusted_test_loader_setting_names = (
+            "testMethodPrefix",
+            "sortTestMethodsUsing",
+            "suiteClass",
+            "testNamePatterns",
+        )
+
+        def snapshot_setting(value):
+            if isinstance(value, list):
+                return ("list", tuple(value))
+            if isinstance(value, (str, int, float, bool, type(None))):
+                return ("value", value)
+            return ("identity", value)
+
+        def current_test_loader_settings():
+            settings = {
+                "TestLoader": unittest.TestLoader,
+                "defaultTestLoader": unittest.defaultTestLoader,
+            }
+            for name in trusted_test_loader_setting_names:
+                settings["TestLoader." + name] = snapshot_setting(
+                    getattr(test_loader_class, name, None)
+                )
+                settings["defaultTestLoader." + name] = snapshot_setting(
+                    getattr(default_test_loader, name, None)
+                )
+            return settings
+
+        trusted_test_loader_settings = current_test_loader_settings()
+
+        trusted_test_loader_method_names = (
+            "loadTestsFromTestCase",
+            "loadTestsFromModule",
+            "loadTestsFromName",
+            "loadTestsFromNames",
+            "getTestCaseNames",
+            "discover",
+            "_find_tests",
+            "_find_test_path",
+            "_get_name_from_path",
+            "_match_path",
+        )
+        trusted_test_loader_methods = {
+            name: method_identity(getattr(test_loader_class, name, None))
+            for name in trusted_test_loader_method_names
+        }
+        trusted_test_loader_instance_methods = {
+            name: method_identity(getattr(default_test_loader, name, None))
+            for name in trusted_test_loader_method_names
+        }
         trusted_unittest_methods = {
             "TestCase.run": unittest.TestCase.run,
             "TestCase.__call__": unittest.TestCase.__call__,
@@ -1296,6 +1356,7 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             "TextTestRunner.__init__": text_test_runner.__init__,
             "TextTestRunner._makeResult": text_test_runner._makeResult,
             "TextTestRunner.run": text_test_runner.run,
+            "TextTestResult.__init__": text_result_class.__init__,
             "TextTestResult.addSuccess": text_result_class.addSuccess,
             "TextTestResult.addFailure": text_result_class.addFailure,
             "TextTestResult.addError": text_result_class.addError,
@@ -1306,6 +1367,31 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             "TextTestResult.getDescription": text_result_class.getDescription,
             "TextTestResult.printErrors": text_result_class.printErrors,
             "TextTestResult.printErrorList": text_result_class.printErrorList,
+        }
+
+        def current_test_loader_methods():
+            current = {
+                "TestLoader": unittest.TestLoader,
+                "defaultTestLoader": unittest.defaultTestLoader,
+            }
+            current.update({
+                name: method_identity(getattr(test_loader_class, name, None))
+                for name in trusted_test_loader_method_names
+            })
+            current.update({
+                "defaultTestLoader." + name: method_identity(getattr(default_test_loader, name, None))
+                for name in trusted_test_loader_method_names
+            })
+            return current
+
+        trusted_test_loader_state = {
+            "TestLoader": test_loader_class,
+            "defaultTestLoader": default_test_loader,
+            **trusted_test_loader_methods,
+            **{
+                "defaultTestLoader." + name: method
+                for name, method in trusted_test_loader_instance_methods.items()
+            },
         }
 
         def current_unittest_methods():
@@ -1324,6 +1410,7 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                 "TextTestRunner.__init__": getattr(unittest.TextTestRunner, "__init__", None),
                 "TextTestRunner._makeResult": getattr(unittest.TextTestRunner, "_makeResult", None),
                 "TextTestRunner.run": getattr(unittest.TextTestRunner, "run", None),
+                "TextTestResult.__init__": getattr(text_result_class, "__init__", None),
                 "TextTestResult.addSuccess": text_result_class.addSuccess,
                 "TextTestResult.addFailure": text_result_class.addFailure,
                 "TextTestResult.addError": text_result_class.addError,
@@ -1371,6 +1458,19 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             name for name, trusted in trusted_unittest_methods.items()
             if current_unittest_methods()[name] is not trusted
         ]
+        mutated_loader = [
+            name for name, trusted in trusted_test_loader_state.items()
+            if current_test_loader_methods()[name] != trusted
+        ]
+        mutated.extend(
+            name if name.startswith("defaultTestLoader.") else "TestLoader." + name
+            for name in mutated_loader
+        )
+        current_loader_settings = current_test_loader_settings()
+        mutated.extend(
+            name for name, trusted in trusted_test_loader_settings.items()
+            if current_loader_settings[name] != trusted
+        )
         if mutated:
             print(
                 "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during discovery: "
@@ -1383,7 +1483,9 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             """Keep result recording on captured methods and detect live tampering."""
 
             def __init__(self, *result_args, **result_kwargs):
-                super().__init__(*result_args, **result_kwargs)
+                trusted_unittest_methods["TextTestResult.__init__"](
+                    self, *result_args, **result_kwargs
+                )
                 self.integrity_errors = []
 
             def _check_integrity(self, test=None):
@@ -1391,6 +1493,22 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
                     name for name, trusted in trusted_unittest_methods.items()
                     if current_unittest_methods()[name] is not trusted
                 ]
+                changed.extend(
+                    "TestLoader." + name
+                    for name, trusted in trusted_test_loader_state.items()
+                    if current_test_loader_methods()[name] != trusted
+                    and not name.startswith("defaultTestLoader.")
+                )
+                changed.extend(
+                    name for name, trusted in trusted_test_loader_state.items()
+                    if name.startswith("defaultTestLoader.")
+                    and current_test_loader_methods()[name] != trusted
+                )
+                current_loader_settings = current_test_loader_settings()
+                changed.extend(
+                    name for name, trusted in trusted_test_loader_settings.items()
+                    if current_loader_settings[name] != trusted
+                )
                 if changed and not self.integrity_errors:
                     self.integrity_errors.extend(changed)
                     self.shouldStop = True
@@ -1492,6 +1610,22 @@ def run_acceptance_tests(args: argparse.Namespace) -> int:
             name for name, trusted in trusted_unittest_methods.items()
             if current_unittest_methods()[name] is not trusted
         ]
+        mutated_after_run.extend(
+            "TestLoader." + name
+            for name, trusted in trusted_test_loader_state.items()
+            if current_test_loader_methods()[name] != trusted
+            and not name.startswith("defaultTestLoader.")
+        )
+        mutated_after_run.extend(
+            name for name, trusted in trusted_test_loader_state.items()
+            if name.startswith("defaultTestLoader.")
+            and current_test_loader_methods()[name] != trusted
+        )
+        current_loader_settings = current_test_loader_settings()
+        mutated_after_run.extend(
+            name for name, trusted in trusted_test_loader_settings.items()
+            if current_loader_settings[name] != trusted
+        )
         if mutated_after_run:
             print(
                 "ACCEPTANCE_EXECUTION_ABORTED: unittest internals modified during execution: "
