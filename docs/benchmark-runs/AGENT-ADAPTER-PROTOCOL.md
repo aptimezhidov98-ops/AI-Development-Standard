@@ -1,6 +1,6 @@
 # Controller-owned agent adapter protocol
 
-**Status:** architecture contract only. No CLI adapter or agent launcher is implemented by this document.
+**Status:** the vendor-neutral immutable launch-specification primitive is implemented. No lifecycle actor, process launcher, or vendor CLI adapter is implemented.
 **Applies to:** schema-v6 candidate lifecycle on PR #13.
 **Decision:** keep the controller interface vendor-neutral; admit a concrete CLI only after its execution, authentication, and tool-process boundaries pass the gates below.
 
@@ -39,6 +39,19 @@ The controller-facing adapter should expose a narrow interface equivalent to:
 - structured result: started/finished status, exit outcome, bounded stdout/stderr references, and a reason when execution is blocked.
 
 The adapter must not accept arbitrary systemd unit names, cgroup paths, journal paths, PIDs, or cleanup commands from callers. The controller derives scope identity from the schema-v6 journal and remains the only component allowed to create or stop that scope.
+
+### Implemented foundation: `scripts/candidate_adapter.py`
+
+The first implementation step is deliberately limited to pure validation and immutable data construction:
+
+- `CandidateLaunchSpec` is a frozen dataclass; `build_candidate_launch_spec(...)` has no process, systemd, credential, or journal side effects.
+- The executable must be an absolute, installed executable file. Its bounded contents are SHA-256 fingerprinted through a no-follow file descriptor; metadata is checked before and after reading to detect mutation during fingerprinting.
+- The argv vector is immutable, bounded, starts with the exact verified executable path, and receives a deterministic SHA-256 digest over canonical JSON. Credential-like argument markers are rejected as a guardrail, not treated as a complete secret detector: callers remain responsible for never placing secrets in argv.
+- The working directory must resolve to an existing directory inside the resolved candidate workspace; symlink escapes are rejected.
+- Only environment variable **names** are recorded. Host identity and common credential-bearing names are rejected. No environment values are read or copied.
+- Deadline and output ceilings are validated and bounded.
+
+This foundation does not prove that the executable version string is truthful, that the binary remains unchanged after spec creation, or that a future launcher will enforce the recorded limits. A launcher must revalidate the executable fingerprint immediately before execution and obtain environment values only from a separately reviewed trusted configuration boundary. No CLI credentials or network access are handled here.
 
 The journal's `argv_sha256` is calculated from a canonical serialization of the exact argv vector. Secrets must never appear in argv or in the digest input. The adapter ID is a stable implementation identifier, not an authorization grant.
 
