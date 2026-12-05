@@ -187,8 +187,8 @@ class CgroupV2ProcessScopeTests(unittest.TestCase):
             if name == "cgroup.events":
                 events_reads += 1
                 if events_reads == 1:
-                    return "populated 0\\nfrozen 0\\n"
-                return "populated 1\\nfrozen 0\\n"
+                    return "populated 0\nfrozen 0\n"
+                return "populated 1\nfrozen 0\n"
             return original(directory_fd, name)
 
         with mock.patch.object(process_scope, "_read_file_at", side_effect=changing_events):
