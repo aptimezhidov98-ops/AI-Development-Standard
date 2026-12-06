@@ -910,30 +910,73 @@ def workspace_owners_at(dir_fd: int, exclude_run_id: str | None = None) -> list[
         image = identity["image"]["path"]
         if not isinstance(workspace, str) or not isinstance(image, str):
             raise ValueError("workspace ownership inventory has incomplete paths")
+        workspace_identity = identity["workspace"]
+        image_identity = identity["image"]
         owners.append({
             "run_id": run_id,
             "state": journal["state"],
             "workspace": workspace,
+            "workspace_parent": (workspace_identity["parent_device"], workspace_identity["parent_inode"]),
+            "workspace_target": (
+                workspace_identity.get("target_device"), workspace_identity.get("target_inode")
+            ) if "target_device" in workspace_identity else None,
             "image": image,
+            "image_parent": (image_identity["parent_device"], image_identity["parent_inode"]),
+            "image_file": (
+                image_identity["device"], image_identity["inode"]
+            ) if image_identity["device"] is not None else None,
         })
     return owners
 
 
 def assert_workspace_unowned(
-    dir_fd: int, run_id: str, workspace_path: str, image_path: str
+    dir_fd: int,
+    run_id: str,
+    workspace_path: str,
+    image_path: str,
+    workspace_identity: dict | None = None,
+    image_identity: dict | None = None,
 ) -> None:
-    """Reject any active journal reserving either requested filesystem path."""
+    """Reject path, directory-entry, or inode aliases held by another run."""
     if not isinstance(workspace_path, str) or not isinstance(image_path, str):
         raise ValueError("workspace and image paths are required for ownership reservation")
+    workspace_identity = workspace_identity or {}
+    image_identity = image_identity or {}
+    requested = (
+        {
+            "path": workspace_path,
+            "parent": (workspace_identity.get("parent_device"), workspace_identity.get("parent_inode"))
+            if all(key in workspace_identity for key in ("parent_device", "parent_inode")) else None,
+            "object": (workspace_identity.get("target_device"), workspace_identity.get("target_inode"))
+            if all(key in workspace_identity for key in ("target_device", "target_inode")) else None,
+        },
+        {
+            "path": image_path,
+            "parent": (image_identity.get("parent_device"), image_identity.get("parent_inode"))
+            if all(key in image_identity for key in ("parent_device", "parent_inode")) else None,
+            "object": (image_identity.get("device"), image_identity.get("inode"))
+            if image_identity.get("device") is not None and image_identity.get("inode") is not None else None,
+        },
+    )
     for owner in workspace_owners_at(dir_fd, exclude_run_id=run_id):
-        if (
-            workspace_path in {owner["workspace"], owner["image"]}
-            or image_path in {owner["workspace"], owner["image"]}
-        ):
-            raise ValueError(
-                "workspace or backing image path is already reserved by another run"
-            )
-
+        existing = (
+            {"path": owner["workspace"], "parent": owner["workspace_parent"], "object": owner["workspace_target"]},
+            {"path": owner["image"], "parent": owner["image_parent"], "object": owner["image_file"]},
+        )
+        for requested_entry in requested:
+            for existing_entry in existing:
+                same_path = requested_entry["path"] == existing_entry["path"]
+                same_directory_entry = (
+                    requested_entry["parent"] is not None
+                    and requested_entry["parent"] == existing_entry["parent"]
+                    and Path(requested_entry["path"]).name == Path(existing_entry["path"]).name
+                )
+                same_inode = (
+                    requested_entry["object"] is not None
+                    and requested_entry["object"] == existing_entry["object"]
+                )
+                if same_path or same_directory_entry or same_inode:
+                    raise ValueError("workspace or backing image path/identity is already reserved by another run")
 
 @contextmanager
 def _locked_state_dir(state_dir: Path, run_id: str, blocking: bool = False):
@@ -1044,6 +1087,8 @@ def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
             run_id,
             state["identity"]["workspace"]["path"],
             state["identity"]["image"]["path"],
+            state["identity"]["workspace"],
+            state["identity"]["image"],
         )
         with _locked_state_dir(state_dir, run_id) as (dir_fd, _):
             _write_journal_locked(dir_fd, run_id, state, initial=True)
