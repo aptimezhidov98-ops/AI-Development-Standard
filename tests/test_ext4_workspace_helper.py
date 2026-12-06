@@ -307,7 +307,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
     def test_transition_rejects_skips_backward_and_terminal_reentry(self):
         run_id = "run-invalid"
-        helper.write_journal(self.state_dir, run_id, self.initial_v8_record(run_id))
+        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
         with self.assertRaisesRegex(ValueError, "invalid lifecycle transition"):
             helper.transition_journal(self.state_dir, run_id, "image_create_intent", "filesystem_format_intent")
         helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked")
@@ -477,7 +477,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
     def test_watchdog_branch_is_explicit_and_ends_in_recovery_required(self):
         run_id = "run-watchdog-branch"
-        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        helper.write_journal(self.state_dir, run_id, self.initial_v8_record(run_id))
         image = {"device": 8, "inode": 1234, "size": 67108864}
         loop = {
             "path": "/dev/loop7", "major": 7, "minor": 7,
