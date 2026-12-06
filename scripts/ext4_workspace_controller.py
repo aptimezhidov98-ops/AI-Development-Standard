@@ -16,11 +16,13 @@ try:
     from . import ext4_workspace_helper as helper
     from . import initial_image_orphan_inspection
     from . import loop_attachment_recovery
+    from . import mount_namespace_witness
     from . import systemd_lease
 except ImportError:  # Support direct execution from the scripts directory.
     import ext4_workspace_helper as helper
     import initial_image_orphan_inspection
     import loop_attachment_recovery
+    import mount_namespace_witness
     import systemd_lease
 
 
@@ -258,6 +260,31 @@ def prepare_ext4_workspace(
                 raise RuntimeError("loop attachment journal transition was not verified")
         elif journal.get("identity", {}).get("loop") != loop_identity:
             raise RuntimeError("recovered loop identity differs from the durable journal")
+
+        # Publish and read back the exact namespace witness before the
+        # durable mount_intent transition. The witness helper owns the
+        # ownership-lock -> per-run-lock order and performs no mount.
+        witness = mount_namespace_witness.prepare_mount_namespace_witness(
+            state_dir, run_id
+        )
+        expected_witness = {
+            "run_id": run_id,
+            "run_token": journal.get("run_token"),
+            "journal_revision": journal.get("revision", -1) + 1,
+            "workspace_identity": journal.get("identity", {}).get("workspace"),
+            "image_identity": journal.get("identity", {}).get("image"),
+            "loop_identity": journal.get("identity", {}).get("loop"),
+        }
+        if (
+            not isinstance(witness, dict)
+            or any(witness.get(key) != value for key, value in expected_witness.items())
+            or type(witness.get("namespace_device")) is not int
+            or type(witness.get("namespace_inode")) is not int
+            or witness.get("namespace_inode", 0) <= 0
+            or type(witness.get("protocol_version")) is not int
+            or witness.get("protocol_version") != 1
+        ):
+            raise RuntimeError("durable mount namespace witness could not be independently confirmed")
 
         journal = helper.transition_journal(
             state_dir, run_id, "loop_attached", "mount_intent"

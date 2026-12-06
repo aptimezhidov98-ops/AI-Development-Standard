@@ -23,15 +23,25 @@ class FakeAttachment:
 class ControllerHarness:
     def __init__(self):
         self.state = None
-        self.identity = {"image": None, "loop": None, "lease": None}
+        self.identity = {
+            "workspace": {
+                "path": "/workspaces/run-one", "parent_device": 8,
+                "parent_inode": 10, "target_device": 8, "target_inode": 11,
+            },
+            "image": None, "loop": None, "lease": None,
+        }
+        self.revision = 0
         self.calls = []
         self.attachment = FakeAttachment()
         self.fail_at = None
         self.lease_call = None
 
     def journal(self):
-        return {"schema_version": 8, "state": self.state,
-                "identity": dict(self.identity)}
+        return {
+            "schema_version": 8, "state": self.state, "run_id": "run-one",
+            "run_token": "a" * 64, "revision": self.revision,
+            "identity": dict(self.identity),
+        }
 
     def create_journal(self, *args, **kwargs):
         self.calls.append("journal")
@@ -43,6 +53,7 @@ class ControllerHarness:
         if self.state != old:
             raise AssertionError(f"expected {old}, found {self.state}")
         self.state = new
+        self.revision += 1
         if updates:
             self.identity.update(updates)
         if self.fail_at == new:
@@ -103,6 +114,22 @@ class ControllerHarness:
             raise RuntimeError("injected loop verification failure")
         return self.attachment.journal_identity()
 
+    def publish_namespace_witness(self, state_dir, run_id):
+        self.calls.append("namespace_witness")
+        if self.fail_at == "namespace_witness":
+            raise ValueError("namespace witness publication failed")
+        journal = self.journal()
+        return {
+            "protocol_version": 1,
+            "run_id": run_id,
+            "run_token": journal["run_token"],
+            "journal_revision": journal["revision"] + 1,
+            "namespace_device": 0,
+            "namespace_inode": 4026531840,
+            "workspace_identity": journal["identity"]["workspace"],
+            "image_identity": journal["identity"]["image"],
+            "loop_identity": journal["identity"]["loop"],
+        }
     def mount(self, *args):
         self.calls.append("mount")
         self.state = "mounted"
@@ -136,6 +163,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             mock.patch.object(controller.helper, "resume_initial_image_creation", side_effect=self.h.resume_image),
             mock.patch.object(controller.helper, "resume_initial_formatting", side_effect=self.h.resume_format),
             mock.patch.object(controller.loop_attachment_recovery, "recover_loop_attachment_intent", side_effect=self.h.recover_loop),
+            mock.patch.object(controller.mount_namespace_witness, "prepare_mount_namespace_witness", side_effect=self.h.publish_namespace_witness),
             mock.patch.object(controller.helper, "transition_journal", side_effect=self.h.transition),
             mock.patch.object(controller.helper, "format_image", side_effect=self.h.format_image),
             mock.patch.object(controller.helper, "verify_formatted_image", side_effect=self.h.verify_image),
@@ -166,7 +194,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             ["journal", "create_image", "image_created", "filesystem_format_intent",
              "format_image", "verify_image", "filesystem_formatted",
              "loop_attach_intent", "attach_loop", "verify_loop", "loop_attached",
-             "mount_intent", "mount", "arm_lease"],
+             "namespace_witness", "mount_intent", "mount", "arm_lease"],
         )
         self.assertTrue(self.h.attachment.closed)
         self.assertEqual(self.h.lease_call, (
@@ -175,6 +203,17 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             3600,
         ))
         self.assertNotIn("launch_agent", self.h.calls)
+
+    def test_namespace_witness_failure_stops_before_mount_intent_or_mount(self):
+        self.h.fail_at = "namespace_witness"
+        with self.assertRaisesRegex(ValueError, "namespace witness publication failed"):
+            self.prepare()
+        self.assertEqual(self.h.state, "loop_attached")
+        self.assertIn("namespace_witness", self.h.calls)
+        self.assertNotIn("mount_intent", self.h.calls)
+        self.assertNotIn("mount", self.h.calls)
+        self.assertNotIn("arm_lease", self.h.calls)
+        self.assertTrue(self.h.attachment.closed)
 
     def test_ambiguous_initial_image_surfaces_read_only_report_and_preserves_failure(self):
         self.h.state = "image_create_intent"
@@ -269,7 +308,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         }
         result = self.prepare()
         self.assertEqual(result["state"], "lease_armed")
-        self.assertEqual(self.h.calls[:5], ["recover_loop", "verify_loop", "mount_intent", "mount", "arm_lease"])
+        self.assertEqual(self.h.calls[:5], ["recover_loop", "verify_loop", "namespace_witness", "mount_intent", "mount"])
         self.assertNotIn("attach_loop", self.h.calls)
         self.assertNotIn("loop_attach_intent", self.h.calls)
         self.assertTrue(self.h.attachment.closed)
@@ -282,7 +321,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.h.identity["loop"] = self.h.attachment.journal_identity()
         result = self.prepare()
         self.assertEqual(result["state"], "lease_armed")
-        self.assertEqual(self.h.calls[:5], ["recover_loop", "verify_loop", "mount_intent", "mount", "arm_lease"])
+        self.assertEqual(self.h.calls[:5], ["recover_loop", "verify_loop", "namespace_witness", "mount_intent", "mount"])
         self.assertNotIn("attach_loop", self.h.calls)
         self.assertTrue(self.h.attachment.closed)
 

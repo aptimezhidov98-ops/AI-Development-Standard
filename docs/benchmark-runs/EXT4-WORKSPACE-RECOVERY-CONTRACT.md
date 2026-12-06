@@ -514,3 +514,12 @@ Any changed parent identity, changed object during inspection, invalid request/j
 **Why not schema v9:** the witness is an intent artifact, not a new long-lived journal identity category. A sidecar allows old schema-v8 journals to remain byte-for-byte compatible and makes the legacy/no-witness boundary explicit. The trade-off is an additional durable artifact, so cleanup and its process-crash matrix are mandatory parts of this implementation—not optional follow-up work.
 
 **Implementation gate:** first implement the sidecar writer/reader and crash tests for temp-write, file-fsync, no-replace publication, directory-fsync, and journal-transition boundaries. Then add exact-namespace mount reconciliation and controller resume. Only after that, integrate systemd lease reconciliation and extend cleanup. No automatic retry/adoption is allowed until those checks pass. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
+
+
+### Controller publishes the initial-mount namespace witness — implementation checkpoint (2026-12-07)
+
+**Implementation:** `scripts/ext4_workspace_controller.py` now invokes `mount_namespace_witness.prepare_mount_namespace_witness()` after independently verifying the loop attachment and before persisting `loop_attached → mount_intent`. The controller validates the returned protocol version, run ID/token, exact next journal revision, and workspace/image/loop identities before allowing the journal transition. The witness helper retains ownership-lock then per-run-lock ordering, publishes/fsyncs/read-backs the sidecar, and performs no mount operation.
+
+**Tests:** `tests/test_ext4_workspace_controller.py` now asserts the witness is published before `mount_intent` and adds a failure-path test proving a witness publication failure leaves the journal at `loop_attached`, closes the loop descriptor, and never mounts or arms the watchdog.
+
+**Boundary:** this connects the already-tested witness protocol to the normal controller path. It does **not** yet implement resume from an existing `mount_intent`, exact mount adoption/retry, or lease reconciliation after a mount crash. Those remain blocked until the dedicated exact-namespace reconciliation actor and its crash tests are implemented. Legacy `mount_intent` records without a witness remain operator-review-only. The cleanup actor must still validate the sidecar against mount generation 1 and remove it last. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
