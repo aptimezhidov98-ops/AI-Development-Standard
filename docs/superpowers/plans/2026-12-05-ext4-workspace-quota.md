@@ -695,3 +695,18 @@ The manifest is retained until the displaced directory and backing image are gon
 - `tests/test_ext4_workspace_controller_live.py`: privileged real ext4/loop/systemd recovery test now also invokes cleanup and confirms the restored marker survives while the three temporary artifacts are removed.
 
 **Remaining work:** the broader lifecycle crash/race matrix remains open (initial prepare, service-exit/reconciliation, loop reuse, mount-generation replacement, disk-full/inode exhaustion, corruption, concurrent actors). Generic runner/controller orchestration, candidate launcher/security gates, production rollout, and workspace quota enablement remain separate and unapproved.
+
+
+### Initial ext4 preparation process-crash matrix — implementation checkpoint (2026-12-06)
+
+**Verified code HEAD:** `b24b52495301cff0055c308b4e66ca54aa5bb059`. Validate standard #47654255880 and Linux sandbox probe #47654255789 both completed SUCCESS. Validate standard ran 471 tests with 10 expected skips; Windows finalization locking, documentation validation, and consumer-project checks passed. Privileged Linux probes, including the production ext4 recovery/cleanup live path, passed.
+
+**Added:** `tests/test_ext4_workspace_controller_process_crash.py` covers 14 process-death boundaries across initial preparation. A forked child runs `prepare_ext4_workspace()` against a real schema-v8 journal and actual lifecycle locks, then terminates with `os._exit`. The parent reopens and validates the durable journal and checks whether each injected side effect had occurred.
+
+Covered points include sparse-image creation before identity journaling; image-created transition; format intent/effect/completion; loop-attach intent/effect/completion; mount intent/effect/completion; and lease-arm intent/systemd-pair effect/completion.
+
+**Evidence boundary:** the sparse image and journal/lock/process-death behavior are real. Format, loop attach, mount and systemd unit creation are injected callbacks. The privileged Linux live test separately validates the normal production path using real ext4/loop/systemd. This matrix validates durable boundary preservation, not automated retry or recovery.
+
+**Open recovery gap:** no prepare reconciler exists yet. The especially ambiguous `image_create_intent` crash window can leave an image file whose inode was not yet recorded in the journal. It must not be adopted or removed by path name alone. Loop attach, mount and systemd creation have analogous side-effect/journal windows and require independent exact identity observations before any retry. The next implementation should design this reconciliation contract first, with fail-closed handling for ambiguity.
+
+**Still open:** service-exit/reconciliation, loop reuse, mount-generation replacement, disk-full/inode exhaustion, corruption, concurrent actors, controller/agent orchestration, production rollout and workspace quota enablement.

@@ -421,3 +421,22 @@ A retry from `cleanup_intent` treats missing names as completed side effects onl
 - Validate standard #47653405315 — SUCCESS (470 tests, 10 skipped); Linux sandbox probe #47653405308 — SUCCESS, including the production ext4 recovery-and-cleanup live test and remaining privileged probes.
 
 **Boundary:** this validates the cleanup actor and its current integration path, not the complete lifecycle crash/race matrix or production readiness. Initial prepare, service-exit reconciliation, loop reuse, mount-generation replacement, resource exhaustion, corruption, and concurrent actor cases remain open. Generic runner integration and workspace quota enablement remain out of scope; PR #13 stays Draft and unmerged.
+
+
+## 16. Initial preparation process-crash matrix
+
+`tests/test_ext4_workspace_controller_process_crash.py` now exercises 14 process-death boundaries in the initial `prepare_ext4_workspace()` path. Each case forks a child, runs the production controller against a real schema-v8 journal and real lifecycle locks, then terminates the child with `os._exit`. The parent reopens and validates the durable journal and verifies which side-effect marker exists.
+
+Covered boundaries:
+- sparse backing image creation before `image_created` is journaled;
+- after durable `image_created`;
+- after `filesystem_format_intent`, after the injected format side effect, and after `filesystem_formatted`;
+- after `loop_attach_intent`, after injected loop attachment, and after `loop_attached`;
+- after `mount_intent`, after injected mount side effect, and after `mounted`;
+- after `lease_arm_intent`, after injected systemd timer/service creation, and after `lease_armed`.
+
+The journal writes, lifecycle locks, process death, and sparse-image allocation are real. Formatting, loop attachment, mount, and transient systemd creation are injected effects in this crash matrix; this is not represented as a kernel/systemd crash test. The privileged Linux workflow separately verifies the successful production controller/recovery/cleanup path with real ext4, loop devices, and systemd.
+
+**Critical recovery boundary:** these tests prove that an interrupted prepare leaves its exact durable state and does not proceed to later operations. They do not provide an automated prepare reconciler. In particular, a crash after sparse-image creation but before the `image_created` transition leaves an image pathname with no journaled file inode. That artifact must not be automatically adopted or deleted. Recovery needs an independent, fail-closed ownership proof or an explicit operator reconciliation path. The same rule applies to ambiguous loop, mount, and systemd effects.
+
+Validate standard #47654255880 — SUCCESS (471 tests, 10 skipped); Linux sandbox probe #47654255789 — SUCCESS. The process-crash matrix passed in the full standard suite.

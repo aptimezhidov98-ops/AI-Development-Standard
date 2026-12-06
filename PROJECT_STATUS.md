@@ -6,14 +6,14 @@
 ## Актуальная проверенная контрольная точка
 
 - PR #13 — Draft/open; ветка feat/linux-bwrap-runner-integration; base main. Merge/release/deploy не выполнялись.
-- Последний проверенный кодовый HEAD: 7955b7e9af4fd9bbd20e7579cdcb14e921339e9a.
-- Validate standard #47653405315 — SUCCESS: **470 тестов пройдены, 10 штатно пропущены**; документация, consumer-project acceptance/unit tests и Windows finalization locking прошли.
-- Linux sandbox probe #47653405308 — SUCCESS: все privileged probes прошли, включая watchdog expiry и production ext4 recovery path с реальными ext4/loop/systemd. Live test `test_controller_prepares_real_ext4_and_watchdog_preserves_image` завершился успешно после freeze/snapshot/thaw, exact unmount/detach, restore/publication и нового cleanup actor. Отдельный unit-test шаг Linux workflow штатно skipped, поскольку полный набор выполнен в Validate standard.
-- Добавлен отдельный `scripts/recovery_cleanup.py::cleanup_recovery_artifacts()`. Он принимает только schema-v8 `workspace_restored` / `cleanup_intent` (и read-only `complete`), держит global ownership lock перед per-run lifecycle lock, повторно доказывает отсутствие mount/loop/watchdog/candidate процессов и удаляет только run-bound displaced directory, backing image и manifest.
-- Порядок удаления: пустой displaced directory → backing image → manifest последним. До destructive действий записывается durable `cleanup_intent`; после каждого удаления fsync соответствующего parent/state directory. Повторный запуск принимает отсутствие только в допустимом порядке; подмена, symlink, чужой inode, непустая displaced directory или неоднозначность блокируют cleanup.
-- Тесты: 9 unit/failure-path тестов и 4 POSIX process-death теста с реальным schema-v8 journal, locks, rmdir/unlink и retry. Все прошли в CI. Привилегированный live test прошёл с реальными ext4/loop/systemd и проверил, что restored workspace сохранён, а три временных артефакта удалены.
-- Schema v8 не менялась; переходы `workspace_restored → cleanup_intent → complete` уже существовали в state graph.
-- **Следующий этап:** закрыть оставшиеся crash/race boundaries lifecycle (initial prepare, service-exit/reconciliation, loop reuse, mount-generation replacement, disk-full/inode exhaustion, corruption и concurrent actors), затем отдельно спроектировать controller/orchestrator и candidate launcher integration.
+- Последний проверенный кодовый HEAD: b24b52495301cff0055c308b4e66ca54aa5bb059.
+- Validate standard #47654255880 — SUCCESS: **471 тест пройден, 10 штатно пропущены**; документация, consumer-project acceptance/unit tests и Windows finalization locking прошли.
+- Linux sandbox probe #47654255789 — SUCCESS: все privileged probes прошли, включая watchdog expiry и production ext4 recovery/cleanup live test с реальными ext4/loop/systemd. Отдельный unit-test шаг Linux workflow штатно skipped, поскольку полный набор выполнен в Validate standard.
+- Recovery cleanup actor `scripts/recovery_cleanup.py::cleanup_recovery_artifacts()` подтверждён: durable `cleanup_intent`, удаление только run-bound displaced directory → backing image → manifest, безопасный retry и терминальный `complete`. Девять unit/failure-path тестов и четыре process-death теста прошли; привилегированный live test подтвердил сохранность restored workspace и удаление трёх временных артефактов.
+- Добавлен `tests/test_ext4_workspace_controller_process_crash.py`: 14 process-death точек начальной подготовки — sparse image, journal transitions, format, loop attach, mount и systemd lease. Тест использует реальный schema-v8 journal, реальные locks, реальную sparse-image allocation и `fork/os._exit`; format/loop/mount/systemd side effects в crash matrix инъецируются. Все 14 subcases прошли.
+- **Важная граница:** crash matrix подтверждает сохранение точного durable state, но не реализует автоматическое reconciliation/retry начальной подготовки. В частности, после аварии в `image_create_intent` образ может существовать до записи его inode в journal; такой файл нельзя автоматически принимать за свой или удалять без дополнительного доказательства.
+- Schema v8 не менялась. Полный успешный live путь отдельно подтверждён на реальном ext4/loop/systemd: watchdog expiry → inspection/remount → freeze/snapshot/thaw → exact unmount/detach → restore/publication → cleanup.
+- **Следующий этап:** спроектировать fail-closed reconciliation для прерванной начальной подготовки и service-exit boundary. Не повторять форматирование, attach, mount или systemd side effects без однозначного доказательства их фактического состояния.
 - Workspace quota остаётся выключенной; ext4 controller/recovery lifecycle не объявляется production-ready. Не объединять PR #13 и не включать quotas без отдельного разрешения.
 
 ## Источник истины
@@ -21,8 +21,8 @@
 - Репозиторий: https://github.com/aptimezhidov98-ops/AI-Development-Standard
 - Ветка: feat/linux-bwrap-runner-integration
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open
-- Последний проверенный кодовый HEAD: 7955b7e9af4fd9bbd20e7579cdcb14e921339e9a.
-- CI на кодовом HEAD: Validate standard #47653405315 — SUCCESS; Linux sandbox probe #47653405308 — SUCCESS.
+- Последний проверенный кодовый HEAD: b24b52495301cff0055c308b4e66ca54aa5bb059.
+- CI на кодовом HEAD: Validate standard #47654255880 — SUCCESS; Linux sandbox probe #47654255789 — SUCCESS.
 - main не изменялась.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
@@ -60,18 +60,18 @@
 - Systemd lease inspection/quiescence: `scripts/systemd_lease.py`.
 - Ext4 image, journal, loop/mount primitives: `scripts/ext4_workspace_helper.py`.
 - Candidate scope identity helper: `scripts/candidate_scope.py`; он выводит unit name, `/system.slice/<unit>` cgroup path и Description fingerprint из run ID/token. Raw token не включается в Description.
-- `scripts/workspace_snapshot.py` используется recovery freeze/snapshot actor для durable manifest, создания и проверки snapshot. Отдельный recovery cleanup actor теперь удаляет manifest после успешного восстановления; normal runner finalizer wiring и generic runner integration пока отсутствуют.
+- `scripts/workspace_snapshot.py` используется recovery freeze/snapshot actor для durable manifest, создания и проверки snapshot. Отдельный recovery cleanup actor удаляет manifest после успешного восстановления; normal runner finalizer wiring и generic runner integration пока отсутствуют.
 - Schema v5, v6 и v7 journal formats валидируются отдельно; schema v7 добавляет durable `lease_arm_intent` и требует записи точной lease identity до systemd side effect. Автоматической миграции нет.
 - Контракты: [candidate execution](docs/benchmark-runs/CANDIDATE-AGENT-EXECUTION-CONTRACT.md), [agent adapter protocol](docs/benchmark-runs/AGENT-ADAPTER-PROTOCOL.md), [schema v6](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V7.md), [ext4 recovery](docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md).
 - Детальный план: [ext4 workspace lifecycle plan](docs/superpowers/plans/2026-12-05-ext4-workspace-quota.md).
 
 ## Открытые задачи — не считать выполненными
 
-1. Закрыть оставшиеся lifecycle crash/race cases: initial prepare, service-exit/reconciliation, loop reuse/duplicate attachment, mount-generation replacement, disk-full/inode exhaustion, snapshot corruption/truncation и concurrent actors.
-2. Реализовать отдельный controller/orchestrator, который координирует prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохраняя trust boundaries и intent-first ordering.
-3. Реальный candidate CLI launcher, process supervision, credential broker, egress proxy и tool-process isolation остаются отдельными задачами. Не передавать секреты через argv/environment и не обходить Bubblewrap isolation.
-4. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates; Bubblewrap namespaces и capability dropping не заменяют seccomp или VM-level isolation.
-5. Generic runner не должен получать прямую ext4 lifecycle wiring. Workspace quota остаётся выключенной до полного прохождения обязательной матрицы и отдельного разрешения владельца.
+1. Реализовать fail-closed reconciliation прерванной начальной подготовки. Нельзя автоматически принимать или удалять image после crash в image_create_intent без durable inode identity; loop/mount/systemd side effects требуют независимой проверки перед продолжением.
+2. Закрыть оставшиеся lifecycle crash/race cases: service-exit/reconciliation, loop reuse/duplicate attachment, mount-generation replacement, disk-full/inode exhaustion, snapshot corruption/truncation и concurrent actors.
+3. Реализовать отдельный controller/orchestrator, координирующий prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохраняя trust boundaries и intent-first ordering.
+4. Реальный candidate CLI launcher, process supervision, credential broker, egress proxy и tool-process isolation остаются отдельными задачами. Не передавать секреты через argv/environment и не обходить Bubblewrap isolation.
+5. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Generic runner не должен получать прямую ext4 lifecycle wiring. Workspace quota остаётся выключенной до полного прохождения обязательной матрицы и отдельного разрешения владельца.
 
 ## Controller-owned adapter protocol — 2026-12-06
 
