@@ -3,19 +3,18 @@
 **Дата:** 2026-12-06  
 **Назначение:** короткая рабочая сводка для ИИ и владельца. Исторические записи сохранены без сокращения в [архиве](docs/archive/PROJECT_STATUS_HISTORY.md). Не загружайте архив при каждом продолжении — открывайте только при необходимости проверить старое решение.
 
-## Актуальная проверенная контрольная точка — после live watchdog expiry
+## Актуальная проверенная контрольная точка
 
-- Точный PR HEAD: `65b724d6aed2c8e08f4669c1af449aaa8e649e1b`; ветка `feat/linux-bwrap-runner-integration`; PR #13 остаётся Draft/open. `main` не менялся, merge/release/deploy не выполнялись.
-- На этом точном HEAD обе обязательные проверки SUCCESS: Validate standard run #47628583952 и Linux sandbox probe #47628583907. Windows finalization-lock job также SUCCESS.
-- Validate standard завершил компиляцию, документационную проверку, полный набор тестов репозитория, benchmark baseline/reference solution и consumer-project acceptance/unit suites.
-- Linux live probe подтвердил полный production watchdog expiry path: реальный systemd timer/service, exact timer-only stop, candidate scope quiescence, exact-generation ext4 unmount, штатный выход watchdog service, независимую post-exit сверку, переход к `recovery_required`, отсутствие mount и сохранность backing image.
-- Причина предыдущего красного Validate standard была в устаревших тестовых unit names: тесты ожидали прежний формат, а schema v7 уже требует точную run/token-derived пару. Fixtures синхронизированы с текущим контрактом; runtime-код для исправления этого тестового дефекта не ослаблялся.
-- Пост-exit controller `watchdog_recovery.reconcile_watchdog_service_exit()` реализован и проверен live: он повторно проверяет отсутствие активных timer/service и pending jobs перед durable переходом. Это ещё не полный recovery/remount actor.
-- `workspace_snapshot.py` содержит verified inventory/copy primitives, но snapshot/freeze/restore пока не подключены к journal lifecycle. Generic runner `prepare/finalize` пока не интегрирован с ext4 workspace lifecycle. Workspace quota остаётся выключенной.
-- Следующие незавершённые этапы: полный controller recovery (проверка image/loop/workspace ownership и recovery mount generations), freeze + durable verified snapshot + restore/displacement/publication, crash-injection matrix, затем интеграция prepare/finalize generic runner. Не объявлять recovery или workspace quota production-ready до завершения этих проверок.
-- Последний diff на этом этапе — тестовые fixtures в `tests/test_systemd_lease.py`; они используют schema-v7 unit identity и ожидают фактическое `LoadState=not-found` для выгруженной transient service.
+- Точный PR HEAD: `b6cfb310ed1a83f18066d9e32151d604597029eb`; ветка `feat/linux-bwrap-runner-integration`; PR #13 остаётся Draft/open. `main` не менялся, merge/release/deploy не выполнялись.
+- На точном HEAD обе обязательные проверки SUCCESS: Linux sandbox probe run #47628830389 и Validate standard run #47628830386. Оба workflow завершены; Windows finalization-lock job и documentation validation также SUCCESS.
+- Live Ubuntu 24.04 watchdog expiry подтверждён ранее: реальный systemd timer/service, остановка только точного timer, candidate scope quiescence, точный ext4 unmount, нормальный выход watchdog service и независимая post-exit проверка; сохранность backing image подтверждена.
+- `watchdog_recovery.reconcile_watchdog_service_exit()` переводит `watchdog_lease_stop_intent → watchdog_lease_stopped → recovery_required` только после повторной проверки неактивных exact timer/service и отсутствия pending jobs. Это только post-exit reconciliation, не полноценное восстановление workspace.
+- `workspace_snapshot.py` содержит проверенные inventory/copy primitives, но freeze/snapshot/restore не подключены к journal lifecycle. Generic runner `prepare/finalize` не интегрирован с ext4 workspace lifecycle. Workspace quota остаётся выключенной.
+- **Новый блокер перед recovery actor:** schema v7 хранит `workspace.path` и идентификатор родительской папки, но не сохраняет `st_dev/st_ino` самой исходной точки монтирования. После watchdog unmount нельзя доказать, что каталог по тому же пути — тот же первоначальный mountpoint. Контракт восстановления требует такой проверки. Нельзя переводить журнал в `recovery_inspected` или монтировать loop image, пока это не исправлено.
+- Следующий этап: спроектировать schema v8, добавить неизменяемые `workspace.target_device/target_inode`, сохранить строгие readers v5/v6/v7 без миграции на месте, затем покрыть новую схему тестами и обновить все потребители journal. После этого — read-only recovery inspection, recovery mount generation, freeze/snapshot/restore и crash-injection matrix.
+- Не объявлять recovery или workspace quota production-ready до завершения перечисленных этапов и полного CI на одном HEAD.
 
-Перед следующим изменением заново проверить GitHub HEAD, PR, изменённые файлы и CI. Этот блок — текущая контрольная точка; нижележащие исторические checkpoints не заменяют её.
+Перед каждым новым этапом заново проверяйте branch, PR, HEAD, изменённые файлы и CI. Этот блок — актуальная контрольная точка; нижележащие исторические checkpoints не заменяют её.
 
 ## Источник истины
 
