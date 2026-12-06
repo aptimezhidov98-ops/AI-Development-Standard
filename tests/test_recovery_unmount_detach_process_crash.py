@@ -170,6 +170,49 @@ class RecoveryUnmountDetachProcessCrashTests(unittest.TestCase):
         self.assertTrue(os.WIFEXITED(status))
         self.assertEqual(os.WEXITSTATUS(status), exit_code)
 
+    def test_process_exit_after_unmount_intent_before_side_effect_retries(self):
+        def intent_then_die(session, target):
+            self.assertEqual(
+                helper.read_journal(self.state_dir, self.run_id)["state"],
+                "unmount_intent",
+            )
+            os._exit(70)
+
+        self._crash_child(self.dependencies(unmount_operation=intent_then_die), 70)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "unmount_intent")
+        self.assertFalse(self.unmounted_marker.exists())
+
+        result = actor.unmount_and_detach_recovery_workspace(
+            self.state_dir, self.run_id, **self.dependencies()
+        )
+        self.assertEqual(result["state"], "loop_detached")
+        self.assertTrue(self.unmounted_marker.exists())
+        self.assertTrue(self.detached_marker.exists())
+
+    def test_process_exit_after_loop_detach_intent_before_side_effect_fails_closed(self):
+        def intent_then_die(attachment, expected):
+            self.assertEqual(
+                helper.read_journal(self.state_dir, self.run_id)["state"],
+                "loop_detach_intent",
+            )
+            os._exit(73)
+
+        self._crash_child(self.dependencies(loop_detacher=intent_then_die), 73)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "loop_detach_intent")
+        self.assertFalse(self.detached_marker.exists())
+
+        with self.assertRaisesRegex(ValueError, "remains attached"):
+            actor.unmount_and_detach_recovery_workspace(
+                self.state_dir, self.run_id, **self.dependencies()
+            )
+        self.assertEqual(
+            helper.read_journal(self.state_dir, self.run_id)["state"],
+            "loop_detach_intent",
+        )
+        self.assertFalse(self.detached_marker.exists())
+
     def test_process_exit_after_unmount_side_effect_retries_from_durable_intent(self):
         def unmount_then_die(session, target):
             self._durable_marker(self.unmounted_marker)
