@@ -24,8 +24,9 @@ The ext4 mount operation continues to use the fd-pinned target. It must not infe
 
 ## Compatibility
 
-- Schema-v5, schema-v6, and schema-v7 readers remain strict and unchanged. They do not accept v8-only target fields.
-- Schema-v8 uses the same lifecycle states and transition graph as v7. Its other identity fields and invariants are validated by projecting only the two v8 workspace fields out and invoking the strict v7 validator.
+- Schema-v5, schema-v6, and schema-v7 validators remain strict and unchanged. They do not accept v8-only target fields.
+- Schema-v5/v6 transition graphs remain unchanged. Schema-v7 retains its watchdog expiry and post-exit path through `recovery_required`, but transitions into recovery inspection/remount states are now rejected unless the journal is schema v8. This is a deliberate fail-closed restriction because v7 cannot prove the original mountpoint identity.
+- Schema-v8 uses the same lifecycle states and transition graph as v7, including recovery inspection/remount transitions. Its other identity fields and invariants are validated by projecting only the two v8 workspace fields out and invoking the strict v7 validator.
 - There is no in-place migration. An existing v5/v6/v7 journal cannot be assigned a target inode by inference.
 - Schema-v7 journals may continue through their existing watchdog expiry and post-exit lease reconciliation paths, but they are not eligible for automatic workspace recovery because the original mountpoint identity is unavailable.
 - Schema-v8 is accepted by the systemd lease, watchdog expiry/reconciliation, and candidate-scope lifecycle gates.
