@@ -131,10 +131,27 @@ def prepare_ext4_workspace(
     # The constructor takes the global ownership lock internally. Do not hold
     # it here: its lock is non-reentrant and must precede the per-run lock.
     try:
-        initial = helper.create_initial_workspace_journal(
-            state_dir, run_id, workspace, image, byte_limit, inode_limit
-        )
-    except FileExistsError:
+        existing = helper.read_journal(state_dir, run_id)
+    except FileNotFoundError:
+        existing = None
+
+    if existing is None:
+        try:
+            initial = helper.create_initial_workspace_journal(
+                state_dir, run_id, workspace, image, byte_limit, inode_limit
+            )
+        except (FileExistsError, ValueError):
+            # Recheck after a concurrent creator may have won the initial
+            # journal race. Do not reinterpret a constructor error unless a
+            # valid journal now exists.
+            try:
+                helper.read_journal(state_dir, run_id)
+            except FileNotFoundError:
+                raise
+            initial = helper.resume_initial_image_creation(
+                state_dir, run_id, workspace, image, byte_limit, inode_limit
+            )
+    else:
         # A previous invocation may have durably created the initial intent
         # and died before image allocation. Resume only if the final image path
         # is still absent; an unjournaled existing image is ambiguous and must
