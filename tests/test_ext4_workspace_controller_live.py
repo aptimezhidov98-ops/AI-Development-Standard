@@ -100,11 +100,40 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             if journal["state"] == "watchdog_lease_stop_intent":
                 break
             time.sleep(0.25)
-        self.assertEqual(
-            journal["state"],
-            "watchdog_lease_stop_intent",
-            "real systemd watchdog did not reach its durable lease-stop boundary",
-        )
+        if journal["state"] != "watchdog_lease_stop_intent":
+            service_state = subprocess.run(
+                [
+                    "/usr/bin/systemctl", "--system", "show", "--no-pager",
+                    "--property=Id,ActiveState,SubState,MainPID,ExecMainStatus,ControlGroup",
+                    lease["service_unit"],
+                ],
+                check=False, text=True, capture_output=True, timeout=10,
+            )
+            service_log = subprocess.run(
+                [
+                    "/usr/bin/journalctl", "--system", "--no-pager", "-n", "40",
+                    "--unit", lease["service_unit"],
+                ],
+                check=False, text=True, capture_output=True, timeout=10,
+            )
+            properties = {}
+            for line in service_state.stdout.splitlines():
+                key, separator, value = line.partition("=")
+                if separator:
+                    properties[key] = value
+            pid = properties.get("MainPID", "")
+            process_wait = ""
+            if pid.isdecimal() and int(pid) > 0:
+                wait_path = Path(f"/proc/{pid}/wchan")
+                if wait_path.exists():
+                    process_wait = wait_path.read_text(encoding="utf-8").strip()
+            self.fail(
+                "watchdog did not reach its durable lease-stop boundary; "
+                f"journal_state={journal['state']}; service={service_state.stdout!r}; "
+                f"process_wchan={process_wait!r}; "
+                f"journalctl={service_log.stdout[-12000:]!r}; "
+                f"journalctl_error={service_log.stderr[-2000:]!r}"
+            )
 
         mount = journal["identity"]["mount_history"][-1]
         absence = helper.verify_mount_absent_in_namespace(
