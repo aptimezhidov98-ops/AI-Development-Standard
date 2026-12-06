@@ -1222,7 +1222,7 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
         "image": {"image_created"},
         "loop": {"loop_attached"},
         "lease": {"lease_arm_intent", "lease_armed"},
-        "snapshot": {"snapshot_verified"},
+        "snapshot": {"snapshot_verified", "recovery_snapshot_verified"},
         "displaced": {"workspace_displaced"},
         "candidate": {"candidate_launch_intent"},
     }
