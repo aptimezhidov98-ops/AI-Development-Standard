@@ -15,8 +15,8 @@ from scripts import process_scope, systemd_lease
 
 RUN_ID = "run-1"
 RUN_TOKEN = "a" * 64
-TIMER_UNIT = "benchmark-run-1.timer"
-SERVICE_UNIT = "benchmark-run-1.service"
+TIMER_UNIT = f"benchmark-watchdog-{RUN_ID}-{RUN_TOKEN}.timer"
+SERVICE_UNIT = f"benchmark-watchdog-{RUN_ID}-{RUN_TOKEN}.service"
 EXECUTABLE = "/usr/bin/python3"
 ARGV = [
     EXECUTABLE,
@@ -348,7 +348,7 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         self.assertEqual(result["service"]["active_state"], "inactive")
         self.assertEqual(result["service"]["control_group"], "")
         self.assertEqual(result["timer"]["load_state"], "not-found")
-        self.assertEqual(result["service"]["load_state"], "not-rechecked")
+        self.assertEqual(result["service"]["load_state"], "not-found")
         self.assertTrue(result["identity_verified_before_stop"])
 
     def test_quiesce_does_not_stop_units_when_initial_inspection_fails(self):
