@@ -174,7 +174,7 @@ def _publish_manifest(state_dir_fd: int, name: str, run_id: str, run_token: str,
 
 def _assert_snapshot_unreserved(state_dir_fd: int, run_id: str, destination: Path) -> None:
     for name in sorted(os.listdir(state_dir_fd)):
-        if not name.endswith(".json"):
+        if not name.endswith(".json") or name.endswith(".recovery-snapshot-manifest.json"):
             continue
         other_run = name[:-5]
         if other_run == run_id:
