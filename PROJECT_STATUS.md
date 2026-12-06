@@ -7,18 +7,12 @@
 
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
-- PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Последний проверенный code HEAD: `06c7f2933b7911e1c4a1cfdbe243748df0800d48`.
-- На точном HEAD `06c7f2933b7911e1c4a1cfdbe243748df0800d48` обе PR-проверки завершились SUCCESS: [Validate standard #47577708347](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47577708347) и [Linux sandbox probe #47577708319](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47577708319). Validate standard: 337 tests, 8 skipped; Windows finalization lock SUCCESS. Linux live probes, включая реальное создание/проверку/остановку v7 watchdog timer/service pair, ext4 и candidate scope, SUCCESS.
-- `main` на момент проверки: `be1a64777b1b85d1520908ff04589e49f7b5df49`
-- PR #13 направлен в `main`; остаётся Draft/open. Основная ветка не изменялась.
-- На точном code HEAD `52e75e1779cb6fb2451ab0e64b6f15465beed6ef` все PR-проверки завершились SUCCESS:
-  - Linux sandbox probe (PR): [47568796608](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47568796608)
-  - Validate standard (PR): [47568796568](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47568796568)
-  - Validate standard: 287 тестов, 7 пропущены; Windows finalization lock — SUCCESS.
-  - Privileged live candidate-scope probe: detached descendant remained in the exact cgroup after parent exit; exact scope stop and empty-cgroup verification passed.
-- На последнем HEAD ветки `4f89bc8ffd40fd0423c4e051796a3b3c068d71f9` после добавления adapter protocol документации повторно прошли обе проверки: [Validate standard #47570056964](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47570056964) и [Linux sandbox probe #47570056965](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47570056965). В Validate standard прошли компиляция, проверка структуры документации, полный набор тестов проекта, consumer acceptance/unit tests и Windows finalization lock. Linux live probes, включая candidate-scope containment/quiescence, завершились SUCCESS; отдельный полный unit-test шаг в Linux workflow штатно пропущен, поскольку он уже выполняется в Validate standard.
-- На предыдущем HEAD `5f1ed4357657b2398a83a9c785e91d50953a4679` также успешно прошли Linux sandbox probe, Validate standard и Windows finalization lock.
+- PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13), base: `main`.
+- Текущий проверенный code HEAD: `45d2770d6fb58248632643453e39d7190a8534d1`.
+- На точном HEAD `45d2770d6fb58248632643453e39d7190a8534d1` обе PR-проверки SUCCESS: [Linux sandbox probe #47627586169](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47627586169) и [Validate standard #47627586163](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47627586163). Windows finalization lock — SUCCESS.
+- Live Ubuntu 24.04 watchdog expiry integration прошла с реальным transient systemd timer/service, ext4 loop mount и candidate scope с отсоединённым потомком: timer-only stop, независимая проверка пустой cgroup, unmount точной mount generation, нормальный выход watchdog service и сохранность backing image подтверждены.
+- В systemd 255 transient timer может выгружаться после срабатывания, а `LastTriggerUSecMonotonic` и trigger environment могут отсутствовать. Код использует эти сведения как best-effort corroboration; обязательная проверка привязана к точному service ID/ExecStart, root identity, `RefuseManualStart=yes`, MainPID, InvocationID, cgroup и отсутствию pending jobs.
+- Текущий `main`: `be1a64777b1b85d1520908ff04589e49f7b5df49`; PR-работа его не меняла. Merge/release/deploy не выполнялись.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Эти SHA и статусы — контрольная точка, а не замена новой проверке.
 
@@ -62,13 +56,12 @@
 
 ## Открытые задачи — не считать выполненными
 
-1. Реализовать watchdog expiry handler. Он должен обработать и обычный `lease_armed`, и гонку из `lease_arm_intent`; сохранить watchdog intent, остановить timer (не собственный service), остановить только точный candidate scope, подтвердить пустой cgroup и размонтировать только точный записанный ext4 mount.
-2. Реализовать controller recovery actor для незавершённых состояний после перезапуска: точная сверка timer/service, candidate scope, loop device и mount; snapshot/restore только после независимой проверки; неоднозначные состояния остаются BLOCKED.
-3. Подключить `workspace_snapshot.py` и freeze/snapshot/restore primitives к общему finalizer/watchdog lifecycle; добавить crash-injection matrix вокруг каждого journal write и systemd/filesystem side effect.
-4. Controller-owned CLI launcher, credentials, tool-process isolation и network boundary — отдельный будущий этап; для завершения текущего non-CLI lifecycle он не требуется.
-5. Workspace quota остаётся выключенной до полного прохождения lifecycle и adversarial matrix.
+1. Реализовать внешний controller/recovery actor после watchdog service exit: независимо подтвердить inactive exact timer/service и отсутствие pending jobs; только затем перевести `watchdog_lease_stop_intent → watchdog_lease_stopped → recovery_required`. Далее сверить exact image/loop/mount identity и восстановление данных; неоднозначные состояния остаются BLOCKED.
+2. Подключить `workspace_snapshot.py` и freeze/snapshot/restore к общему finalizer/recovery lifecycle: write barrier, durable verified snapshot, точные atomic rename/parent fsync и проверка восстановленного дерева.
+3. Добавить полную crash-injection matrix вокруг каждого journal write и systemd/filesystem side effect, включая service-exit/recovery boundary, loop reuse, mount-generation replacement, disk-full, inode exhaustion и snapshot corruption.
+4. Интегрировать lifecycle с generic runner prepare/finalize только после recovery/snapshot проверки. Workspace quota остаётся выключенной в shipped profiles.
+5. Controller-owned CLI launcher, credential broker, egress proxy и tool-process isolation — отдельный будущий этап; они не являются основанием объявлять текущий non-CLI lifecycle завершённым.
 
-Следующий этап: watchdog expiry handler и его live systemd/ext4 integration tests. Критически важно: watchdog service не должен останавливать сам себя до завершения собственной cleanup-операции.
 
 ## Controller-owned adapter protocol — 2026-12-06
 
