@@ -21,8 +21,8 @@
 - Репозиторий: https://github.com/aptimezhidov98-ops/AI-Development-Standard
 - Ветка: feat/linux-bwrap-runner-integration
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open
-- Текущий HEAD: 550a1aabe83d9e006c17d197dffa8688fee6b915 (только PROJECT_STATUS.md); последний проверенный кодовый HEAD: 8ef219e086d9743f91cabdf5d44205f216e6c1cb.
-- CI на кодовом HEAD: Validate standard #47652181914 — SUCCESS; Linux sandbox probe #47652181925 — SUCCESS. Проверка документационного HEAD ещё ожидается.
+- Последний проверенный кодовый HEAD: 8ef219e086d9743f91cabdf5d44205f216e6c1cb. После него были только документационные корректировки PROJECT_STATUS.md; точный текущий HEAD следует брать из PR #13 перед следующим этапом.
+- CI на кодовом HEAD: Validate standard #47652181914 — SUCCESS; Linux sandbox probe #47652181925 — SUCCESS. Документационные корректировки требуют отдельного подтверждения CI на текущем HEAD.
 - main не изменялась.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
