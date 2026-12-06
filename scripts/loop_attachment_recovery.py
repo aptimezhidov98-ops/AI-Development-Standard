@@ -78,13 +78,17 @@ def _open_and_inspect(
         if not stat.S_ISBLK(info.st_mode):
             raise RuntimeError("loop inventory entry is not a block device")
         major, minor = os.major(info.st_rdev), os.minor(info.st_rdev)
-        sys_major, sys_minor, backing_file, offset, size_limit = _read_sysfs_identity(sysfs_root, name)
-        if (major, minor) != (sys_major, sys_minor):
-            raise RuntimeError("loop sysfs and device-node identities disagree")
+        # An enumerated loop block node may exist before the kernel has
+        # attached a backing file. LOOP_GET_STATUS64 is the authoritative
+        # attachment check: ENXIO means this entry is currently unused, so
+        # optional sysfs loop attributes must not be required for it.
         status = _kernel_status(fd, ioctl_fn)
         if status is None:
             os.close(fd)
             return None
+        sys_major, sys_minor, backing_file, offset, size_limit = _read_sysfs_identity(sysfs_root, name)
+        if (major, minor) != (sys_major, sys_minor):
+            raise RuntimeError("loop sysfs and device-node identities disagree")
         if (
             status["number"] != int(name[4:])
             or status["offset"] != offset
