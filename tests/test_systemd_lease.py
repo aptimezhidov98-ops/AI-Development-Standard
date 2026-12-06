@@ -672,7 +672,7 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             self.assertEqual(len(runner.systemd_run_commands), 1)
             command = runner.systemd_run_commands[0]
             self.assertIn(f"--unit=benchmark-watchdog-{self.run_id}-{self.run_token}", command)
-            self.assertIn("--timer-property=OnActiveSec=3600s", command)
+            self.assertIn("--on-active=3600s", command)
             self.assertIn("--timer-property=RemainAfterElapse=yes", command)
             self.assertIn("--property=User=root", command)
             self.assertIn("--property=Group=root", command)
@@ -868,7 +868,8 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                         "--system",
                         "--quiet",
                         f"--unit={unit_base}",
-                        "--timer-property=OnActiveSec=1h",
+                        "--on-active=1h",
+                        "--timer-property=RemainAfterElapse=yes",
                         "--property=RefuseManualStart=yes",
                         *expected_argv,
                     ],
