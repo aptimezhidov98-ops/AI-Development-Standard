@@ -137,6 +137,18 @@ class WorkspaceOwnershipTests(unittest.TestCase):
             with self.assertRaises((ValueError, json.JSONDecodeError)):
                 helper.workspace_owners_at(dir_fd)
 
+    def test_recovery_snapshot_manifest_is_not_treated_as_a_journal(self):
+        first = self.journal("owner-one")
+        helper.write_journal(self.state_dir, "owner-one", first)
+        manifest = self.state_dir / "owner-one.recovery-snapshot-manifest.json"
+        manifest.write_text("protected snapshot manifest", encoding="utf-8")
+
+        with helper.workspace_ownership_lock(self.state_dir) as dir_fd:
+            owners = helper.workspace_owners_at(dir_fd)
+
+        self.assertEqual(len(owners), 1)
+        self.assertEqual(owners[0]["run_id"], "owner-one")
+
     def test_active_journal_owner_inventory_is_bound_to_validated_paths(self):
         first = self.journal("owner-one")
         helper.write_journal(self.state_dir, "owner-one", first)
