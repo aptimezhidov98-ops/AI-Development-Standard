@@ -139,6 +139,27 @@ class LoopAttachmentDiscoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "inventory changed"):
                 self._discover()
 
+    def test_new_matching_attachment_between_full_scans_fails_closed(self):
+        self._add_loop("loop8", 7, 8, None, 0, 0)
+        original = self._ioctl
+        first_scan_finished = False
+        calls = 0
+
+        def attach_after_first_scan(fd, request, payload, mutate=True):
+            nonlocal calls, first_scan_finished
+            calls += 1
+            # loop7 and loop8 are inspected once each in the first pass.
+            if calls == 2:
+                loop = self.block / "loop8" / "loop"
+                (loop / "backing_file").write_text(str(self.image))
+                (loop / "offset").write_text("0")
+                (loop / "sizelimit").write_text(str(self.identity["size"]))
+            return original(fd, request, payload, mutate)
+
+        with mock.patch.object(self, "_ioctl", side_effect=attach_after_first_scan):
+            with self.assertRaisesRegex(RuntimeError, "uniquely stable"):
+                self._discover()
+
 
 if __name__ == "__main__":
     unittest.main()
