@@ -258,6 +258,80 @@ def read_initial_mount_witness_at(
     return read_witness_at(state_dir_fd, synthetic, namespace_identity)
 
 
+def read_cleanup_mount_witness_at(
+    state_dir_fd: int,
+    journal: dict,
+) -> dict | None:
+    """Validate the immutable initial witness against mount-history generation one.
+
+    Cleanup may run after recovery remounts in other namespaces. Therefore this
+    check deliberately uses generation one's recorded namespace, never the
+    current process namespace or the latest recovery generation.
+    """
+    if not isinstance(journal, dict) or journal.get("state") not in {
+        "workspace_restored", "cleanup_intent"
+    }:
+        raise ValueError("cleanup mount witness requires a restored or cleanup-intent journal")
+    helper._validate_journal(journal)
+    identity = journal.get("identity")
+    if not isinstance(identity, dict):
+        raise ValueError("cleanup journal identity is missing")
+    history = identity.get("mount_history")
+    workspace = identity.get("workspace")
+    image = identity.get("image")
+    loop = identity.get("loop")
+    if (
+        not isinstance(history, list)
+        or not history
+        or not isinstance(history[0], dict)
+        or history[0].get("generation") != 1
+        or identity.get("current_mount") is not None
+        or not isinstance(workspace, dict)
+        or not isinstance(image, dict)
+        or not isinstance(loop, dict)
+    ):
+        raise ValueError("cleanup journal lacks the original mount generation")
+    generation = history[0]
+    observed_revision = generation.get("observed_revision")
+    if (
+        type(observed_revision) is not int
+        or observed_revision <= 0
+        or observed_revision >= journal["revision"]
+        or generation.get("target") != workspace.get("path")
+        or generation.get("filesystem") != "ext4"
+        or generation.get("source") != loop.get("path")
+        or generation.get("major") != loop.get("major")
+        or generation.get("minor") != loop.get("minor")
+        or type(generation.get("mount_namespace_device")) is not int
+        or type(generation.get("mount_namespace_inode")) is not int
+        or generation.get("mount_namespace_inode", 0) <= 0
+    ):
+        raise ValueError("original mount generation differs from its durable witness boundary")
+
+    synthetic = dict(journal)
+    synthetic["state"] = "mount_intent"
+    synthetic["revision"] = observed_revision - 1
+    synthetic["identity"] = {
+        "workspace": workspace,
+        "image": image,
+        "loop": loop,
+        "mount_history": [],
+        "current_mount": None,
+        "lease": None,
+        "snapshot": None,
+        "displaced": None,
+    }
+    helper._validate_journal(synthetic)
+    return read_witness_at(
+        state_dir_fd,
+        synthetic,
+        {
+            "device": generation["mount_namespace_device"],
+            "inode": generation["mount_namespace_inode"],
+        },
+    )
+
+
 def publish_witness_at(
     state_dir_fd: int,
     journal: dict,
