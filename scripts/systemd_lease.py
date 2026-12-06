@@ -762,7 +762,7 @@ def _validate_v7_session(session, expected_state: str) -> tuple[dict, str, str]:
         or not isinstance(journal.get("run_token"), str)
         or not isinstance(journal.get("identity"), dict)
     ):
-        raise ValueError(f"systemd lease operation requires a schema-v7/v8 {expected_state} journal")
+        raise ValueError(f"systemd lease operation requires a schema-v7 mounted journal (schema v8 is also supported) for {expected_state}")
     identity = journal["identity"]
     if expected_state == "mounted":
         if identity.get("lease") is not None or identity.get("current_mount") is None:
