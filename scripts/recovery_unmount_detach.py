@@ -91,16 +91,27 @@ def _verify_recorded_loop_detached(
             != (loop["major"], loop["minor"])
         ):
             raise ValueError("recorded loop block-device identity changed")
-        sysfs_loop = Path(sysfs_root) / "block" / name / "loop"
-        try:
-            sysfs_device = (sysfs_loop.parent / "dev").read_text(encoding="ascii").strip()
-            backing = (sysfs_loop / "backing_file").read_text(encoding="utf-8").strip()
-            major_text, minor_text = sysfs_device.split(":", 1)
-            sysfs_identity = (int(major_text), int(minor_text))
-        except (OSError, ValueError) as error:
-            raise ValueError("detached loop sysfs identity is unavailable") from error
-        if sysfs_identity != (loop["major"], loop["minor"]) or backing:
-            raise ValueError("recorded loop device is still attached or has conflicting sysfs identity")
+        sysfs_block = Path(sysfs_root) / "block" / name
+        sysfs_loop = sysfs_block / "loop"
+        # Some kernels remove the per-loop sysfs directory immediately after
+        # LOOP_CLR_FD. If the block directory remains, its major/minor must
+        # still match; if the loop directory remains, backing_file must be empty.
+        if sysfs_block.exists():
+            try:
+                sysfs_device = (sysfs_block / "dev").read_text(encoding="ascii").strip()
+                major_text, minor_text = sysfs_device.split(":", 1)
+                sysfs_identity = (int(major_text), int(minor_text))
+            except (OSError, ValueError) as error:
+                raise ValueError("detached loop block sysfs identity is unavailable") from error
+            if sysfs_identity != (loop["major"], loop["minor"]):
+                raise ValueError("detached loop sysfs major/minor identity changed")
+            if sysfs_loop.exists():
+                try:
+                    backing = (sysfs_loop / "backing_file").read_text(encoding="utf-8").strip()
+                except OSError as error:
+                    raise ValueError("detached loop backing-file identity is unavailable") from error
+                if backing:
+                    raise ValueError("recorded loop device remains attached in sysfs")
         payload = bytearray(helper._LOOP_INFO64.size)
         try:
             ioctl_fn(fd, helper._LOOP_GET_STATUS64, payload, True)
