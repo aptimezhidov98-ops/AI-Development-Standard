@@ -266,7 +266,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(helper.read_journal(self.state_dir, "run-no-clobber"), original)
 
     def test_unsupported_schema_versions_unknown_keys_and_malformed_identity_are_rejected(self):
-        for version in (1, 2, 3, 4, True):
+        for version in (1, 2, 3, 4, 9, True):
             unsupported = self.initial_record()
             unsupported["schema_version"] = version
             with self.subTest(version=version), self.assertRaisesRegex(ValueError, "unsupported journal schema"):
