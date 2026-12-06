@@ -6,10 +6,10 @@
 ## Актуальная проверенная контрольная точка
 
 - PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
-- Последний полностью проверенный кодовый HEAD: `dc18ea3914f5848eab51d9ff148efefb4bf5f464`.
-- Validate standard #47708217012 — SUCCESS: **552 теста пройдены, 10 штатно пропущены**; документация, installer/benchmark tests и Windows finalization locking прошли.
-- Linux sandbox probe #47708217145 — SUCCESS: все 21 шага workflow завершены, включая production ext4 workspace controller, watchdog expiry, recovery/cleanup и bounded-tmpfs scope probes.
-- Документационные изменения после этого code HEAD проверены отдельно: Validate standard #47708530391 — SUCCESS; Linux sandbox probe #47708530462 — SUCCESS.
+- Последний полностью проверенный HEAD: `557588dbf690069aadc3e39ca5a889718c6500f5`.
+- Validate standard #47710337098 — SUCCESS: **555 тестов пройдены, 10 штатно пропущены**; документация, installer/benchmark tests, consumer checks и Windows finalization locking прошли.
+- Linux sandbox probe #47710337103 — SUCCESS: все 21 шага workflow завершены, включая production ext4 workspace controller, watchdog expiry, recovery/cleanup и bounded-tmpfs scope probes.
+- Новые регрессии проверяют пять вариантов межзапускового конфликта (путь, перекрёстное совпадение workspace/image, inode и alias directory entry), отказ при занятом общем lock и реальную гонку двух POSIX-процессов за одно workspace. Ровно один процесс может создать journal; второй получает отказ. Production-код не менялся.
 - Начальная подготовка умеет fail-closed продолжать состояния image creation (только когда образ можно однозначно создать), filesystem formatting, loop attach, mount-intent и systemd lease. Неоднозначный образ, существующий без durable inode identity после аварии, сохраняется и требует operator review.
 - Mount-intent recovery использует durable pre-mount namespace witness: принимает только точный mount в исходном namespace или повторяет mount только при доказанно свободной цели; старые intent без witness не усыновляются автоматически.
 - Recovery cleanup проверяет witness против mount generation 1, сохраняет его до удаления displaced directory, image и manifest, а затем удаляет witness последним. Retry после process death покрыт отдельными тестами.
@@ -22,8 +22,8 @@
 - Репозиторий: https://github.com/aptimezhidov98-ops/AI-Development-Standard
 - Ветка: `feat/linux-bwrap-runner-integration`
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open.
-- Последний полностью проверенный code HEAD: `dc18ea3914f5848eab51d9ff148efefb4bf5f464`; docs-only validation также прошла на следующем HEAD.
-- Последние полные code CI: Validate standard #47708217012 — SUCCESS; Linux sandbox probe #47708217145 — SUCCESS.
+- Последний полностью проверенный HEAD: `557588dbf690069aadc3e39ca5a889718c6500f5`.
+- Последние полные CI: Validate standard #47710337098 — SUCCESS; Linux sandbox probe #47710337103 — SUCCESS.
 - `main` не изменялась.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
