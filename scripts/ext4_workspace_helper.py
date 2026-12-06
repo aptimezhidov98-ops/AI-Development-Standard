@@ -1442,6 +1442,107 @@ def lifecycle_session(state_dir: Path, run_id: str, blocking: bool = False):
         yield LifecycleSession(dir_fd, run_id)
 
 
+def resume_initial_image_creation(
+    state_dir: Path,
+    run_id: str,
+    workspace: Path,
+    image: Path,
+    byte_limit: int,
+    inode_limit: int,
+) -> dict:
+    """Resume only an image-create intent whose final image path is still absent.
+
+    A present image with no journaled inode is ambiguous: it may be the result
+    of a process death after allocation, or an unrelated file. It is never
+    adopted, unlinked, or overwritten by this recovery path.
+    """
+    workspace = Path(os.path.abspath(os.fspath(workspace)))
+    image = Path(os.path.abspath(os.fspath(image)))
+    if (
+        type(byte_limit) is not int
+        or type(inode_limit) is not int
+        or not 16 * 1024 * 1024 <= byte_limit <= 16 * 1024 * 1024 * 1024
+        or not 128 <= inode_limit <= 1_000_000
+    ):
+        raise ValueError("invalid initial image recovery bounds")
+
+    with workspace_ownership_lock(state_dir) as ownership_dir_fd:
+        with lifecycle_session(state_dir, run_id) as session:
+            journal = session.read()
+            if journal.get("schema_version") != 8 or journal.get("run_id") != run_id:
+                raise ValueError("initial image recovery requires the exact schema-v8 run journal")
+            if journal.get("state") != "image_create_intent":
+                raise ValueError("journal is not at the initial image-create intent boundary")
+
+            identity = journal["identity"]
+            workspace_record = identity["workspace"]
+            image_record = identity["image"]
+            if (
+                workspace_record.get("path") != str(workspace)
+                or image_record.get("path") != str(image)
+                or image_record.get("byte_limit") != byte_limit
+                or image_record.get("inode_limit") != inode_limit
+                or any(image_record.get(key) is not None for key in ("device", "inode", "size"))
+                or identity.get("loop") is not None
+                or identity.get("mount_history") != []
+                or identity.get("current_mount") is not None
+                or identity.get("lease") is not None
+            ):
+                raise ValueError("initial image recovery request differs from the durable journal")
+
+            verify_workspace_identity(workspace, workspace_record)
+            assert_workspace_unowned(
+                ownership_dir_fd,
+                run_id,
+                str(workspace),
+                str(image),
+                workspace_record,
+                image_record,
+            )
+
+            parent_fd = _open_directory_path(image.parent)
+            try:
+                parent_info = os.fstat(parent_fd)
+                if (parent_info.st_dev, parent_info.st_ino) != (
+                    image_record["parent_device"], image_record["parent_inode"]
+                ):
+                    raise ValueError("backing image parent directory identity changed")
+                try:
+                    os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise ValueError(
+                        "unrecorded backing image exists at image_create_intent; "
+                        "preserving ambiguous artifact without adoption or deletion"
+                    )
+            finally:
+                os.close(parent_fd)
+
+            created_identity = create_sparse_image(image, byte_limit)
+            if (
+                not isinstance(created_identity, dict)
+                or set(created_identity) != {"device", "inode", "size"}
+                or created_identity["size"] != byte_limit
+            ):
+                raise ValueError("sparse image creation returned an invalid identity")
+            updated = session.transition(
+                "image_create_intent", "image_created",
+                {"image": created_identity},
+            )
+            if (
+                updated.get("state") != "image_created"
+                or updated.get("identity", {}).get("image", {}).get("device")
+                != created_identity["device"]
+                or updated.get("identity", {}).get("image", {}).get("inode")
+                != created_identity["inode"]
+                or updated.get("identity", {}).get("image", {}).get("size")
+                != byte_limit
+            ):
+                raise RuntimeError("recovered image identity was not durably verified")
+            return updated
+
+
 def _public_mount_operation(
     state_dir: Path, run_id: str, expected_state: str, new_state: str, observation: dict
 ) -> dict:
