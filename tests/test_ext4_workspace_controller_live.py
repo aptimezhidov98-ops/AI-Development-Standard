@@ -18,6 +18,7 @@ from scripts import recovery_freeze_snapshot
 from scripts import recovery_inspection
 from scripts import recovery_remount
 from scripts import recovery_unmount_detach
+from scripts import recovery_restore_publish
 from scripts import watchdog_recovery
 from scripts import systemd_lease
 
@@ -192,6 +193,25 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["state"], "loop_detached")
         self.assertIsNone(journal["identity"]["current_mount"])
+
+        # Exercise the production atomic restore actor against the real
+        # unmounted mountpoint and verified ext4 snapshot.
+        restored = recovery_restore_publish.restore_and_publish_recovery_workspace(
+            state_dir, run_id
+        )
+        self.assertEqual(restored["state"], "workspace_restored")
+        self.assertEqual(
+            (workspace / "controller-live-marker.txt").read_text(encoding="utf-8"),
+            marker_text,
+        )
+        displaced = recovery_restore_publish._displaced_path(str(workspace), run_id)
+        self.assertTrue(displaced.is_dir())
+        self.assertEqual(list(displaced.iterdir()), [])
+        self.assertFalse(Path(snapshot["snapshot"]["path"]).exists())
+        self.assertTrue(image.is_file())
+        journal = helper.read_journal(state_dir, run_id)
+        self.assertEqual(journal["state"], "workspace_restored")
+        self.assertEqual(journal["identity"]["displaced"]["inode"], journal["identity"]["workspace"]["target_inode"])
 
         debugfs = shutil.which("debugfs")
         self.assertIsNotNone(debugfs)
