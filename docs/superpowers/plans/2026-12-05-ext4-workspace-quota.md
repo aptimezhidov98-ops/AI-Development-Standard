@@ -729,3 +729,17 @@ Covered points include sparse-image creation before identity journaling; image-c
 **Completed implementation:** controller resume from `image_create_intent` now surfaces the separate read-only inspector's report on the original fail-closed resume exception. A diagnostic exception cannot replace the original failure. The controller does not retry or mutate the artifact/journal. Tests prove report propagation, single resume attempt, unchanged journal/image identity, and preservation of the original error when inspection fails.
 
 **Next stage:** select the next uncovered crash/recovery boundary from the current implementation and tests. Do not revisit the completed loop-attachment recovery actor or this diagnostic integration without a newly identified defect. Keep workspace quotas disabled; do not merge PR #13 or modify `main` without explicit authorization.
+
+
+### Initial mount-intent recovery — design gate (2026-12-06)
+
+The next implementation is gated on a durable pre-mount namespace witness. Current schema-v8 `mount_intent` has no mount-namespace identity until `mounted` is recorded, so recovery cannot treat an absent mount in the new process's namespace as proof that the original mount did not occur. Do not retry or adopt this state automatically.
+
+Implementation sequence:
+1. Design and test a versioned, exact-key durable namespace-intent record bound to run ID/token, journal revision, workspace/image/loop identities. Persist and fsync it before the mount syscall while holding the existing lock order (ownership lock, then per-run lock).
+2. Recover only in the exact recorded namespace. Revalidate workspace parent/target, image, unique loop attachment, and exact target mountinfo. One exact mount may be journaled; a vacant target may be retried only after the same namespace is proven. Ambiguous/mismatched evidence stays fail-closed.
+3. Preserve compatibility: legacy schema-v8 `mount_intent` without the witness remains operator-review-only. Do not silently reinterpret old records.
+4. Add process-crash tests before/after witness persistence, mount-intent persistence, mount syscall, mount observation, and journal generation write.
+5. Only after verified `mounted`, wire the existing systemd lease arm/reconcile/inspect operations into controller resume. Require exact active timer + inactive service + no pending jobs before reporting `lease_armed`.
+
+This is a design gate only; no mount, journal, or lease recovery code was changed in this checkpoint. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
