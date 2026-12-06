@@ -279,6 +279,19 @@ class MountIntentRecoveryTests(unittest.TestCase):
         self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "mount_intent")
         self.assertFalse(self.attachment.closed)
 
+        for changes in (
+            {"filesystem": "xfs"},
+            {"major": 8},
+            {"minor": 18},
+        ):
+            wrong = dict(self.mount_observation, **changes)
+            self.mountinfo.write_text(self._mountinfo_line(wrong), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "mount"):
+                self.run_recovery()
+            self.assertEqual(
+                helper.read_journal(self.state_dir, self.run_id)["state"], "mount_intent"
+            )
+
         self.mountinfo.write_text(
             self._mountinfo_line() + self._mountinfo_line(dict(self.mount_observation, mount_id="45")),
             encoding="utf-8",
@@ -318,6 +331,35 @@ class MountIntentRecoveryTests(unittest.TestCase):
             )
         self.assertEqual(self.mountinfo.read_text(encoding="utf-8"), "")
         self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "mount_intent")
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX process semantics")
+    def test_process_death_after_witness_validation_before_mount_retries_safely(self):
+        exit_code = 82
+        pid = os.fork()
+        if pid == 0:
+            try:
+                dependencies, _, _ = self.dependencies(
+                    mountinfo_reader=lambda path: os._exit(exit_code)
+                )
+                mount_intent_recovery.reconcile_initial_mount_intent(
+                    self.state_dir, self.run_id, self.workspace, self.image,
+                    self.BYTE_LIMIT, self.INODE_LIMIT, **dependencies,
+                )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), exit_code)
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "mount_intent")
+        self.assertEqual(self.mountinfo.read_text(encoding="utf-8"), "")
+
+        result, mount_calls, _ = self.run_recovery()
+        self.assertEqual(result["state"], "mounted")
+        self.assertFalse(result["adopted_existing_mount"])
+        self.assertEqual(mount_calls, [(self.loop_identity["path"], 101)])
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["identity"]["current_mount"], 1)
 
     @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX process semantics")
     def test_process_death_after_mount_side_effect_is_adopted_on_retry(self):
