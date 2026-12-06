@@ -364,13 +364,20 @@ def inspect_fired_watchdog_invocation(
         raise ValueError("watchdog timer identity differs from the recorded lease")
     if timer_loaded:
         if (
-            timer["ActiveState"] != "inactive"
-            or timer["SubState"] != "dead"
+            timer["ActiveState"] not in {"active", "inactive"}
+            or not timer["SubState"]
             or timer["Triggers"] != service_unit
             or not timer["FragmentPath"].startswith("/")
-            or not observed_trigger.isdecimal()
-            or int(observed_trigger) <= 0
-            or (trigger_usec is not None and observed_trigger != trigger_usec)
+            or (
+                observed_trigger not in {"", "0"}
+                and not observed_trigger.isdecimal()
+            )
+            or (
+                observed_trigger.isdecimal()
+                and int(observed_trigger) > 0
+                and trigger_usec is not None
+                and observed_trigger != trigger_usec
+            )
         ):
             raise ValueError("loaded watchdog timer identity or firing observation is ambiguous")
     elif timer_unloaded:
@@ -412,9 +419,9 @@ def inspect_fired_watchdog_invocation(
         "timer": {
             "unit": timer_unit,
             "last_trigger_monotonic_usec": (
-                int(observed_trigger) if timer_loaded else (
-                    int(trigger_usec) if trigger_usec is not None else None
-                )
+                int(observed_trigger)
+                if observed_trigger.isdecimal() and int(observed_trigger) > 0
+                else (int(trigger_usec) if trigger_usec is not None else None)
             ),
             "active_state": timer["ActiveState"] if timer_loaded else "unloaded",
             "load_state": timer["LoadState"],
