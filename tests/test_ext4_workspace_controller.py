@@ -286,9 +286,15 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
     def test_existing_lease_arm_intent_reconciles_the_recorded_pair(self):
         self.h.state = "lease_arm_intent"
         self.h.identity["lease"] = {"timer_unit": "timer", "service_unit": "service"}
-        with mock.patch.object(
-            controller.systemd_lease, "reconcile_systemd_lease_arm",
-            side_effect=self.h.reconcile_lease,
+        with (
+            mock.patch.object(
+                controller.systemd_lease, "systemd_lease_identity",
+                return_value=self.h.identity["lease"],
+            ),
+            mock.patch.object(
+                controller.systemd_lease, "reconcile_systemd_lease_arm",
+                side_effect=self.h.reconcile_lease,
+            ),
         ):
             result = self.prepare()
         self.assertEqual(result["state"], "lease_armed")
