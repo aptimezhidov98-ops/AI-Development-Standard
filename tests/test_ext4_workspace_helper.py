@@ -307,7 +307,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
     def test_transition_rejects_skips_backward_and_terminal_reentry(self):
         run_id = "run-invalid"
-        helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
+        helper.write_journal(self.state_dir, run_id, self.initial_v8_record(run_id))
         with self.assertRaisesRegex(ValueError, "invalid lifecycle transition"):
             helper.transition_journal(self.state_dir, run_id, "image_create_intent", "filesystem_format_intent")
         helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked")
@@ -502,7 +502,8 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             ("loop_attach_intent", "loop_attached", {"loop": loop}),
             ("loop_attached", "mount_intent", None),
             ("mount_intent", "mounted", {"_record_mount": mount}),
-            ("mounted", "lease_armed", {"lease": lease}),
+            ("mounted", "lease_arm_intent", {"lease": lease}),
+            ("lease_arm_intent", "lease_armed", None),
         ]
         for expected, new, updates in transitions:
             if expected == "mount_intent":
