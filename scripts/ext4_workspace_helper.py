@@ -145,7 +145,18 @@ def _open_workspace_target(target: Path, workspace_identity: dict) -> tuple[int,
         raise
 
 
-def capture_workspace_identity(target: Path) -> dict:
+def _require_workspace_target_unmounted(target: Path, mountinfo_path: Path) -> None:
+    records = _mountinfo_records_for_target(
+        Path(mountinfo_path).read_text(encoding="utf-8"), str(target)
+    )
+    if records:
+        raise ValueError("workspace target must be unmounted for identity capture or verification")
+
+
+def capture_workspace_identity(
+    target: Path,
+    mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
+) -> dict:
     """Capture the underlying workspace mountpoint identity before first mount."""
     target = Path(target)
     if (
@@ -154,6 +165,7 @@ def capture_workspace_identity(target: Path) -> dict:
         or target.name in {"", ".", ".."}
     ):
         raise ValueError("workspace target must be a canonical absolute directory")
+    _require_workspace_target_unmounted(target, mountinfo_path)
     parent_fd = _open_directory_path(target.parent)
     try:
         parent_stat = os.fstat(parent_fd)
@@ -167,6 +179,7 @@ def capture_workspace_identity(target: Path) -> dict:
     pinned_parent_fd, target_fd, target_identity = _open_workspace_target(target, base)
     try:
         parent_stat = os.fstat(pinned_parent_fd)
+        _require_workspace_target_unmounted(target, mountinfo_path)
         return {
             **base,
             "parent_device": parent_stat.st_dev,
@@ -179,13 +192,18 @@ def capture_workspace_identity(target: Path) -> dict:
         os.close(pinned_parent_fd)
 
 
-def verify_workspace_identity(target: Path, expected: dict) -> dict:
-    """Reopen the original workspace target without symlinks and verify its inode."""
+def verify_workspace_identity(
+    target: Path,
+    expected: dict,
+    mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
+) -> dict:
+    """Reopen the original unmounted workspace target and verify its inode."""
     required = {
         "path", "parent_device", "parent_inode", "target_device", "target_inode"
     }
     if not isinstance(expected, dict) or set(expected) != required:
         raise ValueError("complete schema-v8 workspace target identity is required")
+    _require_workspace_target_unmounted(Path(target), mountinfo_path)
     parent_fd, target_fd, target_identity = _open_workspace_target(target, expected)
     try:
         parent_stat = os.fstat(parent_fd)
@@ -196,6 +214,7 @@ def verify_workspace_identity(target: Path, expected: dict) -> dict:
             "target_device": target_identity[0],
             "target_inode": target_identity[1],
         }
+        _require_workspace_target_unmounted(Path(target), mountinfo_path)
         if observed != expected:
             raise ValueError("workspace target directory identity changed")
         return observed
