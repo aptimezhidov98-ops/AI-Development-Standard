@@ -76,7 +76,7 @@ class MountNamespaceWitnessTests(unittest.TestCase):
         try:
             journal = helper.read_journal(self.state_dir, self.run_id)
             first = witness.publish_witness_at(fd, journal, self.namespace)
-            with mock.patch.object(witness, "_create_unique_temp", side_effect=AssertionError("must not rewrite")):
+            with mock.patch.object(helper, "_create_unique_temp", side_effect=AssertionError("must not rewrite")):
                 second = witness.publish_witness_at(fd, journal, self.namespace)
             self.assertEqual(first, second)
         finally:
