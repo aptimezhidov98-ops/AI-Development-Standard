@@ -443,10 +443,33 @@ A fresh review of the schema-v7 validator, workspace open helpers, and recovery 
 **Decision:** introduce schema v8 rather than adding optional fields to v7 or reinterpreting existing records.
 
 1. Schema v8 adds immutable `workspace.target_device` and `workspace.target_inode`, captured by opening the unmounted mountpoint with descriptor-relative `O_NOFOLLOW` before the first mount.
-2. Keep schema-v5, schema-v6, and schema-v7 validators and transition semantics strict and unchanged. No in-place migration and no inferred target identity for older journals.
+2. Keep schema-v5, schema-v6, and schema-v7 validators strict and unchanged. Preserve v5/v6 transition graphs and v7 watchdog expiry/post-exit reconciliation through `recovery_required`, but reject v7 transitions into recovery inspection/remount because those require the missing target identity. No in-place migration and no inferred target identity for older journals.
 3. Schema-v8 validation requires nonnegative integer target device/inode values and preserves them unchanged through every lifecycle transition.
 4. Recovery must reopen the workspace parent and target without following symlinks after the old mount is proven absent, then compare both parent and target device/inode with the journal before any remount.
 5. The initial mount path must capture the underlying target identity before attaching ext4. The recovery mount path must revalidate it immediately before the fd-pinned mount. A mismatch or unavailable observation blocks recovery and preserves the image.
 6. Update all schema-version gates and consumers (watchdog actor, systemd lease helpers, candidate-scope helpers, recovery actors, fixtures, tests, and docs) as one compatibility change. Existing v7 watchdog journals remain readable for their already-supported watchdog cleanup/reconciliation path but are not eligible for automatic workspace recovery.
 
 **Current status:** design decision only; no schema-v8 code or migration has been implemented. Workspace quota remains disabled. The next implementation step is tests-first schema-v8 validation and target-identity capture, followed by a full consumer/compatibility audit before recovery actor work resumes.
+
+
+### Schema-v8 implementation checkpoint — 2026-12-06
+
+**Verified HEAD at implementation checkpoint:** `7986f4f9f2ad5c98452e9cde7ed6dbfb330190d7`. On this exact HEAD, Linux sandbox probe run #47630596206 and Validate standard run #47630596201 completed SUCCESS; Validate standard ran 374 unit tests. Subsequent commits in this branch update only the checkpoint documentation and are being revalidated separately.
+
+Implemented:
+
+- Strict schema-v8 journal validator. It requires exact workspace keys including nonnegative integer `target_device` and `target_inode`, and validates the rest of the journal through the strict schema-v7 projection. v5/v6/v7 validators remain unchanged.
+- `capture_workspace_identity()` and `verify_workspace_identity()`: descriptor-relative no-follow opens, parent and target device/inode comparisons, root-owned/non-writable target checks when privileged, and mountinfo checks that the target is unmounted before and after capture/verification.
+- `_open_workspace_target()` compares the recorded target device/inode whenever the v8 identity fields are present, so the first mount and later recovery mount cannot silently use a replacement directory.
+- `verify_image_identity()` now also checks the recorded backing-image parent device/inode when present; a test preserves the image inode while replacing its parent and verifies fail-closed rejection.
+- v8 lifecycle gates are accepted by systemd lease, watchdog expiry/reconciliation, and candidate-scope helpers. Schema v7 can still reach `recovery_required`, but transitions into recovery inspection/remount states and recovery mount operations are rejected unless schema v8.
+- Regression tests cover schema-v8 exact identity requirements, write-once behavior across transitions, symlink rejection, mountpoint replacement, image-parent replacement, and v7 recovery refusal. The watchdog recovery branch test now runs through schema v8.
+
+Not yet implemented or claimed complete:
+
+- A production journal constructor/runner path that captures and persists the schema-v8 workspace identity before first mount.
+- Read-only recovery inspection actor and conflict-free ownership registry/lock across runs.
+- Recovery mount generation, freeze/snapshot/restore orchestration, generic runner prepare/finalize integration, and crash-injection matrix.
+- Live end-to-end recovery integration. Workspace quota remains disabled.
+
+**Next step:** implement the read-only schema-v8 recovery inspection actor only after defining the shared ownership lock and exact journal-inventory policy. It must not mount, allocate a new loop device, or mutate workspace data. The eventual remount actor must re-run the full inspection under the shared ownership lock immediately before the fd-pinned mount.
