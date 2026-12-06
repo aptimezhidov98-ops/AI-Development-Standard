@@ -475,3 +475,23 @@ Any changed parent identity, changed object during inspection, invalid request/j
 - CI log confirms both tests passed in the full repository test run on this exact HEAD.
 
 **Safety boundary:** this is diagnostic surfacing only. It does not retry, adopt, delete, rename, format, or otherwise mutate an unjournaled artifact. Ambiguity remains fail-closed and requires operator review. Existing loop-attachment recovery remains unchanged and is not reimplemented. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
+
+
+### Initial mount-intent recovery gate — design checkpoint (2026-12-06)
+
+**Verified gap:** the initial controller persists `mount_intent` before calling `mount_image_and_record`, but schema v8 records the mount namespace only in the completed `mount_history` generation. A process can die after the kernel mount succeeds and before that generation is written. On restart, the controller does not support `mount_intent`; more importantly, absence of the target in the recovery process's current `/proc/thread-self/mountinfo` is not proof of absence in the original mount namespace. Automatically retrying the mount could stack a second mount or leave an orphan in another namespace.
+
+**Recovery must not infer namespace continuity.** A safe implementation must persist the intended mount namespace identity (device and inode) durably *before* the mount side effect. Recovery may inspect/retry only when the current thread is demonstrably in that recorded namespace. If the namespace identity is unavailable (legacy schema-v8 `mount_intent`), differs, or the mountinfo evidence is missing, duplicate, or inconsistent, recovery remains fail-closed and preserves the image, loop device, and journal for operator review.
+
+**Required ordering for a new initial-mount protocol:**
+1. Hold the existing workspace-ownership lock, then the per-run lifecycle lock.
+2. Verify the journal is `loop_attached`; verify the immutable image and loop identities and workspace parent/target identity.
+3. Capture the calling thread's mount-namespace device/inode and durably bind it to the next mount intent before any mount syscall. The binding must be crash-safe and unambiguously associated with run ID, run token, journal revision, workspace, image, and loop identity.
+4. Persist `mount_intent`; re-read and verify the durable binding and journal revision.
+5. Before mounting or reconciling, require the current thread's namespace to equal the durable intent namespace. Inspect the exact target in that namespace. Advance only for one exact ext4 mount whose source and major/minor match the recorded loop device; retry only when the same namespace is proven, the target is vacant, and the original workspace target identity still matches. All other outcomes fail closed.
+6. Re-verify the loop attachment and namespace after mount observation, then append exactly one mount generation to the journal. If observation or journal persistence fails after the mount, leave the mount untouched and preserve evidence.
+7. Only after a verified `mounted` generation may the controller arm/reconcile the systemd lease. For `lease_arm_intent`, use the existing exact-unit reconciler; for `lease_armed`, perform read-only exact-unit inspection and require an active timer, inactive service, and no pending jobs.
+
+**Compatibility rule:** old schema-v8 `mount_intent` records have no pre-mount namespace identity. They must not be auto-adopted or retried. They remain operator-review cases. Any new journal-contract field or sidecar witness must be versioned, exact-key validated, fsynced before the mount side effect, protected by the same per-run lock, and covered by crash tests at every write boundary. No schema change is approved by this checkpoint.
+
+**Not implemented by this checkpoint:** no controller recovery behavior changed; no mount is retried or adopted; no systemd lease is armed from an unverified mount. The next implementation must first deliver the durable namespace-intent contract and its crash tests, then integrate controller recovery and lease reconciliation.
