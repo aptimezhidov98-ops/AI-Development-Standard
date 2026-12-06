@@ -497,3 +497,28 @@ Not yet implemented:
 - Live end-to-end recovery. Workspace quota remains disabled.
 
 **Next step:** implement a read-only recovery inspection actor using the ownership lock and per-run lock, with no mount, loop allocation, or workspace mutation. Define and test exact observations for watchdog timer/service quiescence, candidate scope quiescence, old mount absence, workspace/image/parent/loop identity, and conflicting owners. A separate remount actor must re-inspect under the same lock immediately before fd-pinned mount.
+
+
+### Read-only schema-v8 recovery inspection checkpoint — 2026-12-06
+
+**Verified code HEAD:** `2288e9425f3cb4a099875348d11f48cb048ad993`. On this exact HEAD, Validate standard run #47633324448 and Linux sandbox probe run #47633324479 completed SUCCESS. The repository unit suite ran 382 tests successfully; documentation validation passed (24 required files/sections/links); Windows finalization-lock checks and the full Ubuntu 24.04 privileged sandbox probe passed.
+
+Implemented:
+
+- `scripts/recovery_inspection.py::inspect_recovery_workspace()` accepts only schema-v8 journals at `recovery_required` or retryable `recovery_inspection_intent`.
+- Acquires the global ownership lock before the per-run lifecycle lock and holds both across inventory, observations, and durable inspection transition.
+- Verifies pinned workspace parent/target identity, backing-image parent/file identity, exact pre-existing loop device identity, absence of the previous mount in the recorded namespace, exact watchdog timer/service quiescence, and empty candidate scope where applicable.
+- Rechecks global journal ownership and fails closed on malformed inventory or path/identity conflicts.
+- Performs no mount, unmount, loop allocation/configuration/detach, systemd mutation, candidate termination, workspace write, snapshot, or restore. On success it only advances the journal to `recovery_inspected`; result explicitly states `remount_authorized=false`.
+- A failed observation leaves the journal in `recovery_inspection_intent`, a non-success retryable state. The eventual remount actor must repeat every live observation under the same lock order immediately before the fd-pinned mount.
+- Added three recovery inspection tests and a hardlink-alias ownership regression test. Total repository unit tests: 382 passed.
+
+Not yet implemented:
+
+- Production runner wiring that captures and persists schema-v8 workspace identity before first mount.
+- Recovery remount actor and live remount integration.
+- Freeze/snapshot/restore orchestration and generic runner prepare/finalize integration.
+- Full crash-injection matrix across all durable/kernel boundaries.
+- Live end-to-end recovery. Workspace quota remains disabled.
+
+**Next step:** design and implement the remount actor as a separate, tightly bounded operation. It must reacquire ownership lock then per-run lock, require `recovery_inspected`, repeat all live checks (not trust prior inspection output), persist `recovery_mount_intent`, mount only the recorded loop device using the fd-pinned target, verify the fresh mount generation, and durably record `recovery_mounted`. Any uncertainty must block without allocating or detaching devices.
