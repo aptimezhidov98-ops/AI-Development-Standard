@@ -157,6 +157,11 @@ class Ext4WorkspaceControllerProcessCrashTests(unittest.TestCase):
                         mock.patch.object(helper, "attach_loop_device", side_effect=attach_loop),
                         mock.patch.object(helper, "verify_loop_attachment", side_effect=verify_loop),
                         mock.patch.object(helper, "mount_image_and_record", side_effect=mount_and_record),
+                        mock.patch.object(
+                            controller.mount_intent_recovery,
+                            "verify_recorded_initial_mount_at",
+                            return_value={"state": "mounted", "mount": {"mount_id": "222"}},
+                        ),
                         mock.patch.object(systemd_lease, "arm_systemd_lease", side_effect=arm_lease),
                     ):
                         controller.prepare_ext4_workspace(
