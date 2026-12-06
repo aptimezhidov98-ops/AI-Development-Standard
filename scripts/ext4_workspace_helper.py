@@ -331,8 +331,8 @@ _CATEGORY_REQUIRED_STATES = {
         "complete",
     },
     "displaced": {
-        "restore_displace_intent", "workspace_displaced", "restore_publish_intent",
-        "workspace_restored", "cleanup_intent", "complete",
+        "workspace_displaced", "restore_publish_intent", "workspace_restored",
+        "cleanup_intent", "complete",
     },
 }
 _STATE_TRANSITIONS = {
