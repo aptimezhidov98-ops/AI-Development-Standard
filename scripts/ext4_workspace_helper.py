@@ -911,6 +911,9 @@ def workspace_owners_at(dir_fd: int, exclude_run_id: str | None = None) -> list[
     for name in sorted(os.listdir(dir_fd)):
         if not name.endswith(".json"):
             continue
+        # Recovery snapshot manifests are protected metadata, not run journals.
+        if name.endswith(".recovery-snapshot-manifest.json"):
+            continue
         run_id = name[:-5]
         if not _RUN_ID.fullmatch(run_id) or run_id in {".", ".."}:
             raise ValueError("workspace ownership inventory contains an invalid journal name")
