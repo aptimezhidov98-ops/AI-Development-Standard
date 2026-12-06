@@ -143,10 +143,10 @@ class MountNamespaceWitnessTests(unittest.TestCase):
 
             def fail_directory_sync(target_fd):
                 nonlocal calls
-                calls += 1
-                if calls == 1:
-                    os.fsync(target_fd)
-                    raise OSError("injected directory fsync")
+                if os.path.isdir(f"/proc/self/fd/{target_fd}"):
+                    calls += 1
+                    if calls == 1:
+                        raise OSError("injected directory fsync")
                 os.fsync(target_fd)
 
             with self.assertRaisesRegex(OSError, "directory fsync"):
