@@ -378,6 +378,68 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
 
         self.assertFalse(helper.journal_path(self.state_dir, run_id).exists())
 
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "fork"), "requires POSIX fork")
+    def test_two_processes_cannot_reserve_the_same_workspace(self):
+        gate_read, gate_write = os.pipe()
+        result_read, result_write = os.pipe()
+        run_ids = ("race-owner-a", "race-owner-b")
+        children = []
+
+        try:
+            for run_id in run_ids:
+                pid = os.fork()
+                if pid == 0:
+                    os.close(gate_write)
+                    os.close(result_read)
+                    try:
+                        if os.read(gate_read, 1) != b"go":
+                            os._exit(91)
+                        helper.write_journal(
+                            self.state_dir,
+                            run_id,
+                            self.initial_v8_record(run_id),
+                        )
+                        outcome = b"S"
+                    except BlockingIOError:
+                        outcome = b"B"
+                    except ValueError as error:
+                        outcome = b"C" if "already reserved by another run" in str(error) else b"E"
+                    except BaseException:
+                        outcome = b"E"
+                    os.write(result_write, outcome)
+                    os._exit(0)
+                children.append(pid)
+
+            os.close(gate_read)
+            gate_read = -1
+            os.close(result_write)
+            result_write = -1
+            os.write(gate_write, b"go")
+            os.close(gate_write)
+            gate_write = -1
+
+            outcomes = os.read(result_read, len(run_ids))
+            self.assertEqual(len(outcomes), len(run_ids))
+            for pid in children:
+                _, status = os.waitpid(pid, 0)
+                self.assertTrue(os.WIFEXITED(status))
+                self.assertEqual(os.WEXITSTATUS(status), 0)
+
+            self.assertEqual(outcomes.count(b"S"), 1)
+            self.assertEqual(outcomes.count(b"E"), 0)
+            self.assertEqual(outcomes.count(b"B") + outcomes.count(b"C"), 1)
+            created = [run_id for run_id in run_ids if helper.journal_path(self.state_dir, run_id).exists()]
+            self.assertEqual(len(created), 1)
+        finally:
+            for fd in (gate_read, gate_write, result_read, result_write):
+                if fd >= 0:
+                    os.close(fd)
+            for pid in children:
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    pass
+
     def test_write_journal_rejects_cross_run_workspace_and_image_aliases(self):
         scenarios = (
             "same_workspace_path",
