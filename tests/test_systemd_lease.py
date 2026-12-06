@@ -549,12 +549,21 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "firing observation is ambiguous"):
             self.inspect(runner)
 
-    def test_rejects_missing_zero_or_malformed_timer_trigger_metadata(self):
+    def test_rejects_empty_zero_or_malformed_timer_trigger_metadata(self):
         for value in ("", "0", "not-a-timestamp"):
             with self.subTest(value=value):
                 runner = FakeSystemctl()
                 with self.assertRaisesRegex(ValueError, "trigger monotonic timestamp"):
                     self.inspect(runner, timer_trigger_monotonic_usec=value)
+
+    def test_accepts_retained_timer_evidence_without_trigger_environment(self):
+        runner = FakeSystemctl()
+        runner.service_state = "active"
+        with mock.patch.dict(os.environ, {}, clear=True):
+            evidence = self.inspect(
+                runner, timer_trigger_unit=None, timer_trigger_monotonic_usec=None
+            )
+        self.assertEqual(evidence["timer"]["last_trigger_monotonic_usec"], 123456789)
 
     def test_rejects_wrong_trigger_unit(self):
         runner = FakeSystemctl()
