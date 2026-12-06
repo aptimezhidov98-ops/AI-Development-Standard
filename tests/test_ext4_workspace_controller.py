@@ -176,6 +176,45 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         ))
         self.assertNotIn("launch_agent", self.h.calls)
 
+    def test_ambiguous_initial_image_surfaces_read_only_report_and_preserves_failure(self):
+        self.h.state = "image_create_intent"
+        self.h.fail_at = "resume_image"
+        report = {
+            "status": "unrecorded_artifact_requires_operator_review",
+            "safe_to_retry_creation": False,
+            "artifact": {"kind": "regular_file", "inode": 123},
+        }
+        with mock.patch.object(
+            controller.initial_image_orphan_inspection,
+            "inspect_unrecorded_initial_image",
+            return_value=report,
+        ) as inspect:
+            with self.assertRaisesRegex(ValueError, "preserving ambiguous artifact") as caught:
+                self.prepare()
+
+        self.assertIs(caught.exception.orphan_inspection, report)
+        inspect.assert_called_once_with(
+            Path("/state"), "run-one", Path("/workspaces/run-one"),
+            Path("/images/run-one.img"), 64 * 1024 * 1024, 1024,
+        )
+        self.assertEqual(self.h.calls, ["resume_image"])
+        self.assertEqual(self.h.state, "image_create_intent")
+        self.assertIsNone(self.h.identity["image"])
+
+    def test_inspection_failure_does_not_mask_original_resume_error(self):
+        self.h.state = "image_create_intent"
+        self.h.fail_at = "resume_image"
+        with mock.patch.object(
+            controller.initial_image_orphan_inspection,
+            "inspect_unrecorded_initial_image",
+            side_effect=RuntimeError("diagnostic unavailable"),
+        ):
+            with self.assertRaisesRegex(ValueError, "preserving ambiguous artifact"):
+                self.prepare()
+        self.assertEqual(self.h.calls, ["resume_image"])
+        self.assertEqual(self.h.state, "image_create_intent")
+        self.assertIsNone(self.h.identity["image"])
+
     def test_existing_initial_intent_resumes_before_formatting(self):
         self.h.state = "image_create_intent"
         result = self.prepare()
