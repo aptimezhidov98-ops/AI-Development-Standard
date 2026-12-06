@@ -150,7 +150,7 @@ def prepare_ext4_workspace(
             return helper.resume_initial_formatting(
                 state_dir, run_id, workspace, image, byte_limit, inode_limit
             )
-        if state == "loop_attach_intent":
+        if state in {"loop_attach_intent", "loop_attached"}:
             recovered_attachment, recovered_journal = (
                 loop_attachment_recovery.recover_loop_attachment_intent(
                     state_dir, run_id
