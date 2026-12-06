@@ -775,7 +775,7 @@ def _invoke_systemd_run(
         "--system",
         "--quiet",
         f"--unit={base}",
-        f"--timer-property=OnActiveSec={delay_seconds}s",
+        f"--on-active={delay_seconds}s",
         "--timer-property=RemainAfterElapse=yes",
         "--property=User=root",
         "--property=Group=root",
