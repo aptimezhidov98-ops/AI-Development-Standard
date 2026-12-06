@@ -127,7 +127,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     "--system",
                     "--quiet",
                     f"--unit={unit_base}",
-                    "--timer-property=OnActiveSec=10s",
+                    "--on-active=10s",
                     "--timer-property=AccuracySec=1us",
                     "--timer-property=RemainAfterElapse=yes",
                     "--property=User=root",
