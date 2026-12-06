@@ -8,8 +8,9 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Рабочая ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13), base: `main`.
-- Текущий проверенный code HEAD: `45d2770d6fb58248632643453e39d7190a8534d1`.
-- На точном HEAD `45d2770d6fb58248632643453e39d7190a8534d1` обе PR-проверки SUCCESS: [Linux sandbox probe #47627586169](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47627586169) и [Validate standard #47627586163](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47627586163). Windows finalization lock — SUCCESS.
+- Текущий PR HEAD: `a5bca5e65bc171bad0bb8fd98fbd845cbf9df8a1`; последние изменения после code HEAD `45d2770d6fb58248632643453e39d7190a8534d1` — только документация/контрольная сводка.
+- На точном PR HEAD `a5bca5e65bc171bad0bb8fd98fbd845cbf9df8a1` обе проверки SUCCESS: [Linux sandbox probe #47627844884](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47627844884) и [Validate standard #47627844898](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47627844898). Windows finalization lock — SUCCESS.
+- Последний проверенный code HEAD: `45d2770d6fb58248632643453e39d7190a8534d1`; на нём отдельно прошли Linux sandbox probe #47627586169 и Validate standard #47627586163.
 - Live Ubuntu 24.04 watchdog expiry integration прошла с реальным transient systemd timer/service, ext4 loop mount и candidate scope с отсоединённым потомком: timer-only stop, независимая проверка пустой cgroup, unmount точной mount generation, нормальный выход watchdog service и сохранность backing image подтверждены.
 - В systemd 255 transient timer может выгружаться после срабатывания, а `LastTriggerUSecMonotonic` и trigger environment могут отсутствовать. Код использует эти сведения как best-effort corroboration; обязательная проверка привязана к точному service ID/ExecStart, root identity, `RefuseManualStart=yes`, MainPID, InvocationID, cgroup и отсутствию pending jobs.
 - Текущий `main`: `be1a64777b1b85d1520908ff04589e49f7b5df49`; PR-работа его не меняла. Merge/release/deploy не выполнялись.
