@@ -1,29 +1,30 @@
 # PROJECT STATUS — актуальная контрольная точка
 
-**Дата:** 2026-12-06  
+**Дата:** 2026-12-07  
 **Назначение:** короткая рабочая сводка для ИИ и владельца. Исторические записи ниже сохранены; открывать их только при необходимости.
 
 ## Актуальная проверенная контрольная точка
 
-- PR #13 — Draft/open; ветка feat/linux-bwrap-runner-integration; base main. Merge/release/deploy не выполнялись.
-- Последний проверенный кодовый HEAD: b24b52495301cff0055c308b4e66ca54aa5bb059.
-- Validate standard #47654255880 — SUCCESS: **471 тест пройден, 10 штатно пропущены**; документация, consumer-project acceptance/unit tests и Windows finalization locking прошли.
-- Linux sandbox probe #47654255789 — SUCCESS: все privileged probes прошли, включая watchdog expiry и production ext4 recovery/cleanup live test с реальными ext4/loop/systemd. Отдельный unit-test шаг Linux workflow штатно skipped, поскольку полный набор выполнен в Validate standard.
-- Recovery cleanup actor `scripts/recovery_cleanup.py::cleanup_recovery_artifacts()` подтверждён: durable `cleanup_intent`, удаление только run-bound displaced directory → backing image → manifest, безопасный retry и терминальный `complete`. Девять unit/failure-path тестов и четыре process-death теста прошли; привилегированный live test подтвердил сохранность restored workspace и удаление трёх временных артефактов.
-- Добавлен `tests/test_ext4_workspace_controller_process_crash.py`: 14 process-death точек начальной подготовки — sparse image, journal transitions, format, loop attach, mount и systemd lease. Тест использует реальный schema-v8 journal, реальные locks, реальную sparse-image allocation и `fork/os._exit`; format/loop/mount/systemd side effects в crash matrix инъецируются. Все 14 subcases прошли.
-- **Важная граница:** crash matrix подтверждает сохранение точного durable state, но не реализует автоматическое reconciliation/retry начальной подготовки. В частности, после аварии в `image_create_intent` образ может существовать до записи его inode в journal; такой файл нельзя автоматически принимать за свой или удалять без дополнительного доказательства.
-- Schema v8 не менялась. Полный успешный live путь отдельно подтверждён на реальном ext4/loop/systemd: watchdog expiry → inspection/remount → freeze/snapshot/thaw → exact unmount/detach → restore/publication → cleanup.
-- **Следующий этап:** спроектировать fail-closed reconciliation для прерванной начальной подготовки и service-exit boundary. Не повторять форматирование, attach, mount или systemd side effects без однозначного доказательства их фактического состояния.
-- Workspace quota остаётся выключенной; ext4 controller/recovery lifecycle не объявляется production-ready. Не объединять PR #13 и не включать quotas без отдельного разрешения.
+- PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
+- Последний полностью проверенный кодовый HEAD: `dc18ea3914f5848eab51d9ff148efefb4bf5f464`.
+- Validate standard #47708217012 — SUCCESS: **552 теста пройдены, 10 штатно пропущены**; документация, installer/benchmark tests и Windows finalization locking прошли.
+- Linux sandbox probe #47708217145 — SUCCESS: все 21 шага workflow завершены, включая production ext4 workspace controller, watchdog expiry, recovery/cleanup и bounded-tmpfs scope probes.
+- Документационные изменения после этого code HEAD проверены отдельно: Validate standard #47708530391 — SUCCESS; Linux sandbox probe #47708530462 — SUCCESS.
+- Начальная подготовка умеет fail-closed продолжать состояния image creation (только когда образ можно однозначно создать), filesystem formatting, loop attach, mount-intent и systemd lease. Неоднозначный образ, существующий без durable inode identity после аварии, сохраняется и требует operator review.
+- Mount-intent recovery использует durable pre-mount namespace witness: принимает только точный mount в исходном namespace или повторяет mount только при доказанно свободной цели; старые intent без witness не усыновляются автоматически.
+- Recovery cleanup проверяет witness против mount generation 1, сохраняет его до удаления displaced directory, image и manifest, а затем удаляет witness последним. Retry после process death покрыт отдельными тестами.
+- Полный live путь на реальном Linux ext4/loop/systemd подтверждён: watchdog expiry → inspection/remount → freeze/snapshot/thaw → exact unmount/detach → restore/publication → cleanup.
+- **Открытая граница:** полный crash/race matrix ещё не закрыт; демонстрация полного live пути не равна production readiness. Generic runner пока не управляет всем lifecycle автоматически.
+- Workspace quota остаётся выключенной. PR #13 не объединять, `main` не изменять.
 
 ## Источник истины
 
 - Репозиторий: https://github.com/aptimezhidov98-ops/AI-Development-Standard
-- Ветка: feat/linux-bwrap-runner-integration
-- PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open
-- Последний проверенный кодовый HEAD: b24b52495301cff0055c308b4e66ca54aa5bb059.
-- CI на кодовом HEAD: Validate standard #47654255880 — SUCCESS; Linux sandbox probe #47654255789 — SUCCESS.
-- main не изменялась.
+- Ветка: `feat/linux-bwrap-runner-integration`
+- PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open.
+- Последний полностью проверенный code HEAD: `dc18ea3914f5848eab51d9ff148efefb4bf5f464`; docs-only validation также прошла на следующем HEAD.
+- Последние полные code CI: Validate standard #47708217012 — SUCCESS; Linux sandbox probe #47708217145 — SUCCESS.
+- `main` не изменялась.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
 
@@ -35,7 +36,31 @@
 - Не удалять исторические доказательства и решения без подтверждённой причины.
 - Не выполнять merge, release, deploy и изменения `main` без отдельного разрешения владельца.
 - Не объявлять компонент готовым на основании документации или unit-тестов, если live integration и соответствующая проверка не выполнены.
-- Workspace quota, end-to-end recovery и production readiness не считать реализованными.
+- Workspace quota и production readiness не считать реализованными; полный lifecycle crash/race matrix и generic runner integration остаются открытыми.
+
+## Подтверждённая реализация
+
+- Универсальный runner: `scripts/agent_benchmark_generic.py`.
+- `scripts/agent_benchmark_generic.py` содержит действующий Linux Bubblewrap launcher; `scripts/sandbox_backend.py` пока только типизированный контракт и fake для тестов, не production backend.
+- `scripts/process_scope.py` — read-only cgroup-v2 observer с общим hardened reader для exact systemd scope paths; candidate call path использует те же descriptor-relative/no-follow primitives.
+- `scripts/candidate_process_scope.py` — отдельные candidate-scope availability preflight, read-only observer и quiescer. Quiescer требует schema-v6/v7 LifecycleSession с durable stop intent; вызывающий actor обязан держать общий per-run lifecycle lock.
+- Systemd lease inspection/quiescence: `scripts/systemd_lease.py`.
+- Ext4 image, journal, loop/mount primitives: `scripts/ext4_workspace_helper.py`.
+- Initial mount namespace witness и exact mount-intent reconciliation: `scripts/mount_namespace_witness.py`, `scripts/mount_intent_recovery.py`.
+- Watchdog expiry/post-exit reconciliation: `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
+- Recovery inspection/remount/freeze/snapshot/unmount/detach/restore/publication/cleanup реализованы отдельными actors; cleanup удаляет namespace witness последним.
+- Normal runner finalizer wiring и generic runner integration пока отсутствуют.
+- Schema v5, v6, v7 и v8 journal formats валидируются отдельно; автоматической миграции нет.
+- Контракты: [candidate execution](docs/benchmark-runs/CANDIDATE-AGENT-EXECUTION-CONTRACT.md), [agent adapter protocol](docs/benchmark-runs/AGENT-ADAPTER-PROTOCOL.md), [schema v6](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V7.md), [ext4 recovery](docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md).
+- Детальный план: [ext4 workspace lifecycle plan](docs/superpowers/plans/2026-12-05-ext4-workspace-quota.md).
+
+## Открытые задачи — не считать выполненными
+
+1. Закрыть оставшиеся lifecycle crash/race cases: service-exit/reconciliation edge cases, loop reuse/duplicate attachment, mount-generation replacement, disk-full/inode exhaustion, snapshot corruption/truncation и concurrent actors.
+2. Завершить process-death/failure matrix для freeze/snapshot/manifest/copy/thaw и связанных cleanup transitions; проверять recovery на точном state и не повторять необратимые side effects.
+3. Реализовать отдельный controller/orchestrator, координирующий prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохраняя trust boundaries и intent-first ordering.
+4. Реальный candidate CLI launcher, process supervision, credential broker, egress proxy и tool-process isolation остаются отдельными задачами. Не передавать секреты через argv/environment и не обходить Bubblewrap isolation.
+5. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Generic runner не должен получать прямую ext4 lifecycle wiring. Workspace quota остаётся выключенной до полного прохождения обязательной матрицы и отдельного разрешения владельца.
 
 ## Candidate adapter foundation — 2026-12-06
 
