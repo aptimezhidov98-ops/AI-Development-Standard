@@ -164,6 +164,22 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
         self.assertTrue((self.state_dir / actor._manifest_name(self.run_id)).is_file())
         self._retry_and_verify()
 
+    def test_process_exit_after_thaw_before_verified_journal_transition_retries(self):
+        self._install_mount_verification()
+        original_thaw = actor._thaw_if_frozen
+
+        def thaw_then_die(fd, ioctl_fn):
+            original_thaw(fd, ioctl_fn)
+            os._exit(84)
+
+        with mock.patch.object(actor, "_thaw_if_frozen", side_effect=thaw_then_die):
+            self._crash_child(self.dependencies(), 84)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "recovery_snapshot_copying")
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+        self.assertTrue((destination / "marker.txt").is_file())
+        self._retry_and_verify()
+
     def test_process_exit_after_snapshot_copy_reconciles_verified_existing_copy(self):
         self._install_mount_verification()
         original_creator = workspace_snapshot.create_verified_snapshot
