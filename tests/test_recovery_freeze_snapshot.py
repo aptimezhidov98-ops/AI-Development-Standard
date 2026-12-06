@@ -1,0 +1,269 @@
+"""Unit tests for the schema-v8 recovery freeze/snapshot actor."""
+
+from contextlib import contextmanager
+import errno
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from scripts import recovery_freeze_snapshot as actor
+from scripts import systemd_lease
+
+
+class FakeSession:
+    def __init__(self, journal, events):
+        self.journal = journal
+        self.events = events
+
+    def read(self):
+        return {
+            **self.journal,
+            "identity": {
+                **self.journal["identity"],
+                "snapshot": self.journal["identity"]["snapshot"],
+            },
+        }
+
+    def transition(self, expected, new, identity_updates=None):
+        if self.journal["state"] != expected:
+            raise ValueError("unexpected test journal state")
+        self.events.append(("transition", expected, new))
+        self.journal["state"] = new
+        self.journal["revision"] += 1
+        if identity_updates:
+            self.journal["identity"].update(identity_updates)
+        return self.read()
+
+
+class RecoveryFreezeSnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.state_dir = self.root / "state"
+        self.state_dir.mkdir(mode=0o700)
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir(mode=0o700)
+        (self.workspace / "result.txt").write_text("durable candidate result", encoding="utf-8")
+        self.image = self.root / "workspace.img"
+        self.image.write_bytes(b"image")
+        self.run_id = "recovery-snapshot-run"
+        self.token = "d" * 64
+        parent = self.root.stat()
+        target = self.workspace.stat()
+        image = self.image.stat()
+        self.workspace_identity = {
+            "path": str(self.workspace),
+            "parent_device": parent.st_dev,
+            "parent_inode": parent.st_ino,
+            "target_device": target.st_dev,
+            "target_inode": target.st_ino,
+        }
+        self.image_identity = {
+            "path": str(self.image),
+            "parent_device": parent.st_dev,
+            "parent_inode": parent.st_ino,
+            "device": image.st_dev,
+            "inode": image.st_ino,
+            "size": image.st_size,
+        }
+        self.loop = {
+            "path": "/dev/loop9", "major": 7, "minor": 9,
+            "backing_device": image.st_dev, "backing_inode": image.st_ino,
+            "offset": 0, "size_limit": 64 * 1024 * 1024,
+        }
+        self.lease = systemd_lease.systemd_lease_identity(self.run_id, self.token)
+        self.generation = {
+            "generation": 2,
+            "mount_id": "92",
+            "mount_namespace_device": 1,
+            "mount_namespace_inode": 2,
+            "observed_revision": 20,
+            "target": str(self.workspace),
+            "filesystem": "ext4",
+            "source": self.loop["path"],
+            "major": 7,
+            "minor": 9,
+        }
+        self.journal = {
+            "schema_version": 8,
+            "run_id": self.run_id,
+            "run_token": self.token,
+            "state": "recovery_mounted",
+            "revision": 20,
+            "identity": {
+                "workspace": self.workspace_identity,
+                "image": self.image_identity,
+                "loop": self.loop,
+                "mount_history": [dict(self.generation, generation=1, mount_id="91",
+                                       observed_revision=7), self.generation],
+                "current_mount": 2,
+                "lease": self.lease,
+                "snapshot": None,
+                "displaced": None,
+                "candidate": None,
+            },
+        }
+        self.events = []
+        self.session = FakeSession(self.journal, self.events)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def dependencies(self, **overrides):
+        @contextmanager
+        def ownership_lock(path):
+            self.events.append("ownership-enter")
+            fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                yield fd
+            finally:
+                os.close(fd)
+                self.events.append("ownership-exit")
+
+        @contextmanager
+        def lifecycle_session(path, run_id):
+            self.events.append("lifecycle-enter")
+            try:
+                yield self.session
+            finally:
+                self.events.append("lifecycle-exit")
+
+        parent_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        target_fd = os.open(self.workspace, os.O_RDONLY | os.O_DIRECTORY)
+
+        def target_opener(path, expected, **kwargs):
+            return os.dup(parent_fd), os.dup(target_fd), (
+                expected["target_device"], expected["target_inode"]
+            )
+
+        class Loop:
+            def close(self):
+                self.events.append("loop-close")
+
+        loop_attachment = Loop()
+        values = {
+            "workspace_verifier": mock.Mock(),
+            "image_verifier": lambda path, expected: None,
+            "loop_opener": lambda journal: loop_attachment,
+            "loop_verifier": lambda attachment, expected: self.loop,
+            "lease_verifier": lambda *args, **kwargs: {"stopped": True, "pending_jobs": []},
+            "candidate_inspector": mock.Mock(),
+            "mount_observer": lambda *args: {},
+            "syncfs_fn": lambda fd: self.events.append("syncfs"),
+            "ioctl_fn": self.ioctl,
+            "open_fn": os.open,
+        }
+        values.update(overrides)
+        self.addCleanup(os.close, parent_fd)
+        self.addCleanup(os.close, target_fd)
+        patches = (
+            mock.patch.object(actor.helper, "workspace_ownership_lock", ownership_lock),
+            mock.patch.object(actor.helper, "lifecycle_session", lifecycle_session),
+            mock.patch.object(actor.helper, "assert_workspace_unowned"),
+            mock.patch.object(actor.helper, "_open_workspace_target", side_effect=target_opener),
+            mock.patch.object(actor.helper, "_verify_live_mount", side_effect=lambda *a, **k: {"mount_id": "92"}),
+        )
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return values
+
+    def ioctl(self, fd, request):
+        self.events.append("freeze" if request == actor._FIFREEZE else "thaw")
+
+    def test_freeze_manifest_snapshot_thaw_and_journal_order(self):
+        dependencies = self.dependencies()
+        result = actor.freeze_and_snapshot_recovery_workspace(
+            self.state_dir, self.run_id, **dependencies
+        )
+        self.assertEqual(result["state"], "recovery_snapshot_verified")
+        self.assertEqual(self.session.journal["identity"]["snapshot"], result["snapshot"])
+        self.assertEqual(self.session.journal["identity"]["current_mount"], 2)
+        self.assertEqual(
+            [event for event in self.events if isinstance(event, tuple) and event[0] == "transition"],
+            [
+                ("transition", "recovery_mounted", "recovery_freeze_intent"),
+                ("transition", "recovery_freeze_intent", "recovery_frozen"),
+                ("transition", "recovery_frozen", "recovery_snapshot_copying"),
+                ("transition", "recovery_snapshot_copying", "recovery_snapshot_verified"),
+            ],
+        )
+        self.assertLess(self.events.index("ownership-enter"), self.events.index("lifecycle-enter"))
+        self.assertLess(self.events.index("syncfs"), self.events.index("freeze"))
+        self.assertLess(self.events.index("freeze"), self.events.index("thaw"))
+        self.assertTrue((self.state_dir / actor._manifest_name(self.run_id)).is_file())
+        self.assertEqual(
+            (Path(result["snapshot"]["path"]) / "result.txt").read_text(encoding="utf-8"),
+            "durable candidate result",
+        )
+
+    def test_retry_accepts_complete_existing_snapshot_only_after_manifest_verification(self):
+        dependencies = self.dependencies()
+        real_creator = actor.workspace_snapshot.create_verified_snapshot
+
+        def create_then_interrupt(source, destination):
+            real_creator(source, destination)
+            raise RuntimeError("simulated process loss after completed copy")
+
+        dependencies["snapshot_creator"] = create_then_interrupt
+        with self.assertRaisesRegex(RuntimeError, "simulated process loss"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+        self.assertTrue((destination / "result.txt").is_file())
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
+
+        retry_dependencies = self.dependencies()
+        def retry_ioctl(fd, request):
+            if request == actor._FITHAW:
+                raise OSError(errno.EINVAL, "filesystem already thawed")
+            self.events.append("freeze" if request == actor._FIFREEZE else "thaw")
+        retry_dependencies["ioctl_fn"] = retry_ioctl
+        retry_dependencies["snapshot_creator"] = mock.Mock(
+            side_effect=AssertionError("complete existing snapshot must not be recopied")
+        )
+        result = actor.freeze_and_snapshot_recovery_workspace(
+            self.state_dir, self.run_id, **retry_dependencies
+        )
+        self.assertEqual(result["state"], "recovery_snapshot_verified")
+        retry_dependencies["snapshot_creator"].assert_not_called()
+
+    def test_partial_snapshot_is_preserved_and_never_overwritten(self):
+        dependencies = self.dependencies()
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+
+        def create_partial(source, target):
+            target.mkdir(mode=0o700)
+            (target / "untrusted-partial").write_text("keep", encoding="utf-8")
+            raise OSError("interrupted partial copy")
+
+        dependencies["snapshot_creator"] = create_partial
+        with self.assertRaisesRegex(OSError, "partial copy"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+        partial = destination / "untrusted-partial"
+        self.assertEqual(partial.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
+
+        retry = self.dependencies()
+        retry["snapshot_verifier"] = mock.Mock(
+            side_effect=ValueError("snapshot verification failed")
+        )
+        retry["ioctl_fn"] = lambda fd, request: (
+            (_ for _ in ()).throw(OSError(errno.EINVAL, "already thawed"))
+            if request == actor._FITHAW else self.events.append("freeze")
+        )
+        with self.assertRaisesRegex(ValueError, "snapshot verification failed"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **retry
+            )
+        self.assertEqual(partial.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
+
+
+if __name__ == "__main__":
+    unittest.main()
