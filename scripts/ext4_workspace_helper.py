@@ -2117,6 +2117,148 @@ def create_image(
 
 
 
+def create_sparse_image(
+    image: Path,
+    image_bytes: int,
+) -> dict:
+    """Create and durably publish an empty bounded backing image without formatting it."""
+    _require_root()
+    if type(image_bytes) is not int or not 16 * 1024 * 1024 <= image_bytes <= 16 * 1024 * 1024 * 1024:
+        raise ValueError("image size must be between 16 MiB and 16 GiB")
+    image = Path(image)
+    if ".." in image.parts:
+        raise ValueError("backing image path must not contain parent traversal")
+    image = Path(os.path.abspath(os.fspath(image)))
+    if image.name in {"", ".", ".."}:
+        raise ValueError("invalid backing image name")
+
+    parent_fd = _open_directory_path(image.parent, create=True)
+    fd = None
+    created_identity = None
+    try:
+        try:
+            os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("backing image destination must be absent")
+        fd = os.open(
+            image.name,
+            os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            0o600,
+            dir_fd=parent_fd,
+        )
+        created = os.fstat(fd)
+        if not stat.S_ISREG(created.st_mode):
+            raise ValueError("new backing image is not a regular file")
+        if os.geteuid() == 0 and created.st_uid != 0:
+            raise ValueError("backing image must be root-owned")
+        created_identity = {"device": created.st_dev, "inode": created.st_ino}
+        os.ftruncate(fd, image_bytes)
+        os.fsync(fd)
+        named = os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+        if (
+            not stat.S_ISREG(named.st_mode)
+            or (named.st_dev, named.st_ino)
+            != (created_identity["device"], created_identity["inode"])
+        ):
+            raise ValueError("backing image path changed during allocation")
+        os.fsync(parent_fd)
+        result = os.fstat(fd)
+        return {"device": result.st_dev, "inode": result.st_ino, "size": result.st_size}
+    except BaseException:
+        if created_identity is not None:
+            try:
+                current = os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+                if (
+                    stat.S_ISREG(current.st_mode)
+                    and (current.st_dev, current.st_ino)
+                    == (created_identity["device"], created_identity["inode"])
+                ):
+                    os.unlink(image.name, dir_fd=parent_fd)
+                    os.fsync(parent_fd)
+            except FileNotFoundError:
+                pass
+        raise
+    finally:
+        if fd is not None:
+            os.close(fd)
+        os.close(parent_fd)
+
+
+def format_image(
+    image: Path,
+    expected_image: dict,
+    inode_limit: int,
+    runner=subprocess.run,
+) -> dict:
+    """Format only the exact journal-bound sparse image; leave failures for reconciliation."""
+    _require_root()
+    if type(inode_limit) is not int or not 128 <= inode_limit <= 1_000_000:
+        raise ValueError("inode limit must be an integer from 128 to 1000000")
+    image = Path(image)
+    if ".." in image.parts:
+        raise ValueError("backing image path must not contain parent traversal")
+    image = Path(os.path.abspath(os.fspath(image)))
+    parent_fd = _open_directory_path(image.parent)
+    image_fd = None
+    try:
+        parent_info = os.fstat(parent_fd)
+        if "parent_device" in expected or "parent_inode" in expected:
+            if (
+                expected.get("parent_device"), expected.get("parent_inode")
+            ) != (parent_info.st_dev, parent_info.st_ino):
+                raise ValueError("backing image parent directory identity changed before formatting")
+        image_fd = os.open(
+            image.name,
+            os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
+            dir_fd=parent_fd,
+        )
+        opened = os.fstat(image_fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError("backing image must be a regular file")
+        if os.geteuid() == 0 and opened.st_uid != 0:
+            raise ValueError("backing image must be root-owned")
+        actual = {"device": opened.st_dev, "inode": opened.st_ino, "size": opened.st_size}
+        if any(actual[key] != expected_image.get(key) for key in actual):
+            raise ValueError("backing image identity changed before formatting")
+        named = os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+        if (named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError("backing image path changed before formatting")
+
+        _run(
+            [
+                "/usr/sbin/mkfs.ext4", "-F", "-N", str(inode_limit),
+                "-m", "0", f"/proc/self/fd/{image_fd}",
+            ],
+            runner,
+            pass_fds=(image_fd,),
+        )
+
+        current = os.stat(image.name, dir_fd=parent_fd, follow_symlinks=False)
+        if not stat.S_ISREG(current.st_mode) or (
+            current.st_dev, current.st_ino
+        ) != (opened.st_dev, opened.st_ino):
+            raise ValueError("backing image path changed during formatting")
+        check_parent_fd = _open_directory_path(image.parent)
+        try:
+            check_parent = os.fstat(check_parent_fd)
+            if (check_parent.st_dev, check_parent.st_ino) != (
+                parent_info.st_dev, parent_info.st_ino
+            ):
+                raise ValueError("backing image parent directory changed during formatting")
+        finally:
+            os.close(check_parent_fd)
+        os.fsync(image_fd)
+        os.fsync(parent_fd)
+        result = os.fstat(image_fd)
+        return {"device": result.st_dev, "inode": result.st_ino, "size": result.st_size}
+    finally:
+        if image_fd is not None:
+            os.close(image_fd)
+        os.close(parent_fd)
+
+
 def verify_formatted_image(
     image: Path,
     expected_image: dict,
