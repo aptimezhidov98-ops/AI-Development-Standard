@@ -77,6 +77,22 @@ If any observation is missing, contradictory, times out, or cannot be tied to th
 
 Once inspection passes, the actor mounts only the recorded loop device at the pinned target using the existing fd-pinned new mount API. It independently verifies mountinfo and loop identity after attachment, then appends exactly one new generation and sets current mount identity in the same journal transition. If journal persistence fails after the kernel mount succeeds, the actor must not guess or silently retry; the next recovery pass must identify the unjournaled mount as an orphan/conflict and block pending explicit reconciliation.
 
+### 4.1 Cross-run ownership reservation and inventory
+
+Per-run lifecycle locks do not prevent two different run IDs from reserving the same workspace target or backing-image path. Before any recovery actor may rely on a global uniqueness claim, initial journal creation and recovery inventory must therefore share a state-directory-wide ownership lock.
+
+The current implementation uses the stable private file `.workspace-ownership.lock` inside the protected state directory. Lock ordering is fixed: ownership lock first, then the per-run lifecycle lock. Initial journal creation acquires the ownership lock, inventories all existing `*.json` journals through descriptor-relative reads and the strict schema validators, rejects any workspace/image path collision, and only then creates the new journal. The workspace and image path fields are immutable after initial journal creation, so ordinary per-run lifecycle transitions cannot introduce a new path owner.
+
+Inventory policy is deliberately conservative:
+
+- Every valid journal whose state is not `complete` retains ownership of both its workspace path and backing-image path. In particular, `blocked` journals retain ownership because resources may still exist.
+- A `complete` journal does not reserve either path; reaching `complete` is the lifecycle's durable cleanup terminal state.
+- Any malformed journal filename, unreadable/corrupt journal, unsupported schema, or invalid identity makes the entire inventory unavailable. Callers must fail closed; they must not skip the record and infer that a path is free.
+- Workspace and image paths are compared against both path fields of every active owner, including cross-category collisions.
+- Recovery inspection must hold this ownership lock for the entire inventory and observation critical section. This prevents a concurrent initial journal from claiming the same paths while inspection is in progress. It must then acquire the requested run's lifecycle lock, preserving the global-before-per-run lock order.
+
+The ownership lock is a reservation/inventory primitive, not a substitute for kernel mountinfo, loop-device, systemd, cgroup, or pinned-inode observations. It does not authorize remount or cleanup by itself.
+
 ## 5. Crash reconciliation rules
 
 The implementation must define and test each crash window, especially:
