@@ -64,6 +64,7 @@ class FakeSystemctl:
                         "Triggers=",
                         "FragmentPath=",
                         "LastTriggerUSecMonotonic=0",
+                        "RemainAfterElapse=yes",
                     ))
                     return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
                 output = "\n".join((
@@ -74,6 +75,7 @@ class FakeSystemctl:
                     f"Triggers={SERVICE_UNIT}",
                     f"FragmentPath=/run/systemd/transient/{TIMER_UNIT}",
                     f"LastTriggerUSecMonotonic={self.last_trigger_monotonic}",
+                    "RemainAfterElapse=yes",
                 ))
             elif unit == SERVICE_UNIT:
                 if self.service_unloaded:
@@ -163,18 +165,21 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
                 runner=manual_start_allowed, require_timer_only_start=True,
             )
 
-    def test_watchdog_only_inspection_does_not_require_transient_timer_retention(self):
+    def test_watchdog_inspection_requires_timer_retention_after_firing(self):
         runner = FakeSystemctl()
         result = systemd_lease.inspect_systemd_lease(
             LEASE, RUN_ID, EXECUTABLE, ARGV,
             runner=runner, require_timer_only_start=True,
         )
         self.assertEqual(result["timer"]["active_state"], "active")
+        self.assertEqual(result["timer"]["remain_after_elapse"], "yes")
         self.assertEqual(result["service"]["refuse_manual_start"], "yes")
-        self.assertTrue(all(
-            "RemainAfterElapse" not in command[-2]
-            for command in runner.commands if "show" in command
-        ))
+        timer_inspections = [
+            command for command in runner.commands
+            if "show" in command and command[-1] == TIMER_UNIT
+        ]
+        self.assertTrue(timer_inspections)
+        self.assertTrue(all("RemainAfterElapse" in command[-2] for command in timer_inspections))
 
     def test_inspection_accepts_empty_control_group_only_for_inactive_service(self):
         runner = FakeSystemctl()
@@ -340,7 +345,7 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
         self.assertEqual([command[-1] for command in stop_commands], [TIMER_UNIT])
         self.assertEqual(result["service"]["active_state"], "inactive")
         self.assertEqual(result["service"]["control_group"], "")
-        self.assertEqual(result["timer"]["load_state"], "not-rechecked")
+        self.assertEqual(result["timer"]["load_state"], "not-found")
         self.assertEqual(result["service"]["load_state"], "not-rechecked")
         self.assertTrue(result["identity_verified_before_stop"])
 
@@ -535,14 +540,12 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
         self.assertEqual(evidence["service"]["main_pid"], os.getpid())
         self.assertEqual(evidence["service"]["invocation_id"], "d" * 32)
 
-    def test_accepts_timer_garbage_collection_after_exact_trigger(self):
+    def test_rejects_timer_garbage_collection_before_firing_can_be_proved(self):
         runner = FakeSystemctl()
         runner.service_state = "active"
         runner.timer_unloaded = True
-        evidence = self.inspect(runner)
-        self.assertEqual(evidence["timer"]["load_state"], "not-found")
-        self.assertEqual(evidence["timer"]["active_state"], "unloaded")
-        self.assertEqual(evidence["timer"]["last_trigger_monotonic_usec"], 123456789)
+        with self.assertRaisesRegex(ValueError, "firing observation is ambiguous"):
+            self.inspect(runner)
 
     def test_rejects_missing_zero_or_malformed_timer_trigger_metadata(self):
         for value in ("", "0", "not-a-timestamp"):
@@ -559,12 +562,14 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
     def test_rejects_wrong_main_pid_or_invocation_id(self):
         runner = FakeSystemctl()
         runner.service_state = "active"
+        runner.timer_state = "inactive"
         runner.main_pid = str(os.getpid() + 1)
         with self.assertRaisesRegex(ValueError, "MainPID"):
             self.inspect(runner)
 
         runner = FakeSystemctl()
         runner.service_state = "active"
+        runner.timer_state = "inactive"
         runner.invocation_id = "e" * 32
         with self.assertRaisesRegex(ValueError, "invocation ID"):
             self.inspect(runner)
@@ -584,6 +589,7 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
     def test_timer_stop_never_stops_its_own_service(self):
         runner = FakeSystemctl()
         runner.service_state = "active"
+        runner.timer_state = "inactive"
         evidence = systemd_lease.stop_watchdog_timer_for_current_invocation(
             LEASE, RUN_ID, EXECUTABLE, ARGV,
             pid=os.getpid(), invocation_id="d" * 32, runner=runner,
@@ -655,6 +661,7 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             command = runner.systemd_run_commands[0]
             self.assertIn(f"--unit=benchmark-watchdog-{self.run_id}-{self.run_token}", command)
             self.assertIn("--timer-property=OnActiveSec=3600s", command)
+            self.assertIn("--timer-property=RemainAfterElapse=yes", command)
             self.assertIn("--property=User=root", command)
             self.assertIn("--property=Group=root", command)
             self.assertEqual(inspect.call_count, 1)
