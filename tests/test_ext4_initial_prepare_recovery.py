@@ -129,7 +129,8 @@ class InitialPrepareRecoveryProcessCrashTests(InitialPrepareRecoveryTests):
                     return original(session, expected, new, identity_updates)
 
                 with mock.patch.object(
-                    helper.LifecycleSession, "transition", side_effect=crash_before_journal
+                    helper.LifecycleSession, "transition",
+                    autospec=True, side_effect=crash_before_journal,
                 ):
                     self.resume()
             except BaseException:
