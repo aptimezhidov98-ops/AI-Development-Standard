@@ -369,7 +369,7 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
         self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
         self.assertEqual((self.workspace / "result.txt").read_text(encoding="utf-8"), "changed after copy")
         self.assertLess(self.events.index("freeze"), self.events.index("thaw"))
-        self.assertNotIn("snapshot", self.session.journal["identity"])
+        self.assertIsNone(self.session.journal["identity"]["snapshot"])
 
     def test_ambiguous_thaw_failure_never_records_snapshot_verified(self):
         dependencies = self.dependencies()
