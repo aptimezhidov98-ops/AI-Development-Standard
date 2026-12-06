@@ -128,6 +128,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     "--quiet",
                     f"--unit={unit_base}",
                     "--on-active=10s",
+                    "--timer-property=AccuracySec=1us",
                     "--property=User=root",
                     "--property=Group=root",
                     "--property=RefuseManualStart=yes",
@@ -144,9 +145,8 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     command, check=True, text=True, capture_output=True, timeout=15
                 )
 
-                # Without overriding AccuracySec, systemd may coalesce the
-                # monotonic trigger within its default one-minute window.
-                deadline = time.monotonic() + 90
+                # Keep the live expiry probe deterministic and short.
+                deadline = time.monotonic() + 30
                 observed = None
                 while time.monotonic() < deadline:
                     observed = helper.read_journal(state_dir, run_id)
