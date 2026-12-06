@@ -82,7 +82,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
 
         lease = journal["identity"]["lease"]
         token = journal["run_token"]
-        executable = "/usr/bin/python3"
+        executable = os.path.realpath("/usr/bin/python3")
         watchdog_argv = [
             executable, str(script), "--state-dir", str(state_dir),
             "--run-id", run_id, "--run-token", token,
