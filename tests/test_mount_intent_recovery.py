@@ -170,6 +170,62 @@ class MountIntentRecoveryTests(unittest.TestCase):
         )
         return result, mount_calls, close_calls
 
+    def _record_mount_intent_as_mounted(self):
+        helper.record_initial_mount(
+            self.state_dir, self.run_id, self.mount_observation
+        )
+
+    def verify_recorded_mount(self, **overrides):
+        dependencies = {
+            "namespace_capturer": lambda path: dict(self.namespace),
+            "image_verifier": lambda path, expected: None,
+            "loop_discoverer": lambda image_path, image_identity, dev_root, sysfs_root: self.attachment,
+            "loop_verifier": lambda attachment, expected, *args, **kwargs: dict(self.loop_identity),
+            "mountinfo_reader": lambda path: self.mountinfo.read_text(encoding="utf-8"),
+            "mount_observer": lambda *args, **kwargs: dict(self.mount_observation),
+        }
+        dependencies.update(overrides)
+        with helper.workspace_ownership_lock(self.state_dir) as state_dir_fd:
+            with helper.lifecycle_session(self.state_dir, self.run_id) as session:
+                return mount_intent_recovery.verify_recorded_initial_mount_at(
+                    state_dir_fd,
+                    session,
+                    self.workspace,
+                    self.image,
+                    self.BYTE_LIMIT,
+                    self.INODE_LIMIT,
+                    **dependencies,
+                )
+
+    def test_recorded_mounted_state_is_read_only_verified_against_generation_one(self):
+        self._record_mount_intent_as_mounted()
+        self.mountinfo.write_text(self._mountinfo_line(), encoding="utf-8")
+        before = helper.read_journal(self.state_dir, self.run_id)
+        result = self.verify_recorded_mount()
+
+        self.assertEqual(result["state"], "mounted")
+        self.assertEqual(result["mount"]["mount_id"], "44")
+        self.assertEqual(result["loop"], self.loop_identity)
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id), before)
+        self.assertTrue(self.attachment.closed)
+
+    def test_recorded_mount_verification_rejects_namespace_or_mount_mismatch(self):
+        self._record_mount_intent_as_mounted()
+        self.mountinfo.write_text(self._mountinfo_line(), encoding="utf-8")
+        loop_discoverer = mock.Mock(side_effect=AssertionError("loop scan must not run"))
+        with self.assertRaisesRegex(ValueError, "namespace"):
+            self.verify_recorded_mount(
+                namespace_capturer=lambda path: {"device": 9, "inode": 99002},
+                loop_discoverer=loop_discoverer,
+            )
+        loop_discoverer.assert_not_called()
+
+        wrong = dict(self.mount_observation, source="/dev/loop18")
+        self.mountinfo.write_text(self._mountinfo_line(wrong), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "mount"):
+            self.verify_recorded_mount()
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "mounted")
+
     def test_exact_existing_mount_is_adopted_without_mounting_again(self):
         self.mountinfo.write_text(self._mountinfo_line(), encoding="utf-8")
         result, mount_calls, close_calls = self.run_recovery()
