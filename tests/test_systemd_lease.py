@@ -517,11 +517,13 @@ class FakeLeaseArmRunner:
 
 class FiredWatchdogInvocationTests(unittest.TestCase):
     def inspect(self, runner, **kwargs):
+        kwargs.setdefault("timer_trigger_unit", TIMER_UNIT)
+        kwargs.setdefault(
+            "timer_trigger_monotonic_usec", str(runner.last_trigger_monotonic)
+        )
         return systemd_lease.inspect_fired_watchdog_invocation(
             LEASE, RUN_ID, EXECUTABLE, ARGV,
             pid=os.getpid(), invocation_id="d" * 32,
-            timer_trigger_unit=TIMER_UNIT,
-            timer_trigger_monotonic_usec=str(runner.last_trigger_monotonic),
             runner=runner, **kwargs,
         )
 
