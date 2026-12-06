@@ -13,6 +13,7 @@ import unittest
 
 from scripts import ext4_workspace_helper as helper
 from scripts import systemd_lease
+from scripts import watchdog_recovery
 from scripts import candidate_process_scope
 from scripts.candidate_scope import (
     candidate_scope_description,
@@ -333,6 +334,16 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     unit in line for unit in (lease["timer_unit"], lease["service_unit"])
                     for line in jobs.splitlines()
                 ), f"pending watchdog systemd job remains: {jobs}")
+
+                # Only the external controller, after normal service exit, may
+                # advance the durable lease-stop boundary to recovery_required.
+                with helper.lifecycle_session(state_dir, run_id) as session:
+                    reconciled = watchdog_recovery.reconcile_watchdog_service_exit(
+                        session
+                    )
+                    self.assertEqual(session.read()["state"], "recovery_required")
+                self.assertTrue(reconciled["recovery_required"])
+                self.assertTrue(reconciled["lease"]["stopped"])
 
                 absence = helper.verify_mount_absent_in_namespace(
                     target,
