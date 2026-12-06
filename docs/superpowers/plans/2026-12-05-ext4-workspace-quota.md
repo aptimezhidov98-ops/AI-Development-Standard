@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Execute this plan task-by-task. Keep work on PR #13 only; one task at a time; run and inspect CI after each task. Do not merge the PR.
 >
-> **Current implementation note (2026-12-06):** the journal has evolved through schema v6 and v7. Use [schema v7](../../benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V7.md) as the current lease-arm/candidate journal contract. The schema-v7 lease-arm actor now creates and verifies the exact systemd timer/service pair. The older Task 2A schema-v5 text below is retained as design history and must not be treated as the current schema. Watchdog expiry/recovery actors, snapshot/restore integration, full crash-injection, and workspace quota enablement remain unfinished.
+> **Current implementation note (2026-12-06):** the journal has evolved through schema v6 and v7. Use [schema v7](../../benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V7.md) as the current lease-arm/candidate journal contract. The schema-v7 lease-arm actor creates and verifies the exact systemd timer/service pair. The journal-bound watchdog expiry actor is now implemented and passed privileged Ubuntu 24.04 live integration on code HEAD `45d2770d6fb58248632643453e39d7190a8534d1`: real transient timer/service, real ext4 loop mount, candidate scope with a detached descendant, timer-only stop, empty-cgroup proof, exact-generation unmount, normal service exit, and backing-image preservation. The actor ends at `watchdog_lease_stop_intent`; external post-exit controller reconciliation, recovery mount/snapshot/restore orchestration, full crash-injection, prepare/finalize wiring, and workspace quota enablement remain unfinished. Older Task 2A schema-v2/v3/v5 text below is retained as design history and must not be treated as the current schema or current actor implementation.
 
 **Goal:** Give quota-enabled Linux benchmark runs a bounded, durable ext4 workspace and preserve candidate data safely across normal finalization and host-process crashes.
 
@@ -61,7 +61,7 @@
 - Modify: `.github/workflows/linux-sandbox-probe.yml`
 
 **Interfaces:**
-- Complete the missing lifecycle operations. Current code provides image creation, schema-v2 journal primitives, a shared per-run lock, explicit loop allocation/verification, explicit-device mount/unmount primitives, and a recovery preflight; it does not yet integrate lifecycle actors or implement freeze, lease/watchdog, snapshot/restore, or end-to-end recovery.
+- Complete the remaining lifecycle operations. Current code provides image creation, schema-v7 journal/lock primitives, explicit loop allocation and mount verification, systemd lease-arm/reconciliation, candidate-scope inspection/quiescence, a journal-bound watchdog expiry actor, and exact-generation watchdog unmount. It does not yet provide the external post-exit controller reconciler, end-to-end recovery/remount generations, freeze/snapshot/restore integration, or full crash-injection matrix.
 - Bind random run token, parent and image device/inode identity, loop device, mount ID/type/source, byte/inode limits, timer identity and lifecycle state in a root-owned journal.
 - Use one root-owned per-run lock shared by finalizer and watchdog; use atomic journal updates with file and parent fsync.
 - Add injectable command/system-root paths for unit tests; real privileged integration tests run only in the Ubuntu 24.04 workflow.
@@ -114,8 +114,9 @@ The current journal state list and schema are not yet sufficient for these inten
 - Modify: `.github/workflows/linux-sandbox-probe.yml`
 
 **Interfaces:**
-- Watchdog and recovery use the same lock and journal; watchdog unmounts only the exact recorded mount and preserves image/journal.
-- Recovery is idempotent across every durable journal transition and both restore renames.
+- The watchdog actor now uses the same lock and journal, stops only its exact timer, quiesces the exact candidate scope, unmounts only the exact recorded mount, preserves image/journal, and exits normally at `watchdog_lease_stop_intent`.
+- Still implement the external post-exit controller/recovery actor: verify exact service/timer inactivity and no pending jobs before advancing to `recovery_required`; reconcile loop/mount generations and snapshot/restore.
+- Recovery must be idempotent across every durable journal transition and both restore renames.
 - Exercise stale/replaced mount and image identities, loop reuse, duplicate attachments, concurrent mount/unmount, disk-full, inode exhaustion, corruption/truncation, timer races, lock contention, process-crash injection, nested mount crossings, and destination/path replacement races.
 
 ### Task 6: Documentation and rollout gate
