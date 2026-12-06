@@ -14,10 +14,12 @@ import sys
 
 try:
     from . import ext4_workspace_helper as helper
+    from . import initial_image_orphan_inspection
     from . import loop_attachment_recovery
     from . import systemd_lease
 except ImportError:  # Support direct execution from the scripts directory.
     import ext4_workspace_helper as helper
+    import initial_image_orphan_inspection
     import loop_attachment_recovery
     import systemd_lease
 
@@ -143,9 +145,27 @@ def prepare_ext4_workspace(
         nonlocal recovered_attachment
         state = record.get("state")
         if state == "image_create_intent":
-            return helper.resume_initial_image_creation(
-                state_dir, run_id, workspace, image, byte_limit, inode_limit
-            )
+            try:
+                return helper.resume_initial_image_creation(
+                    state_dir, run_id, workspace, image, byte_limit, inode_limit
+                )
+            except ValueError as resume_error:
+                # The inspector is diagnostic-only. It must never turn an
+                # ambiguous image into a successful recovery or mask the
+                # original fail-closed exception when its own checks fail.
+                try:
+                    report = initial_image_orphan_inspection.inspect_unrecorded_initial_image(
+                        state_dir, run_id, workspace, image, byte_limit, inode_limit
+                    )
+                except Exception:
+                    raise resume_error
+                resume_error.orphan_inspection = report
+                if hasattr(resume_error, "add_note"):
+                    resume_error.add_note(
+                        "Read-only orphan image inspection: "
+                        f"{report.get('status', 'inspection completed without a status')}"
+                    )
+                raise
         if state == "image_created":
             return record
         if state == "filesystem_format_intent":
