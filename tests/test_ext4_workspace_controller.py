@@ -120,7 +120,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             Path("/state"), "run-one", Path("/workspaces/run-one"),
             Path("/images/run-one.img"), 64 * 1024 * 1024, 1024,
             watchdog_executable="/usr/bin/python3",
-            watchdog_script=Path("/scripts/watchdog_expiry.py"),
+            watchdog_script=Path(controller.__file__).with_name("watchdog_expiry.py"),
         )
 
     def test_completes_prepare_in_intent_first_order_without_launching_agent(self):
@@ -136,10 +136,20 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.assertTrue(self.h.attachment.closed)
         self.assertEqual(self.h.lease_call, (
             "/usr/bin/python3",
-            ("/scripts/watchdog_expiry.py", "--state-dir", "/state"),
+            (str(Path(controller.__file__).with_name("watchdog_expiry.py").resolve()), "--state-dir", "/state"),
             3600,
         ))
         self.assertNotIn("launch_agent", self.h.calls)
+
+    def test_invalid_watchdog_path_is_rejected_before_journal_or_storage_side_effects(self):
+        with self.assertRaisesRegex(ValueError, "single-token path"):
+            controller.prepare_ext4_workspace(
+                Path("/state"), "run-one", Path("/workspaces/run-one"),
+                Path("/images/run-one.img"), 64 * 1024 * 1024, 1024,
+                watchdog_executable="/usr/bin/python3",
+                watchdog_script=Path("/scripts/watchdog expiry.py"),
+            )
+        self.assertEqual(self.h.calls, [])
 
     def test_format_failure_leaves_durable_format_intent_and_never_mounts(self):
         self.h.fail_at = "format_image"
