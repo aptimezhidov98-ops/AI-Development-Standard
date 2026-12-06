@@ -136,7 +136,7 @@ class LoopAttachmentDiscoveryTests(unittest.TestCase):
             return result
 
         with mock.patch.object(recovery, "_device_names", side_effect=changing):
-            with self.assertRaisesRegex(RuntimeError, "inventory changed"):
+            with self.assertRaisesRegex(RuntimeError, "uniquely stable"):
                 self._discover()
 
     def test_new_matching_attachment_between_full_scans_fails_closed(self):
