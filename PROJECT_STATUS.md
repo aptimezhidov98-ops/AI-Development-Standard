@@ -1,36 +1,30 @@
 # PROJECT STATUS — актуальная контрольная точка
 
 **Дата:** 2026-12-06  
-**Назначение:** короткая рабочая сводка для ИИ и владельца. Исторические записи сохранены ниже; архив открывать только при необходимости.
+**Назначение:** короткая рабочая сводка для ИИ и владельца. Исторические записи ниже сохранены; открывать их только при необходимости.
 
 ## Актуальная проверенная контрольная точка
 
-- PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base/main SHA: `be1a64777b1b85d1520908ff04589e49f7b5df49`. Merge/release/deploy не выполнялись.
-- Последний проверенный кодовый HEAD: `49398b8b55ac59b32ee56956d41ec54bf0095034`. На нём Validate standard run #47635222698 и Linux sandbox probe run #47635222650 завершились SUCCESS.
-- Validate standard выполнил 396 unit-тестов: SUCCESS. Documentation validation: SUCCESS (24 обязательных файла, раздела и локальные Markdown-ссылки). Windows finalization-lock job: SUCCESS. Linux sandbox probe на Ubuntu 24.04: SUCCESS.
-- Предыдущие live integration проверки включают реальный systemd watchdog expiry с ext4, cleanup durable ext4 workspace image, bounded tmpfs systemd scope, loop allocation/mount и watchdog cleanup. Они не являются end-to-end recovery remount.
-- Schema v8: обязательные `workspace.target_device/target_inode`, строгая валидация, descriptor-relative no-follow capture/verification, проверка mountpoint replacement и parent identity backing image. Schema v7 продолжает watchdog cleanup/post-exit до `recovery_required`, но не может переходить в recovery inspection/remount без target identity.
-- Cross-run ownership lock: `.workspace-ownership.lock` в защищённом state directory; inventory всех журналов через strict validators; fail-closed при malformed/corrupt journal; резервирование workspace/image paths с проверкой cross-category collisions, parent-directory entries и observed inode aliases. Global lock берётся перед per-run lifecycle lock. Non-`complete` журналы, включая `blocked`, сохраняют reservation; только `complete` освобождает его.
-- Read-only schema-v8 recovery inspection actor реализован: `scripts/recovery_inspection.py::inspect_recovery_workspace()`. Проверяет workspace parent/target, image parent/file, точный существующий loop device, отсутствие старого mount в recorded namespace, watchdog quiescence, candidate scope emptiness и cross-run ownership. Не монтирует и не изменяет ресурсы.
-- Recovery remount actor реализован с unit-тестами: `scripts/recovery_remount.py::remount_recovery_workspace()`. Повторно проверяет prerequisites под global-before-per-run lock, закрепляет target fd, использует только записанный loop, сохраняет intent до mount и подтверждает новую mount generation. После ошибки после kernel mount не выполняет rollback; оставляет intent для reconciliation.
-- Schema-v8 initial journal constructor: `create_initial_workspace_journal()` фиксирует target/parent workspace identity и image-parent identity, проверяет отсутствие image destination, создаёт и перечитывает обратно strict v8 journal до image/loop/filesystem/mount side effects.
-- **Intent-first image primitives реализованы:** `create_sparse_image()` создаёт и fsyncs пустой bounded image без mkfs; `format_image()` форматирует только закреплённый image inode после durable `filesystem_format_intent`, сохраняет image при ошибке для reconciliation; `verify_formatted_image()` остаётся отдельной проверкой. Старый `create_image()` сохранён как compatibility helper.
-- Аудит runner call sites подтвердил: `agent_benchmark_generic.py prepare/finalize` — baseline/final acceptance harness, не controller внешнего AI-agent процесса; ext4 lifecycle call sites там отсутствуют. Не смешивать эти trust domains. Нужен отдельный controller-owned workspace lifecycle orchestrator.
-- На проверенном кодовом HEAD добавлены 5 image-stage tests; все 396 unit tests прошли.
-- **Ограничение:** privileged live end-to-end recovery-remount test и production runner integration ещё не реализованы. Отдельные Linux probes проверяют нижележащие mount/loop/systemd/watchdog primitives, но не полный recovery actor.
-- Следующий этап: dedicated controller-owned workspace prepare orchestrator, отдельный от `agent_benchmark_generic.py`. Он должен композиционно выполнить journal constructor, sparse image creation, format intent/mkfs/verification, loop attach, fd-pinned mount, watchdog lease arm и независимое подтверждение точной lease identity. Не запускать внешний agent. При неоднозначности сохранять journal/image/mount и блокировать.
-- Ещё не завершены: dedicated workspace lifecycle orchestrator и prepare reconciliation; privileged live recovery-remount integration и crash injection; freeze/snapshot/restore orchestration; generic runner prepare/finalize integration. Workspace quota остаётся выключенной.
-- Не объявлять recovery или workspace quota production-ready до завершения перечисленных этапов и полного CI на одном HEAD.
+- PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
+- Последний проверенный **кодовый HEAD:** `68fdf29cafdb042e195d7ab3facc695a82381b13`. На нём Validate standard #47647299161 и Linux sandbox probe #47647299162 завершились SUCCESS.
+- Validate standard: **440 тестов успешно, 10 штатных пропусков**. Documentation validation и Windows finalization locking: SUCCESS. Linux privileged workflow: SUCCESS, включая реальные ext4/loop/systemd проверки.
+- Реализованы отдельные schema-v8 actors для recovery inspection, remount, filesystem freeze/verified snapshot, exact-generation unmount/loop detach и atomic workspace restore/publication.
+- Новый actor `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()` завершает путь до `workspace_restored`: закрепляет исходный mountpoint inode в durable intent, атомарно перемещает пустой mountpoint в run-bound sibling, публикует проверенный snapshot no-replace rename, fsyncs parent и проверяет восстановленное дерево.
+- Privileged Ubuntu 24.04 live test выполняет полный recovery-путь: watchdog recovery → inspection → remount → ext4 freeze/snapshot/thaw → exact unmount/detach → atomic restore/publication. Проверяет marker, исходный пустой displaced mountpoint, отсутствие прежнего snapshot path и сохранение backing image.
+- Schema v8 остаётся без изменения формы журнала. Поле `identity.displaced` фиксирует исходный workspace target device/inode на durable `restore_displace_intent`; прежняя запись на `workspace_displaced` сохранена для совместимости.
+- Cross-run ownership: global lock берётся перед per-run lifecycle lock; journal inventory fail-closed; malformed/corrupt journal блокирует работу; служебный recovery manifest не считается journal.
+- **Не завершено:** полная crash-injection matrix для всех lifecycle actors; отдельный безопасный cleanup actor для displaced directory/manifest/image; generic runner prepare/finalize integration и reconciler; production rollout. Workspace quota остаётся выключенной.
+- Не объявлять весь recovery lifecycle production-ready. Не объединять PR #13 и не включать quotas без отдельного разрешения.
 
 ## Источник истины
 
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Проверенный кодовый HEAD: `49398b8b55ac59b32ee56956d41ec54bf0095034`
-- CI: [Linux sandbox probe #47635222650](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47635222650) — SUCCESS; [Validate standard #47635222698](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47635222698) — SUCCESS.
-- Более поздние коммиты в этой контрольной точке обновляют только документацию; перед следующим этапом сверить их фактический HEAD и CI.
-- `main`: `be1a64777b1b85d1520908ff04589e49f7b5df49` (не изменён).
+- Проверенный кодовый HEAD: `68fdf29cafdb042e195d7ab3facc695a82381b13`
+- CI: [Linux sandbox probe #47647299162](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47647299162) — SUCCESS; [Validate standard #47647299161](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47647299161) — SUCCESS.
+- Документированные контрольные точки не заменяют новую проверку: перед следующим этапом сверить фактический HEAD, PR, изменённые файлы и CI.
+- `main` не изменялся.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
 
