@@ -6,15 +6,15 @@
 ## Актуальная проверенная контрольная точка
 
 - PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
-- Последний проверенный **кодовый HEAD:** `4ac073da6d53a1d8cb9a7ac4ef7c2c6c0eaa689a`. На нём Validate standard #47648061257 и Linux sandbox probe #47648061288 завершились SUCCESS.
-- Validate standard: **442 теста успешно, 10 штатных пропусков**. Documentation validation и Windows finalization locking: SUCCESS. Linux privileged workflow: SUCCESS, включая реальные ext4/loop/systemd проверки.
+- Последний проверенный **кодовый HEAD:** `43f6d3cfa2ced625ccf54bb31bb706157b0f937f`. На нём Validate standard #47649519426 и Linux sandbox probe #47649519352 завершились SUCCESS.
+- Validate standard: **444 теста успешно, 10 штатных пропусков**. Documentation validation и Windows finalization locking: SUCCESS. Linux privileged workflow: SUCCESS, включая реальные ext4/loop/systemd проверки.
 - Реализованы отдельные schema-v8 actors для recovery inspection, remount, filesystem freeze/verified snapshot, exact-generation unmount/loop detach и atomic workspace restore/publication.
-- Новый actor `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()` завершает путь до `workspace_restored`: закрепляет исходный mountpoint inode в durable intent, атомарно перемещает пустой mountpoint в run-bound sibling, публикует проверенный snapshot no-replace rename, fsyncs parent и проверяет восстановленное дерево.
-- Два дополнительных POSIX process-crash теста запускают actor с реальным schema-v8 journal в дочернем процессе и завершают его через `os._exit` после каждого rename; родительский процесс повторно запускает actor и подтверждает восстановление без fake journal/session.
-- Privileged Ubuntu 24.04 live test выполняет полный recovery-путь: watchdog recovery → inspection → remount → ext4 freeze/snapshot/thaw → exact unmount/detach → atomic restore/publication. Проверяет marker, исходный пустой displaced mountpoint, отсутствие прежнего snapshot path и сохранение backing image.
+- Actor `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()` завершает путь до `workspace_restored`: закрепляет исходный mountpoint inode в durable intent, атомарно перемещает пустой mountpoint в run-bound sibling, публикует проверенный snapshot no-replace rename, fsyncs parent и проверяет восстановленное дерево.
+- Четыре POSIX process-crash теста используют реальные schema-v8 journals, файловые блокировки и аварийный `os._exit`: два проверяют оба rename в restore/publication; ещё два — границы unmount и loop-detach с fsync'd side-effect markers. Для последних внешние kernel side effects инъецируются callback-ами, а не выполняются реальными ioctl/unmount; повторный запуск проверяет reconciliation и отсутствие повторного detach.
+- Privileged Ubuntu 24.04 live test отдельно выполняет полный recovery-путь на реальных ext4/loop/systemd: watchdog recovery → inspection → remount → ext4 freeze/snapshot/thaw → exact unmount/detach → atomic restore/publication. Проверяет marker, displaced mountpoint и сохранение backing image.
 - Schema v8 остаётся без изменения формы журнала. Поле `identity.displaced` фиксирует исходный workspace target device/inode на durable `restore_displace_intent`; прежняя запись на `workspace_displaced` сохранена для совместимости.
 - Cross-run ownership: global lock берётся перед per-run lifecycle lock; journal inventory fail-closed; malformed/corrupt journal блокирует работу; служебный recovery manifest не считается journal.
-- **Не завершено:** полная crash-injection matrix для всех lifecycle actors; отдельный безопасный cleanup actor для displaced directory/manifest/image; generic runner prepare/finalize integration и reconciler; production rollout. Workspace quota остаётся выключенной.
+- **Не завершено:** crash-injection matrix для freeze/snapshot и остальных ещё не покрытых lifecycle boundaries; отдельный безопасный cleanup actor для displaced directory/manifest/image; generic runner prepare/finalize integration и reconciler; production rollout. Workspace quota остаётся выключенной.
 - Не объявлять весь recovery lifecycle production-ready. Не объединять PR #13 и не включать quotas без отдельного разрешения.
 
 ## Источник истины
@@ -22,8 +22,8 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Проверенный кодовый HEAD: `4ac073da6d53a1d8cb9a7ac4ef7c2c6c0eaa689a`
-- CI: [Linux sandbox probe #47648061288](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47648061288) — SUCCESS; [Validate standard #47648061257](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47648061257) — SUCCESS.
+- Проверенный кодовый HEAD: `43f6d3cfa2ced625ccf54bb31bb706157b0f937f`
+- CI: [Linux sandbox probe #47649519352](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47649519352) — SUCCESS; [Validate standard #47649519426](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47649519426) — SUCCESS.
 - Документированные контрольные точки не заменяют новую проверку: перед следующим этапом сверить фактический HEAD, PR, изменённые файлы и CI.
 - `main` не изменялся.
 
