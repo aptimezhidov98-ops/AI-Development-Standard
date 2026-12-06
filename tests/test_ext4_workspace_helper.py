@@ -368,6 +368,52 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 helper.transition_journal(self.state_dir, run_id, "image_create_intent", "blocked", blocking=False)
         self.assertEqual(helper.read_journal(self.state_dir, run_id)["state"], "image_create_intent")
 
+    def test_workspace_ownership_lock_contention_fails_closed_without_creating_journal(self):
+        run_id = "run-ownership-contention"
+        record = self.initial_v8_record(run_id)
+
+        with helper.workspace_ownership_lock(self.state_dir):
+            with self.assertRaises(BlockingIOError):
+                helper.write_journal(self.state_dir, run_id, record)
+
+        self.assertFalse(helper.journal_path(self.state_dir, run_id).exists())
+
+    def test_write_journal_rejects_cross_run_workspace_and_image_aliases(self):
+        scenarios = (
+            "same_workspace_path",
+            "same_image_path",
+            "workspace_aliases_image_path",
+            "workspace_aliases_image_inode",
+            "same_directory_entry_through_parent_alias",
+        )
+        for scenario in scenarios:
+            with self.subTest(scenario=scenario):
+                state_dir = self.root / scenario
+                state_dir.mkdir(mode=0o700)
+                owner_id = f"owner-{scenario}"
+                candidate_id = f"candidate-{scenario}"
+                owner = self.initial_v8_record(owner_id)
+                candidate = self.initial_v8_record(candidate_id)
+
+                if scenario == "same_workspace_path":
+                    candidate["identity"]["workspace"]["path"] = owner["identity"]["workspace"]["path"]
+                elif scenario == "same_image_path":
+                    candidate["identity"]["image"]["path"] = owner["identity"]["image"]["path"]
+                elif scenario == "workspace_aliases_image_path":
+                    candidate["identity"]["workspace"]["path"] = owner["identity"]["image"]["path"]
+                elif scenario == "workspace_aliases_image_inode":
+                    owner["identity"]["image"].update({"device": 8, "inode": 7331, "size": 67108864})
+                    candidate["identity"]["workspace"].update({"target_device": 8, "target_inode": 7331})
+                elif scenario == "same_directory_entry_through_parent_alias":
+                    candidate["identity"]["workspace"]["path"] = "/mnt/alias/run.img"
+                    candidate["identity"]["workspace"]["parent_device"] = owner["identity"]["image"]["parent_device"]
+                    candidate["identity"]["workspace"]["parent_inode"] = owner["identity"]["image"]["parent_inode"]
+
+                helper.write_journal(state_dir, owner_id, owner)
+                with self.assertRaisesRegex(ValueError, "already reserved by another run"):
+                    helper.write_journal(state_dir, candidate_id, candidate)
+                self.assertFalse(helper.journal_path(state_dir, candidate_id).exists())
+
     def test_lifecycle_session_holds_shared_lock_across_multiple_transitions(self):
         run_id = "run-lifecycle-session"
         helper.write_journal(self.state_dir, run_id, self.initial_record(run_id))
