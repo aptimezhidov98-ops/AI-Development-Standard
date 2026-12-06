@@ -1,6 +1,6 @@
 """Privileged ext4 workspace primitives and journal lifecycle contract.
 
-This module provides image creation, schema-v5/v6/v7 lifecycle journals and a
+This module provides image creation, schema-v5/v6/v7/v8 lifecycle journals and a
 shared per-run lock, explicit loop-device allocation/verification, and
 explicit-device mount/unmount primitives. Schema-v7 systemd lease creation and
 reconciliation live in systemd_lease.py; the watchdog expiry actor is not yet
@@ -1060,7 +1060,7 @@ def _transition_journal_at(
     is_v8 = current["schema_version"] == 8
     supports_candidate = is_v6 or is_v7 or is_v8
     if not supports_candidate and (expected_state in _CANDIDATE_STATES or new_state in _CANDIDATE_STATES):
-        raise ValueError("candidate lifecycle requires schema v6 or v7")
+        raise ValueError("candidate lifecycle requires schema v6, v7, or v8")
     if current["state"] != expected_state:
         raise ValueError("journal state changed; expected state mismatch")
     if (expected_state, new_state) in {
