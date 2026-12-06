@@ -637,7 +637,7 @@ Not yet implemented:
 
 ### Recovery atomic workspace restore/publication actor — implementation checkpoint (2026-12-06)
 
-**Verified code HEAD:** `68fdf29cafdb042e195d7ab3facc695a82381b13`. On this exact HEAD, Validate standard run #47647299161 and Linux sandbox probe #47647299162 completed SUCCESS. Validate standard ran 440 tests with 10 expected skips; Windows finalization locking, documentation validation, and all privileged Linux probes passed.
+**Verified code HEAD:** `4ac073da6d53a1d8cb9a7ac4ef7c2c6c0eaa689a`. On this exact HEAD, Validate standard run #47648061257 and Linux sandbox probe #47648061288 completed SUCCESS. Validate standard ran 442 tests with 10 expected skips; Windows finalization locking, documentation validation, and all privileged Linux probes passed.
 
 **Implementation:** separate schema-v8 actor `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()`. It accepts only `loop_detached`, `restore_displace_intent`, `workspace_displaced`, `restore_publish_intent`, and idempotent `workspace_restored` states. It acquires the global workspace ownership lock before the per-run lifecycle lock and retains both across all checks and filesystem operations.
 
@@ -651,8 +651,9 @@ Retry reconciliation distinguishes pre-rename and post-rename path arrangements 
 
 **Tests and live validation:**
 - `tests/test_recovery_restore_publish.py`: 13 tests cover normal publication, both rename-before-journal crash windows, parent-fsync failures and retry, foreign/colliding paths, nonempty mountpoint, snapshot identity mismatch, mount presence, active watchdog, populated candidate scope, and idempotent terminal verification.
+- `tests/test_recovery_restore_publish_process_crash.py`: 2 POSIX subprocess tests use real durable schema-v8 journals and abrupt `os._exit` after the first and second rename. The parent process reopens the journal and proves the actor reconciles each interrupted boundary without fake sessions.
 - `tests/test_ext4_workspace_helper.py`: validates write-once displaced identity recording at the durable intent while retaining compatibility with the older `workspace_displaced` recording stage.
 - `tests/test_ext4_workspace_controller_live.py`: Ubuntu 24.04 privileged live path now invokes the production actor after real ext4 freeze/snapshot/thaw and exact unmount/loop detach. It verifies the restored marker, empty displaced mountpoint, absent snapshot path, and preserved backing image.
-- Exact CI runs: Validate standard #47647299161 — SUCCESS (440 tests, 10 skipped); Linux sandbox probe #47647299162 — SUCCESS, including the production ext4 recovery publication live test and remaining privileged probes.
+- Exact CI runs: Validate standard #47648061257 — SUCCESS (442 tests, 10 skipped); Linux sandbox probe #47648061288 — SUCCESS, including the production ext4 recovery publication live test and remaining privileged probes.
 
 **Boundary:** this proves the restore/publication actor and its current integration test, not the complete recovery lifecycle's crash matrix or production readiness. Cleanup of the displaced directory, manifest sidecar, and backing image is deliberately not performed here and requires a separate fail-closed cleanup actor. Generic runner prepare/finalize integration remains separate. Workspace quotas remain disabled; do not merge PR #13 or enable quotas without explicit authorization.
