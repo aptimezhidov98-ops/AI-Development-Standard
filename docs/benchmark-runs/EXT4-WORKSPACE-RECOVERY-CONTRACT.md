@@ -401,6 +401,7 @@ Before the first destructive action it independently revalidates:
 - cross-run workspace/image ownership reservation;
 - restored workspace directory device/inode equal to the published snapshot identity, and full contents against the protected source manifest;
 - latest recorded mount generation absent in its exact mount namespace, null current mount, and exact journal-bound loop device detached;
+- original pre-mount namespace witness validated against `mount_history[0]` (generation 1), including its run/token/revision/workspace/image/loop binding; this deliberately does not compare the witness to the latest recovery mount, which may have been created in another namespace;
 - exact watchdog timer/service pair stopped with no pending jobs;
 - candidate scope inactive/dead and unpopulated when a candidate identity exists;
 - unchanged workspace/image parent directory identities and protected manifest/image file types and identities.
@@ -408,17 +409,18 @@ Before the first destructive action it independently revalidates:
 The actor persists and reads back `cleanup_intent` before deleting anything. Destructive operations are deliberately ordered:
 1. Remove only the exact empty displaced mountpoint directory, then fsync its parent.
 2. Unlink only the exact journal-bound backing image regular file, then fsync its parent.
-3. Unlink the protected source manifest last, then fsync the state directory.
+3. Unlink the protected source manifest, then fsync the state directory.
+4. Revalidate and unlink the original mount-namespace witness last, then fsync the state directory.
 
-Keeping the manifest until the displaced directory and image are gone lets a retry re-verify the restored workspace contents after either earlier deletion. Once the manifest is gone, the strict durable ordering proves the earlier artifacts were already removed; the retry verifies the restored workspace inode and absence of all cleanup paths before recording `complete`. The journal, run lock, workspace, and recovered data are never deleted.
+Keeping the manifest until the displaced directory and image are gone lets a retry re-verify the restored workspace contents after either earlier deletion. Keeping the namespace witness until the manifest is gone preserves the proof of the initial mount namespace throughout cleanup. If a process dies after witness unlink but before its directory fsync, a retry sees that all earlier artifacts are absent and fsyncs the state directory before recording `complete`. A missing witness while any earlier artifact remains is an error; a terminal `complete` journal also requires the witness to be absent. The journal, run lock, workspace, and recovered data are never deleted.
 
-A retry from `cleanup_intent` treats missing names as completed side effects only in the permitted order. A foreign inode, symlink, changed image, non-empty or replaced displaced directory, invalid manifest, changed restored workspace, active mount/loop/watchdog/candidate, or ambiguous path arrangement fails closed and preserves remaining artifacts. Every directory-entry removal is followed by fsync of the containing directory. The actor does not perform recursive deletion.
+A retry from `cleanup_intent` treats missing names as completed side effects only in the permitted order. A foreign inode, symlink, changed image, non-empty or replaced displaced directory, invalid manifest or witness, changed restored workspace, active mount/loop/watchdog/candidate, or ambiguous path arrangement fails closed and preserves remaining artifacts. Every directory-entry removal is followed by fsync of the containing directory. The actor does not perform recursive deletion.
 
-**Tests and validation on code HEAD `7955b7e9af4fd9bbd20e7579cdcb14e921339e9a`:**
-- `tests/test_recovery_cleanup.py`: 9 unit/failure-path tests cover intent-before-delete, exact cleanup, retry after each unlink/rmdir, foreign displaced directory, replaced backing image, active watchdog, and populated candidate scope.
-- `tests/test_recovery_cleanup_process_crash.py`: 4 POSIX child-process death tests use a durable schema-v8 journal and real filesystem effects. They terminate after cleanup intent before first deletion, after displaced-directory rmdir before parent fsync, after image unlink before parent fsync, and after manifest unlink before terminal journal transition. The parent process reopens the journal and proves safe retry.
-- `tests/test_ext4_workspace_controller_live.py`: the privileged live test now invokes this production cleanup actor after real ext4 recovery and publication; it verifies the restored marker survives and displaced directory, backing image, and manifest are removed.
-- Validate standard #47653405315 — SUCCESS (470 tests, 10 skipped); Linux sandbox probe #47653405308 — SUCCESS, including the production ext4 recovery-and-cleanup live test and remaining privileged probes.
+**Tests and validation on code HEAD `dc18ea3914f5848eab51d9ff148efefb4bf5f464`:**
+- `tests/test_recovery_cleanup.py`: 13 unit/failure-path tests cover intent-before-delete, exact cleanup, generation-one witness validation when a later mount generation exists, witness mismatch/missing-file rejection, witness-last unlink ordering, retries after each artifact removal, foreign displaced directory, replaced backing image, active watchdog, and populated candidate scope.
+- `tests/test_recovery_cleanup_process_crash.py`: 6 POSIX child-process death tests use a durable schema-v8 journal, a generation-one witness, and real filesystem effects. They terminate after cleanup intent before first deletion, after displaced-directory rmdir before parent fsync, after image unlink before parent fsync, after manifest unlink, after witness unlink before directory fsync, and after witness fsync before terminal journal transition. The parent process reopens the journal and proves safe retry.
+- `tests/test_ext4_workspace_controller_live.py`: the privileged live test invokes this production cleanup actor after real ext4 recovery and publication; it verifies the restored marker survives and displaced directory, backing image, manifest, and namespace witness are removed.
+- Validate standard: SUCCESS (552 tests, 10 skipped); Windows finalization locking/fail-closed check: SUCCESS; Linux sandbox probe: SUCCESS, including the production ext4 workspace controller, watchdog expiry, durable ext4 workspace cleanup, and bounded-tmpfs scope probes.
 
 **Boundary:** this validates the cleanup actor and its current integration path, not the complete lifecycle crash/race matrix or production readiness. Initial prepare, service-exit reconciliation, loop reuse, mount-generation replacement, resource exhaustion, corruption, and concurrent actor cases remain open. Generic runner integration and workspace quota enablement remain out of scope; PR #13 stays Draft and unmerged.
 
