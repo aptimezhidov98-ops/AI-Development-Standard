@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import pwd
 from pathlib import Path
 import secrets
 import subprocess
@@ -183,8 +184,10 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 # the direct child exits, but a detached descendant remains in
                 # the exact scope until the watchdog quiesces it.
                 marker_dir = root / "candidate-marker"
-                marker_dir.mkdir(mode=0o755)
-                marker_dir.chmod(0o755)
+                marker_dir.mkdir(mode=0o700)
+                nobody = pwd.getpwnam("nobody")
+                marker_dir.chown(nobody.pw_uid, nobody.pw_gid)
+                marker_dir.chmod(0o700)
                 child_pid_file = marker_dir / "child.pid"
                 candidate_unit = candidate_scope_unit(run_id, run_token)
                 candidate_script = (
