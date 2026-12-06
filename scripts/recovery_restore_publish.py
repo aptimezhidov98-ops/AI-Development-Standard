@@ -368,7 +368,7 @@ def restore_and_publish_recovery_workspace(
                     ):
                         raise RuntimeError("displaced workspace identity was not durably recorded")
                     state = "workspace_displaced"
-                    displaced = displaced_record
+                    displaced = verified["identity"]["displaced"]
                     workspace_exists = False
                     displaced_exists = True
 
