@@ -8,6 +8,7 @@ from unittest import mock
 
 from scripts import ext4_workspace_helper as helper
 from scripts import mount_namespace_witness as witness
+from scripts import systemd_lease
 
 
 class MountNamespaceWitnessTests(unittest.TestCase):
@@ -193,6 +194,73 @@ class MountNamespaceWitnessTests(unittest.TestCase):
         finally:
             os.close(fd)
 
+
+    def test_initial_witness_remains_verifiable_through_mounted_and_lease_states(self):
+        fd = self.open_state()
+        try:
+            journal = helper.read_journal(self.state_dir, self.run_id)
+            original = witness.publish_witness_at(fd, journal, self.namespace)
+            helper.transition_journal(
+                self.state_dir, self.run_id, "loop_attached", "mount_intent"
+            )
+            observation = {
+                "mount_id": "44",
+                "mount_namespace_device": self.namespace["device"],
+                "mount_namespace_inode": self.namespace["inode"],
+                "target": str(self.workspace),
+                "filesystem": "ext4",
+                "source": self.loop["path"],
+                "major": self.loop["major"],
+                "minor": self.loop["minor"],
+            }
+            helper.record_initial_mount(self.state_dir, self.run_id, observation)
+            mounted = helper.read_journal(self.state_dir, self.run_id)
+            self.assertEqual(
+                witness.read_initial_mount_witness_at(fd, mounted, self.namespace),
+                original,
+            )
+
+            lease = systemd_lease.systemd_lease_identity(self.run_id, self.token)
+            helper.transition_journal(
+                self.state_dir, self.run_id, "mounted", "lease_arm_intent",
+                {"lease": lease},
+            )
+            helper.transition_journal(
+                self.state_dir, self.run_id, "lease_arm_intent", "lease_armed"
+            )
+            armed = helper.read_journal(self.state_dir, self.run_id)
+            self.assertEqual(
+                witness.read_initial_mount_witness_at(fd, armed, self.namespace),
+                original,
+            )
+        finally:
+            os.close(fd)
+
+    def test_initial_witness_rejects_mount_history_revision_drift(self):
+        fd = self.open_state()
+        try:
+            journal = helper.read_journal(self.state_dir, self.run_id)
+            witness.publish_witness_at(fd, journal, self.namespace)
+            helper.transition_journal(
+                self.state_dir, self.run_id, "loop_attached", "mount_intent"
+            )
+            observation = {
+                "mount_id": "44",
+                "mount_namespace_device": self.namespace["device"],
+                "mount_namespace_inode": self.namespace["inode"],
+                "target": str(self.workspace),
+                "filesystem": "ext4",
+                "source": self.loop["path"],
+                "major": self.loop["major"],
+                "minor": self.loop["minor"],
+            }
+            helper.record_initial_mount(self.state_dir, self.run_id, observation)
+            mounted = helper.read_journal(self.state_dir, self.run_id)
+            mounted["identity"]["mount_history"][0]["observed_revision"] += 1
+            with self.assertRaisesRegex(ValueError, "mount generation|revision"):
+                witness.read_initial_mount_witness_at(fd, mounted, self.namespace)
+        finally:
+            os.close(fd)
 
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "fork"), "requires POSIX fork")
     def test_process_exit_during_temporary_write_leaves_no_publishable_final_record(self):
