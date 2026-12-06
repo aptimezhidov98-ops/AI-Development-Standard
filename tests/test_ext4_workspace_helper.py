@@ -61,6 +61,86 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         record["identity"]["candidate"] = None
         return record
 
+    def initial_v8_record(self, run_id="run-v8", token="a" * 64):
+        record = self.initial_v7_record(run_id, token)
+        record["schema_version"] = 8
+        record["identity"]["workspace"]["target_device"] = 8
+        record["identity"]["workspace"]["target_inode"] = 200
+        return record
+
+    def test_schema_v8_requires_pinned_workspace_target_identity(self):
+        valid = self.initial_v8_record()
+        helper._validate_journal(valid)
+
+        for key in ("target_device", "target_inode"):
+            malformed = self.initial_v8_record()
+            del malformed["identity"]["workspace"][key]
+            with self.subTest(missing=key), self.assertRaisesRegex(
+                ValueError, "invalid workspace identity fields"
+            ):
+                helper._validate_journal(malformed)
+
+        for value in (True, -1, "8"):
+            malformed = self.initial_v8_record()
+            malformed["identity"]["workspace"]["target_inode"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(
+                ValueError, "workspace target identity"
+            ):
+                helper._validate_journal(malformed)
+
+    def test_schema_v7_remains_strict_and_does_not_accept_v8_target_fields(self):
+        legacy = self.initial_v7_record()
+        legacy["identity"]["workspace"]["target_device"] = 8
+        legacy["identity"]["workspace"]["target_inode"] = 200
+        with self.assertRaisesRegex(ValueError, "invalid workspace identity fields"):
+            helper._validate_journal(legacy)
+
+    def test_schema_v8_journal_preserves_workspace_target_identity_across_transitions(self):
+        record = self.initial_v8_record()
+        helper.write_journal(self.state_dir, record["run_id"], record)
+        with helper.lifecycle_session(self.state_dir, record["run_id"]) as session:
+            before = session.read()["identity"]["workspace"]
+            after = session.transition(
+                "image_create_intent", "image_created",
+                {"image": {"device": 8, "inode": 1234, "size": 67108864}},
+            )
+            self.assertEqual(after["identity"]["workspace"], before)
+            with self.assertRaisesRegex(ValueError, "unknown identity category"):
+                session.transition(
+                    "image_created", "filesystem_format_intent",
+                    {"workspace": {**before, "target_inode": 999}},
+                )
+
+    def test_capture_and_verify_workspace_identity_pin_target_directory_inode(self):
+        parent = self.root / "workspace-parent"
+        parent.mkdir(mode=0o700)
+        target = parent / "workspace"
+        target.mkdir(mode=0o700)
+        identity = helper.capture_workspace_identity(target)
+        self.assertEqual(identity["path"], str(target))
+        self.assertEqual(identity["parent_device"], parent.stat().st_dev)
+        self.assertEqual(identity["parent_inode"], parent.stat().st_ino)
+        self.assertEqual(identity["target_device"], target.stat().st_dev)
+        self.assertEqual(identity["target_inode"], target.stat().st_ino)
+        helper.verify_workspace_identity(target, identity)
+
+        replacement = parent / "replacement"
+        replacement.mkdir(mode=0o700)
+        target.rmdir()
+        replacement.rename(target)
+        with self.assertRaisesRegex(ValueError, "workspace target directory identity changed"):
+            helper.verify_workspace_identity(target, identity)
+
+    def test_capture_workspace_identity_rejects_symlinked_target(self):
+        parent = self.root / "workspace-parent"
+        parent.mkdir(mode=0o700)
+        real = parent / "real"
+        real.mkdir(mode=0o700)
+        target = parent / "workspace"
+        target.symlink_to(real, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            helper.capture_workspace_identity(target)
+
     def prepare_v7_mounted_journal(self, run_id):
         record = self.initial_v7_record(run_id)
         helper.write_journal(self.state_dir, run_id, record)
