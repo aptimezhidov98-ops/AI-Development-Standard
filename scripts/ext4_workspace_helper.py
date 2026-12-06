@@ -331,8 +331,8 @@ _CATEGORY_REQUIRED_STATES = {
         "complete",
     },
     "displaced": {
-        "workspace_displaced", "restore_publish_intent", "workspace_restored",
-        "cleanup_intent", "complete",
+        "restore_displace_intent", "workspace_displaced", "restore_publish_intent",
+        "workspace_restored", "cleanup_intent", "complete",
     },
 }
 _STATE_TRANSITIONS = {
@@ -1227,7 +1227,7 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
         "loop": {"loop_attached"},
         "lease": {"lease_arm_intent", "lease_armed"},
         "snapshot": {"snapshot_verified", "recovery_snapshot_verified"},
-        "displaced": {"workspace_displaced"},
+        "displaced": {"restore_displace_intent"},
         "candidate": {"candidate_launch_intent"},
     }
     if set(updates) - set(allowed_stage):
