@@ -882,7 +882,7 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                 timer_diagnostic = subprocess.run(
                     [
                         "/usr/bin/systemctl", "--system", "show", "--no-pager",
-                        "--property=Id,LoadState,ActiveState,SubState,Triggers",
+                        "--property=Id,LoadState,ActiveState,SubState,Triggers,RemainAfterElapse,LastTriggerUSecMonotonic",
                         timer_unit,
                     ],
                     check=True,
