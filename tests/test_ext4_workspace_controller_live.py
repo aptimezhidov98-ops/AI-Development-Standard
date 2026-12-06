@@ -17,6 +17,7 @@ from scripts import ext4_workspace_helper as helper
 from scripts import recovery_freeze_snapshot
 from scripts import recovery_inspection
 from scripts import recovery_remount
+from scripts import recovery_unmount_detach
 from scripts import watchdog_recovery
 from scripts import systemd_lease
 
@@ -182,15 +183,15 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         snapshot_marker = Path(snapshot["snapshot"]["path"]) / "controller-live-marker.txt"
         self.assertEqual(snapshot_marker.read_text(encoding="utf-8"), marker_text)
 
-        # The freeze/snapshot actor intentionally leaves the mount and loop
-        # attached. Test-owned teardown uses only the latest journal generation.
-        with helper.lifecycle_session(state_dir, run_id) as session:
-            session.transition("recovery_snapshot_verified", "unmount_intent")
-            helper._unmount_image_and_record_at(session, workspace)
+        # The production recovery actor must unmount the exact generation,
+        # detach only its journal-bound loop device, and leave the image intact.
+        finalized = recovery_unmount_detach.unmount_and_detach_recovery_workspace(
+            state_dir, run_id
+        )
+        self.assertEqual(finalized["state"], "loop_detached")
         journal = helper.read_journal(state_dir, run_id)
-        self.assertEqual(journal["state"], "unmounted")
-        attachment = helper.open_recorded_loop_device(journal)
-        helper.detach_loop_device(attachment, journal["identity"]["image"])
+        self.assertEqual(journal["state"], "loop_detached")
+        self.assertIsNone(journal["identity"]["current_mount"])
 
         debugfs = shutil.which("debugfs")
         self.assertIsNotNone(debugfs)
