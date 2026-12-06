@@ -1,9 +1,12 @@
 """Tests for exact-generation recovery unmount and loop detach."""
 from contextlib import contextmanager
+import errno
 import json
 import os
+import stat
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -178,6 +181,50 @@ class RecoveryUnmountDetachTests(unittest.TestCase):
     def unmount(self, session, target):
         self.events.append("exact-unmount")
         session.transition("unmount_intent", "unmounted")
+
+    def test_detached_verifier_accepts_kernel_unbound_device_without_loop_sysfs_dir(self):
+        sysfs_root = self.root / "sys"
+        sysfs_block = sysfs_root / "block" / "loop17"
+        sysfs_block.mkdir(parents=True)
+        (sysfs_block / "dev").write_text("7:17", encoding="ascii")
+        close = mock.Mock()
+
+        def ioctl(fd, request, payload, mutate):
+            raise OSError(errno.ENXIO, "loop device is not configured")
+
+        result = actor._verify_recorded_loop_detached(
+            self.loop,
+            sysfs_root=sysfs_root,
+            open_fn=lambda *args: 91,
+            close_fn=close,
+            fstat_fn=lambda fd: SimpleNamespace(
+                st_mode=stat.S_IFBLK, st_rdev=os.makedev(7, 17)
+            ),
+            ioctl_fn=ioctl,
+        )
+        self.assertTrue(result["detached"])
+        close.assert_called_once_with(91)
+
+    def test_detached_verifier_rejects_nonempty_sysfs_backing_file(self):
+        sysfs_root = self.root / "sys"
+        sysfs_loop = sysfs_root / "block" / "loop17" / "loop"
+        sysfs_loop.mkdir(parents=True)
+        (sysfs_loop.parent / "dev").write_text("7:17", encoding="ascii")
+        (sysfs_loop / "backing_file").write_text("/var/tmp/foreign.img", encoding="utf-8")
+        close = mock.Mock()
+
+        with self.assertRaisesRegex(ValueError, "remains attached in sysfs"):
+            actor._verify_recorded_loop_detached(
+                self.loop,
+                sysfs_root=sysfs_root,
+                open_fn=lambda *args: 92,
+                close_fn=close,
+                fstat_fn=lambda fd: SimpleNamespace(
+                    st_mode=stat.S_IFBLK, st_rdev=os.makedev(7, 17)
+                ),
+                ioctl_fn=mock.Mock(),
+            )
+        close.assert_called_once_with(92)
 
     def test_exact_unmount_then_detach_and_durable_order(self):
         dependencies, attachment = self.dependencies()
