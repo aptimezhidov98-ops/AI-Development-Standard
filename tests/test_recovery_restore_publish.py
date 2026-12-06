@@ -308,6 +308,7 @@ class RecoveryRestorePublishTests(unittest.TestCase):
         self.assertEqual(self.session.journal["state"], "loop_detached")
 
     def test_populated_candidate_scope_blocks_before_any_rename(self):
+        self.journal["identity"]["candidate"] = {"unit": "run-bound-candidate.scope"}
         with self.assertRaisesRegex(ValueError, "candidate process scope is not proven quiescent"):
             self.run_actor(candidate_inspector=lambda *args, **kwargs: {
                 "active_state": "active", "sub_state": "running", "populated": True,
