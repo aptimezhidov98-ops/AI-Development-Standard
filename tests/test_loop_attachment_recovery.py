@@ -58,7 +58,10 @@ class LoopAttachmentDiscoveryTests(unittest.TestCase):
         name = self._fd_to_status[fd]
         number = int(name[4:])
         loop = self.block / name / "loop"
-        backing = (loop / "backing_file").read_text()
+        backing_path = loop / "backing_file"
+        if not backing_path.exists():
+            raise OSError(errno.ENXIO, "not attached")
+        backing = backing_path.read_text()
         if not backing:
             raise OSError(errno.ENXIO, "not attached")
         st = self.image.stat() if backing == str(self.image) else Path(backing).stat()
@@ -89,6 +92,17 @@ class LoopAttachmentDiscoveryTests(unittest.TestCase):
         (self.block / "loop7" / "loop" / "backing_file").write_text("")
         with self.assertRaisesRegex(RuntimeError, "exactly one"):
             self._discover()
+
+    def test_unattached_loop_without_optional_sysfs_attributes_is_ignored(self):
+        loop = self.block / "loop8" / "loop"
+        loop.mkdir(parents=True)
+        (loop.parent / "dev").write_text("7:8")
+
+        attachment = self._discover()
+        try:
+            self.assertEqual(attachment.path, "/dev/loop7")
+        finally:
+            attachment.close()
 
     def test_multiple_matches_fail_closed_and_close_all_descriptors(self):
         self._add_loop("loop8", 7, 8, self.image, 0, self.identity["size"])
