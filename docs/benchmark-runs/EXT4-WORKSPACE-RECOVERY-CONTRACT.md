@@ -85,6 +85,16 @@ The constructor creates no backing image, filesystem, loop device, mount, watchd
 
 This is a tested construction primitive, **not yet a production runner integration**. The existing `scripts/agent_benchmark_generic.py prepare/finalize` workflow is the baseline/final acceptance harness and remains a separate trust boundary; it has no ext4 lifecycle call sites and must not be modified to masquerade as the external candidate-agent controller. The candidate-agent contract explicitly keeps external agent execution separate from the generic runner's baseline/final acceptance scopes. A dedicated controller-owned workspace lifecycle orchestrator is still required.
 
+### 4.0.1 Intent-first image allocation and formatting primitives
+
+The previous `create_image()` convenience helper creates and formats the image in one call. A controller lifecycle must instead align each durable side effect with its journal intent. Two lower-level primitives now exist:
+
+1. From `image_create_intent`, call `create_sparse_image()`. It creates an exclusive bounded sparse file, fsyncs the file and parent directory, and returns its exact device/inode/size identity. Persist that identity by transitioning to `image_created`.
+2. Persist `filesystem_format_intent` before calling `format_image()`. It reopens the exact journal-bound image inode through a no-follow descriptor, checks the recorded parent identity, runs `mkfs.ext4` against `/proc/self/fd/<fd>`, verifies the pathname still names the same inode, and fsyncs the image and parent. It deliberately leaves the image in place on failure so the durable format intent can be reconciled.
+3. Call `verify_formatted_image()` against the same recorded image identity and inode limit. Only after independent ext4/inode/reserved-block verification may the journal advance to `filesystem_formatted`.
+
+The existing combined `create_image()` helper remains available for compatibility and focused lower-level probes; the future controller orchestrator must use the split intent-first functions.
+
 ### 4.1 Cross-run ownership reservation and inventory
 
 Per-run lifecycle locks do not prevent two different run IDs from reserving the same workspace target or backing-image path. Before any recovery actor may rely on a global uniqueness claim, initial journal creation and recovery inventory must therefore share a state-directory-wide ownership lock.
