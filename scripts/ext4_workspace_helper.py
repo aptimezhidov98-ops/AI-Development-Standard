@@ -2204,7 +2204,7 @@ def format_image(
     image_fd = None
     try:
         parent_info = os.fstat(parent_fd)
-        if "parent_device" in expected or "parent_inode" in expected:
+        if "parent_device" in expected_image or "parent_inode" in expected_image:
             if (
                 expected.get("parent_device"), expected.get("parent_inode")
             ) != (parent_info.st_dev, parent_info.st_ino):
