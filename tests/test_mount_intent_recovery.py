@@ -152,7 +152,7 @@ class MountIntentRecoveryTests(unittest.TestCase):
             "namespace_capturer": lambda path: dict(self.namespace),
             "image_verifier": lambda path, expected: None,
             "loop_discoverer": lambda image_path, image_identity, dev_root, sysfs_root: self.attachment,
-            "loop_verifier": lambda attachment, expected: dict(self.loop_identity),
+            "loop_verifier": lambda attachment, expected, *args, **kwargs: dict(self.loop_identity),
             "workspace_verifier": lambda target, expected, mountinfo_path: dict(expected),
             "target_opener": lambda target, expected: (
                 100, 101, (expected["target_device"], expected["target_inode"])
@@ -247,7 +247,7 @@ class MountIntentRecoveryTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "loop"):
             self.run_recovery(
-                loop_verifier=lambda attachment, expected: dict(self.loop_identity, minor=99)
+                loop_verifier=lambda attachment, expected, *args, **kwargs: dict(self.loop_identity, minor=99)
             )
         self.assertEqual(self.mountinfo.read_text(encoding="utf-8"), "")
         self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "mount_intent")
