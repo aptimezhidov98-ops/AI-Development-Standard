@@ -142,7 +142,7 @@ def prepare_ext4_workspace(
 
         executable = watchdog_executable or sys.executable
         script = Path(watchdog_script or Path(__file__).with_name("watchdog_expiry.py")).resolve()
-        watchdog_arguments = ("--state-dir", str(state_dir), str(script))
+        watchdog_arguments = (str(script), "--state-dir", str(state_dir))
         with helper.lifecycle_session(state_dir, run_id) as session:
             lease_result = systemd_lease.arm_systemd_lease(
                 session,
