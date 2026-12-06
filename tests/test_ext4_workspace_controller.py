@@ -91,6 +91,8 @@ class ControllerHarness:
         return result
 
     def read_journal(self, *args):
+        if self.state is None:
+            raise FileNotFoundError("initial journal does not exist")
         return self.journal()
 
 
