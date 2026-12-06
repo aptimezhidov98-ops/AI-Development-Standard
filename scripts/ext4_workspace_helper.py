@@ -655,7 +655,10 @@ def _validate_identity(identity: dict, lifecycle_state: str, run_token: str, jou
                     raise ValueError("invalid or mismatched lease unit-pair identity")
         if lifecycle_state != "blocked":
             required_states = _CATEGORY_REQUIRED_STATES[category]
-            if lifecycle_state not in required_states and value is not None:
+            optional_intent_states = (
+                {"restore_displace_intent"} if category == "displaced" else set()
+            )
+            if lifecycle_state not in required_states | optional_intent_states and value is not None:
                 raise ValueError(f"{category} identity cannot be present before its observation state")
             if lifecycle_state in required_states and value is None:
                 raise ValueError(f"{category} identity is required in this lifecycle state")
