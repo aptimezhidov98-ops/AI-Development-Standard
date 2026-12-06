@@ -320,6 +320,7 @@ def read_cleanup_mount_witness_at(
         "lease": None,
         "snapshot": None,
         "displaced": None,
+        "candidate": None,
     }
     helper._validate_journal(synthetic)
     return read_witness_at(
