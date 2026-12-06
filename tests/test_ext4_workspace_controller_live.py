@@ -15,6 +15,7 @@ import unittest
 from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
 from scripts import recovery_freeze_snapshot
+from scripts import recovery_cleanup
 from scripts import recovery_inspection
 from scripts import recovery_remount
 from scripts import recovery_unmount_detach
@@ -221,6 +222,19 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         )
         self.assertIn(marker_text.strip(), recovered.stdout)
         helper.verify_image_identity(image, journal["identity"]["image"])
+
+        cleaned = recovery_cleanup.cleanup_recovery_artifacts(state_dir, run_id)
+        self.assertEqual(cleaned["state"], "complete")
+        self.assertFalse(displaced.exists())
+        self.assertFalse(image.exists())
+        self.assertFalse(
+            (state_dir / recovery_freeze_snapshot._manifest_name(run_id)).exists()
+        )
+        self.assertEqual(helper.read_journal(state_dir, run_id)["state"], "complete")
+        self.assertEqual(
+            (workspace / "controller-live-marker.txt").read_text(encoding="utf-8"),
+            marker_text,
+        )
         shutil.rmtree(root)
 
 
