@@ -418,7 +418,12 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             os.close(gate_write)
             gate_write = -1
 
-            outcomes = os.read(result_read, len(run_ids))
+            outcomes = b""
+            while len(outcomes) < len(run_ids):
+                chunk = os.read(result_read, len(run_ids) - len(outcomes))
+                if not chunk:
+                    break
+                outcomes += chunk
             self.assertEqual(len(outcomes), len(run_ids))
             for pid in children:
                 _, status = os.waitpid(pid, 0)
