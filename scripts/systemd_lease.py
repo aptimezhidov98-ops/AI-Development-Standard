@@ -858,9 +858,9 @@ def reconcile_systemd_lease_arm(
     else:
         raise ValueError("watchdog lease is only partially present; leaving durable arm intent")
 
-    # Keep the one-shot timer loaded after it fires so the watchdog can verify
-    # its exact trigger timestamp and service relationship on systemd versions
-    # that do not export trigger metadata in the service environment.
+    # Confirm the exact timer/service pair while it is still armed. After
+    # expiry systemd may garbage-collect the transient timer; the watchdog actor
+    # separately validates the protected service invocation in that state.
     observation = inspect_systemd_lease(
         lease, run_id, executable, argv,
         runner=runner, require_timer_only_start=True,
