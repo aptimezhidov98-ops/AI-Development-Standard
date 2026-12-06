@@ -186,7 +186,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 marker_dir = root / "candidate-marker"
                 marker_dir.mkdir(mode=0o700)
                 nobody = pwd.getpwnam("nobody")
-                marker_dir.chown(nobody.pw_uid, nobody.pw_gid)
+                os.chown(marker_dir, nobody.pw_uid, nobody.pw_gid)
                 marker_dir.chmod(0o700)
                 child_pid_file = marker_dir / "child.pid"
                 candidate_unit = candidate_scope_unit(run_id, run_token)
