@@ -213,3 +213,20 @@
 - Linux sandbox probe #47579907952 — SUCCESS; privileged probes, включая ext4 image cleanup и systemd timer/service integration, SUCCESS.
 
 **Открыто:** production watchdog expiry actor по-прежнему не реализован. Следующий шаг — связать timer-fire proof с durable `watchdog_expiry_intent`, candidate-scope quiescence и exact-generation ext4 unmount под одним `lifecycle_session` lock. Затем — штатный выход service и отдельная post-exit reconciliation. Quota остаётся выключенной.
+
+
+## Production watchdog expiry actor — подтверждение актуального состояния (2026-12-06)
+
+Запись выше «Watchdog timer-only activation guard» устарела как описание следующего этапа и должна читаться с учётом этого checkpoint. На code HEAD `45d2770d6fb58248632643453e39d7190a8534d1` реализован `scripts/watchdog_expiry.py` и внешний post-exit reconciler `scripts/watchdog_recovery.py`.
+
+Подтверждено кодом и тестами:
+- actor доказывает точный systemd timer/service invocation, PID и InvocationID;
+- сохраняет durable `watchdog_expiry_intent` до cleanup, останавливает только timer;
+- при наличии candidate identity quiesces и независимо проверяет exact candidate cgroup;
+- размонтирует только последнюю записанную mount generation и сохраняет backing image/journal;
+- завершает работу на `watchdog_lease_stop_intent`, не останавливая собственный service;
+- внешний reconciler после выхода service независимо проверяет timer/service inactivity и отсутствие pending jobs, затем переводит журнал в `recovery_required`.
+
+`tests/test_watchdog_expiry.py` покрывает порядок, arm race и отказные состояния. `tests/test_watchdog_expiry_live.py` выполняет privileged Ubuntu 24.04 integration с настоящими systemd timer/service, ext4 loop mount и candidate scope с detached descendant. Для actor checkpoint зафиксированы Linux probe #47627586169 и Validate standard #47627586163 — SUCCESS. На текущем PR HEAD `05889d750da61f3be4d2557086636434f8f945d7` оба workflow также завершились SUCCESS; последний commit изменял только этот статусный документ.
+
+**Следующий незавершённый этап:** recovery после `recovery_required` уже имеет read-only inspection и отдельный remount actor; требуется объединить их с durable freeze/write-barrier, verified snapshot, unmount/detach и atomic restore/publish. Полная crash-injection matrix, generic runner prepare/finalize integration и quota rollout остаются открытыми. Workspace quota не включать.
