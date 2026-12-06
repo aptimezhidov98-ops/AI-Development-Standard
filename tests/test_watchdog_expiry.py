@@ -1,12 +1,13 @@
 """Tests for the journal-bound production watchdog expiry actor."""
 
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from scripts import ext4_workspace_helper as journal
-from scripts import systemd_lease, watchdog_expiry
+from scripts import systemd_lease, watchdog_expiry, watchdog_recovery
 from scripts.candidate_scope import candidate_scope_unit
 
 
@@ -206,6 +207,105 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             self.assertEqual(result["journal"], before)
             self.assertTrue(result["service_exit_required"])
             self.assertEqual(self.events, [])
+
+    def _advance_to_watchdog_lease_stop_intent(self):
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            session.transition("lease_armed", "watchdog_expiry_intent")
+            session.transition("watchdog_expiry_intent", "watchdog_unmount_intent")
+            session.record_verified_unmount(
+                "watchdog_unmount_intent", "watchdog_unmounted"
+            )
+            session.transition("watchdog_unmounted", "watchdog_lease_stop_intent")
+
+    def _stopped_systemctl(self, *, active_unit=None, pending_jobs=""):
+        lease = systemd_lease.systemd_lease_identity(RUN_ID, TOKEN)
+
+        def runner(command, **kwargs):
+            if "show" in command:
+                unit = command[-1]
+                load_state = "not-found"
+                active_state = "inactive"
+                sub_state = "dead"
+                if unit == lease["timer_unit"]:
+                    output = "\n".join((
+                        f"Id={unit}",
+                        f"LoadState={load_state}",
+                        f"ActiveState={active_state}",
+                        f"SubState={sub_state}",
+                    ))
+                elif unit == lease["service_unit"]:
+                    if active_unit == "service":
+                        load_state = "loaded"
+                        active_state = "active"
+                        sub_state = "running"
+                    output = "\n".join((
+                        f"Id={unit}",
+                        f"LoadState={load_state}",
+                        f"ActiveState={active_state}",
+                        f"SubState={sub_state}",
+                        "ControlGroup=/system.slice/" + unit if load_state == "loaded" else "ControlGroup=",
+                    ))
+                else:
+                    raise AssertionError("unexpected systemd unit")
+                return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
+            if "list-jobs" in command:
+                return subprocess.CompletedProcess(
+                    command, 0, stdout=pending_jobs, stderr=""
+                )
+            raise AssertionError("post-exit reconciler must be read-only")
+
+        return runner
+
+    def test_external_reconciler_verifies_exit_twice_before_recovery_required(self):
+        self._advance_to_watchdog_lease_stop_intent()
+        runner = self._stopped_systemctl()
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            before = session.read()
+            result = watchdog_recovery.reconcile_watchdog_service_exit(
+                session, runner=runner
+            )
+            after = session.read()
+            self.assertEqual(result["state"], "recovery_required")
+            self.assertTrue(result["recovery_required"])
+            self.assertEqual(after["state"], "recovery_required")
+            self.assertEqual(after["revision"], before["revision"] + 2)
+
+    def test_external_reconciler_rejects_active_service_or_pending_job_without_advancing(self):
+        self._advance_to_watchdog_lease_stop_intent()
+        for runner in (
+            self._stopped_systemctl(active_unit="service"),
+            self._stopped_systemctl(
+                pending_jobs="41 " + systemd_lease.systemd_lease_identity(
+                    RUN_ID, TOKEN
+                )["timer_unit"] + " start waiting"
+            ),
+        ):
+            with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+                before = session.read()
+                with self.assertRaises(ValueError):
+                    watchdog_recovery.reconcile_watchdog_service_exit(
+                        session, runner=runner
+                    )
+                self.assertEqual(session.read(), before)
+
+    def test_external_reconciler_resumes_from_stopped_and_is_idempotent(self):
+        self._advance_to_watchdog_lease_stop_intent()
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            session.transition(
+                "watchdog_lease_stop_intent", "watchdog_lease_stopped"
+            )
+            stopped_revision = session.read()["revision"]
+            result = watchdog_recovery.reconcile_watchdog_service_exit(
+                session, runner=self._stopped_systemctl()
+            )
+            self.assertEqual(result["state"], "recovery_required")
+            recovered = session.read()
+            self.assertEqual(recovered["revision"], stopped_revision + 1)
+            repeated = watchdog_recovery.reconcile_watchdog_service_exit(
+                session, runner=self._stopped_systemctl()
+            )
+            self.assertEqual(repeated["state"], "recovery_required")
+            self.assertEqual(session.read(), recovered)
 
 
 if __name__ == "__main__":
