@@ -51,13 +51,13 @@ def _require_session(session) -> tuple[dict, str, str]:
     run_id = session._run_id
     if (
         not isinstance(journal, dict)
-        or journal.get("schema_version") != 7
+        or journal.get("schema_version") not in {7, 8}
         or journal.get("run_id") != run_id
         or not isinstance(journal.get("run_token"), str)
         or not isinstance(journal.get("identity"), dict)
         or not isinstance(journal["identity"].get("lease"), dict)
     ):
-        raise ValueError("watchdog expiry requires a complete schema-v7 lease journal")
+        raise ValueError("watchdog expiry requires a complete schema-v7/v8 lease journal")
     lease = systemd_lease.systemd_lease_identity(run_id, journal["run_token"])
     if journal["identity"]["lease"] != lease:
         raise ValueError("journal lease identity differs from the exact derived unit pair")
