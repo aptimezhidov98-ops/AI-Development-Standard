@@ -6,10 +6,11 @@
 ## Актуальная проверенная контрольная точка
 
 - PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
-- Последний проверенный **кодовый HEAD:** `68fdf29cafdb042e195d7ab3facc695a82381b13`. На нём Validate standard #47647299161 и Linux sandbox probe #47647299162 завершились SUCCESS.
-- Validate standard: **440 тестов успешно, 10 штатных пропусков**. Documentation validation и Windows finalization locking: SUCCESS. Linux privileged workflow: SUCCESS, включая реальные ext4/loop/systemd проверки.
+- Последний проверенный **кодовый HEAD:** `4ac073da6d53a1d8cb9a7ac4ef7c2c6c0eaa689a`. На нём Validate standard #47647299161 и Linux sandbox probe #47647299162 завершились SUCCESS.
+- Validate standard: **442 теста успешно, 10 штатных пропусков**. Documentation validation и Windows finalization locking: SUCCESS. Linux privileged workflow: SUCCESS, включая реальные ext4/loop/systemd проверки.
 - Реализованы отдельные schema-v8 actors для recovery inspection, remount, filesystem freeze/verified snapshot, exact-generation unmount/loop detach и atomic workspace restore/publication.
 - Новый actor `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()` завершает путь до `workspace_restored`: закрепляет исходный mountpoint inode в durable intent, атомарно перемещает пустой mountpoint в run-bound sibling, публикует проверенный snapshot no-replace rename, fsyncs parent и проверяет восстановленное дерево.
+- Два дополнительных POSIX process-crash теста запускают actor с реальным schema-v8 journal в дочернем процессе и завершают его через `os._exit` после каждого rename; родительский процесс повторно запускает actor и подтверждает восстановление без fake journal/session.
 - Privileged Ubuntu 24.04 live test выполняет полный recovery-путь: watchdog recovery → inspection → remount → ext4 freeze/snapshot/thaw → exact unmount/detach → atomic restore/publication. Проверяет marker, исходный пустой displaced mountpoint, отсутствие прежнего snapshot path и сохранение backing image.
 - Schema v8 остаётся без изменения формы журнала. Поле `identity.displaced` фиксирует исходный workspace target device/inode на durable `restore_displace_intent`; прежняя запись на `workspace_displaced` сохранена для совместимости.
 - Cross-run ownership: global lock берётся перед per-run lifecycle lock; journal inventory fail-closed; malformed/corrupt journal блокирует работу; служебный recovery manifest не считается journal.
