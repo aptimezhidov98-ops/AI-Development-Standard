@@ -97,8 +97,19 @@ def _mount_ext4_at_fd(source: str, target_fd: int) -> None:
             os.close(fs_fd)
 
 
-def _open_workspace_target(target: Path, workspace_identity: dict) -> tuple[int, int, tuple[int, int]]:
-    """Pin the workspace parent and mountpoint without following path symlinks."""
+def _open_workspace_target(
+    target: Path,
+    workspace_identity: dict,
+    *,
+    verify_target_identity: bool = True,
+) -> tuple[int, int, tuple[int, int]]:
+    """Pin the workspace parent and mountpoint without following path symlinks.
+
+    The recorded target inode identifies the underlying, unmounted directory.
+    After mounting, path lookup resolves to the mounted filesystem root, so
+    exact-generation unmount callers must rely on the pinned parent and verified
+    mount identity instead of comparing that root inode to the hidden directory.
+    """
     target = Path(target)
     if (
         not target.is_absolute()
@@ -125,7 +136,7 @@ def _open_workspace_target(target: Path, workspace_identity: dict) -> tuple[int,
         has_target_inode = "target_inode" in workspace_identity
         if has_target_device != has_target_inode:
             raise ValueError("workspace target identity is incomplete")
-        if has_target_device and (
+        if has_target_device and verify_target_identity and (
             (target_stat.st_dev, target_stat.st_ino)
             != (workspace_identity["target_device"], workspace_identity["target_inode"])
         ):
@@ -2671,7 +2682,7 @@ def unmount_exact(
     if mount["target"] != str(Path(target)):
         raise ValueError("refusing to unmount a different target")
     parent_fd, target_fd, _target_identity = _open_workspace_target(
-        Path(target), record["workspace"]
+        Path(target), record["workspace"], verify_target_identity=False
     )
     try:
         # Re-read mountinfo after pinning the directory. The mount ID and loop
