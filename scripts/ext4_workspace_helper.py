@@ -1227,7 +1227,7 @@ def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
         "loop": {"loop_attached"},
         "lease": {"lease_arm_intent", "lease_armed"},
         "snapshot": {"snapshot_verified", "recovery_snapshot_verified"},
-        "displaced": {"restore_displace_intent"},
+        "displaced": {"restore_displace_intent", "workspace_displaced"},
         "candidate": {"candidate_launch_intent"},
     }
     if set(updates) - set(allowed_stage):
