@@ -543,6 +543,21 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
         self.assertEqual(evidence["service"]["main_pid"], os.getpid())
         self.assertEqual(evidence["service"]["invocation_id"], "d" * 32)
 
+    def test_accepts_loaded_timer_when_systemd_does_not_expose_last_trigger(self):
+        runner = FakeSystemctl()
+        runner.service_state = "active"
+        runner.timer_state = "active"
+        runner.last_trigger_monotonic = "0"
+        with mock.patch.dict(os.environ, {}, clear=True):
+            evidence = systemd_lease.inspect_fired_watchdog_invocation(
+                LEASE, RUN_ID, EXECUTABLE, ARGV,
+                pid=os.getpid(), invocation_id="d" * 32,
+                timer_trigger_unit=None, timer_trigger_monotonic_usec=None,
+                runner=runner,
+            )
+        self.assertEqual(evidence["timer"]["active_state"], "active")
+        self.assertIsNone(evidence["timer"]["last_trigger_monotonic_usec"])
+
     def test_accepts_timer_garbage_collection_with_exact_service_invocation(self):
         runner = FakeSystemctl()
         runner.service_state = "active"
