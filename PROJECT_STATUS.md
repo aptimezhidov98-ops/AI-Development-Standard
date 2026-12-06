@@ -6,7 +6,7 @@
 ## Актуальная проверенная контрольная точка
 
 - PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
-- Последний проверенный **кодовый HEAD:** `4ac073da6d53a1d8cb9a7ac4ef7c2c6c0eaa689a`. На нём Validate standard #47647299161 и Linux sandbox probe #47647299162 завершились SUCCESS.
+- Последний проверенный **кодовый HEAD:** `4ac073da6d53a1d8cb9a7ac4ef7c2c6c0eaa689a`. На нём Validate standard #47648061257 и Linux sandbox probe #47648061288 завершились SUCCESS.
 - Validate standard: **442 теста успешно, 10 штатных пропусков**. Documentation validation и Windows finalization locking: SUCCESS. Linux privileged workflow: SUCCESS, включая реальные ext4/loop/systemd проверки.
 - Реализованы отдельные schema-v8 actors для recovery inspection, remount, filesystem freeze/verified snapshot, exact-generation unmount/loop detach и atomic workspace restore/publication.
 - Новый actor `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()` завершает путь до `workspace_restored`: закрепляет исходный mountpoint inode в durable intent, атомарно перемещает пустой mountpoint в run-bound sibling, публикует проверенный snapshot no-replace rename, fsyncs parent и проверяет восстановленное дерево.
@@ -22,8 +22,8 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Проверенный кодовый HEAD: `68fdf29cafdb042e195d7ab3facc695a82381b13`
-- CI: [Linux sandbox probe #47647299162](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47647299162) — SUCCESS; [Validate standard #47647299161](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47647299161) — SUCCESS.
+- Проверенный кодовый HEAD: `4ac073da6d53a1d8cb9a7ac4ef7c2c6c0eaa689a`
+- CI: [Linux sandbox probe #47648061288](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47648061288) — SUCCESS; [Validate standard #47648061257](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47648061257) — SUCCESS.
 - Документированные контрольные точки не заменяют новую проверку: перед следующим этапом сверить фактический HEAD, PR, изменённые файлы и CI.
 - `main` не изменялся.
 
