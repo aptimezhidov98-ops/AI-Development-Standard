@@ -3,11 +3,12 @@
 This module provides image creation, schema-v5/v6/v7/v8 lifecycle journals and a
 shared per-run lock, explicit loop-device allocation/verification, and
 explicit-device mount/unmount primitives. Schema-v7 systemd lease creation and
-reconciliation live in systemd_lease.py; the watchdog expiry actor is not yet
-wired to candidate quiescence and exact workspace unmount. Freeze/snapshot/restore,
-controller recovery orchestration, and crash-safe end-to-end recovery remain
-incomplete. Do not enable workspace quota or treat these helpers as
-production-ready until those stages and adversarial tests are implemented.
+reconciliation live in systemd_lease.py. The watchdog expiry, recovery inspection,
+and recovery remount actors are separate modules. Schema-v8 ext4 freeze and
+verified snapshot now live in recovery_freeze_snapshot.py. Recovery unmount/detach,
+restore/publish orchestration, the full crash-injection matrix, and crash-safe
+end-to-end recovery remain incomplete. Do not enable workspace quota or treat
+these helpers as production-ready until those stages and adversarial tests pass.
 """
 from __future__ import annotations
 
