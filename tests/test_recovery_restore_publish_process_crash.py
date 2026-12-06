@@ -192,6 +192,49 @@ class RecoveryRestorePublishProcessCrashTests(unittest.TestCase):
             journal["identity"]["workspace"]["target_inode"],
         )
 
+    def _crash_child_before_rename(self, crash_on_rename):
+        pid = os.fork()
+        if pid == 0:
+            rename_count = 0
+
+            def die_before_rename(source, destination, parent_fd):
+                nonlocal rename_count
+                rename_count += 1
+                if rename_count == crash_on_rename:
+                    os._exit(90 + crash_on_rename)
+                actor._rename_noreplace(source, destination, parent_fd)
+
+            try:
+                actor.restore_and_publish_recovery_workspace(
+                    self.state_dir,
+                    self.run_id,
+                    **self.dependencies(rename_noreplace=die_before_rename),
+                )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), 90 + crash_on_rename)
+
+    def test_process_exit_after_displace_intent_before_first_rename_retries(self):
+        self._crash_child_before_rename(1)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "restore_displace_intent")
+        self.assertTrue(self.workspace.is_dir())
+        self.assertFalse(actor._displaced_path(str(self.workspace), self.run_id).exists())
+        self.assertTrue(self.snapshot_path.is_dir())
+        self._retry_and_verify()
+
+    def test_process_exit_after_publish_intent_before_second_rename_retries(self):
+        self._crash_child_before_rename(2)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "restore_publish_intent")
+        self.assertFalse(self.workspace.exists())
+        self.assertTrue(actor._displaced_path(str(self.workspace), self.run_id).is_dir())
+        self.assertTrue(self.snapshot_path.is_dir())
+        self._retry_and_verify()
+
     def test_real_process_exit_after_first_rename_is_reconciled(self):
         self._crash_child_after_rename(1)
         journal = helper.read_journal(self.state_dir, self.run_id)
