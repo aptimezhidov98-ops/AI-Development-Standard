@@ -173,8 +173,21 @@ class ControllerHarness:
         return self.journal()
 
     @contextmanager
+    def ownership_lock(self, *args):
+        yield 123
+
+    @contextmanager
     def session(self, *args):
-        yield object()
+        yield self
+
+    def read(self):
+        return self.journal()
+
+    def verify_mount(self, *args, **kwargs):
+        self.calls.append("verify_mount")
+        if self.fail_at == "verify_mount":
+            raise ValueError("recorded mount verification failed")
+        return {"state": self.state, "mount": {"mount_id": "44"}}
 
     def arm_lease(self, session, executable, arguments, delay_seconds):
         self.calls.append("arm_lease")
@@ -208,7 +221,18 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             mock.patch.object(controller.helper, "verify_loop_attachment", side_effect=self.h.verify_loop),
             mock.patch.object(controller.helper, "mount_image_and_record", side_effect=self.h.mount),
             mock.patch.object(controller.helper, "lifecycle_session", side_effect=self.h.session),
+            mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=self.h.ownership_lock),
             mock.patch.object(controller.helper, "read_journal", side_effect=self.h.read_journal),
+            mock.patch.object(
+                controller.mount_intent_recovery,
+                "reconcile_initial_mount_intent",
+                side_effect=self.h.recover_mount,
+            ),
+            mock.patch.object(
+                controller.mount_intent_recovery,
+                "verify_recorded_initial_mount_at",
+                side_effect=self.h.verify_mount,
+            ),
             mock.patch.object(controller.systemd_lease, "arm_systemd_lease", side_effect=self.h.arm_lease),
         ]
         for patcher in self.patches:
@@ -231,7 +255,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             ["journal", "create_image", "image_created", "filesystem_format_intent",
              "format_image", "verify_image", "filesystem_formatted",
              "loop_attach_intent", "attach_loop", "verify_loop", "loop_attached",
-             "namespace_witness", "mount_intent", "mount", "arm_lease"],
+             "namespace_witness", "mount_intent", "mount", "verify_mount", "arm_lease"],
         )
         self.assertTrue(self.h.attachment.closed)
         self.assertEqual(self.h.lease_call, (
@@ -245,15 +269,10 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.h.state = "mount_intent"
         self.h.identity["image"] = {"device": 8, "inode": 99, "size": 64 * 1024 * 1024}
         self.h.identity["loop"] = self.h.attachment.journal_identity()
-        with mock.patch.object(
-            controller, "mount_intent_recovery",
-            mock.Mock(reconcile_initial_mount_intent=self.h.recover_mount),
-            create=True,
-        ):
-            result = self.prepare()
+        result = self.prepare()
 
         self.assertEqual(result["state"], "lease_armed")
-        self.assertEqual(self.h.calls, ["recover_mount", "arm_lease"])
+        self.assertEqual(self.h.calls, ["recover_mount", "verify_mount", "arm_lease"])
         self.assertEqual(self.h.identity["current_mount"], 1)
         self.assertNotIn("format_image", self.h.calls)
         self.assertNotIn("mount", self.h.calls)
@@ -263,15 +282,21 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.h.identity["image"] = {"device": 8, "inode": 99, "size": 64 * 1024 * 1024}
         self.h.identity["loop"] = self.h.attachment.journal_identity()
         self.h.fail_at = "recover_mount"
-        with mock.patch.object(
-            controller, "mount_intent_recovery",
-            mock.Mock(reconcile_initial_mount_intent=self.h.recover_mount),
-            create=True,
-        ):
-            with self.assertRaisesRegex(ValueError, "mount namespace recovery is ambiguous"):
-                self.prepare()
+        with self.assertRaisesRegex(ValueError, "mount namespace recovery is ambiguous"):
+            self.prepare()
         self.assertEqual(self.h.calls, ["recover_mount"])
         self.assertNotIn("arm_lease", self.h.calls)
+
+    def test_recorded_mount_verification_failure_never_arms_watchdog(self):
+        self.h.state = "mounted"
+        self.h.identity["image"] = {"device": 8, "inode": 99, "size": 64 * 1024 * 1024}
+        self.h.identity["loop"] = self.h.attachment.journal_identity()
+        self.h.fail_at = "verify_mount"
+        with self.assertRaisesRegex(ValueError, "recorded mount verification failed"):
+            self.prepare()
+        self.assertEqual(self.h.calls, ["verify_mount"])
+        self.assertNotIn("arm_lease", self.h.calls)
+        self.assertNotIn("reconcile_lease", self.h.calls)
 
     def test_existing_mounted_state_arms_lease_without_repeating_mount(self):
         self.h.state = "mounted"
@@ -279,7 +304,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.h.identity["loop"] = self.h.attachment.journal_identity()
         result = self.prepare()
         self.assertEqual(result["state"], "lease_armed")
-        self.assertEqual(self.h.calls, ["arm_lease"])
+        self.assertEqual(self.h.calls, ["verify_mount", "arm_lease"])
         self.assertNotIn("mount", self.h.calls)
         self.assertNotIn("attach_loop", self.h.calls)
 
@@ -298,7 +323,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         ):
             result = self.prepare()
         self.assertEqual(result["state"], "lease_armed")
-        self.assertEqual(self.h.calls, ["reconcile_lease"])
+        self.assertEqual(self.h.calls, ["verify_mount", "reconcile_lease"])
         self.assertNotIn("arm_lease", self.h.calls)
         self.assertNotIn("mount", self.h.calls)
 
@@ -322,7 +347,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         ):
             result = self.prepare()
         self.assertEqual(result["state"], "lease_armed")
-        self.assertEqual(self.h.calls, ["inspect_lease"])
+        self.assertEqual(self.h.calls, ["verify_mount", "inspect_lease"])
         self.assertEqual(self.h.journal(), before)
         self.assertNotIn("arm_lease", self.h.calls)
         self.assertNotIn("reconcile_lease", self.h.calls)
