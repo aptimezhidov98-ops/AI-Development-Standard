@@ -56,6 +56,52 @@ def _preflight_paths(state_dir: Path, workspace: Path, image: Path) -> None:
         raise ValueError("state directory path cannot contain whitespace in the watchdog command")
 
 
+def _validate_watchdog_command_paths(
+    state_dir: Path, executable: str | None, script: Path | None
+) -> tuple[str, Path]:
+    """Reject an unusable systemd command before creating storage side effects."""
+    executable = executable or sys.executable
+    if (
+        not isinstance(executable, str)
+        or not executable.startswith("/")
+        or executable != os.path.normpath(executable)
+        or any(character.isspace() for character in executable)
+        or ";" in executable
+        or chr(0) in executable
+    ):
+        raise ValueError("watchdog executable must be a canonical absolute single-token path")
+    resolved_executable = os.path.realpath(executable)
+    if (
+        any(character.isspace() for character in resolved_executable)
+        or ";" in resolved_executable
+        or chr(0) in resolved_executable
+        or not os.path.isfile(resolved_executable)
+        or not os.access(resolved_executable, os.X_OK)
+    ):
+        raise ValueError("watchdog executable is not a usable installed executable")
+
+    script_path = Path(
+        script or Path(__file__).with_name("watchdog_expiry.py")
+    ).resolve()
+    script_text = str(script_path)
+    if (
+        not script_path.is_absolute()
+        or any(character.isspace() for character in script_text)
+        or ";" in script_text
+        or chr(0) in script_text
+        or not script_path.is_file()
+    ):
+        raise ValueError("watchdog script must be an existing canonical single-token path")
+    state_text = str(state_dir)
+    if (
+        any(character.isspace() for character in state_text)
+        or ";" in state_text
+        or chr(0) in state_text
+    ):
+        raise ValueError("state directory path is not safe for the watchdog command")
+    return executable, script_path
+
+
 def prepare_ext4_workspace(
     state_dir: Path,
     run_id: str,
@@ -78,6 +124,9 @@ def prepare_ext4_workspace(
     workspace = Path(workspace)
     image = Path(image)
     _preflight_paths(state_dir, workspace, image)
+    executable, script = _validate_watchdog_command_paths(
+        state_dir, watchdog_executable, watchdog_script
+    )
 
     # The constructor takes the global ownership lock internally. Do not hold
     # it here: its lock is non-reentrant and must precede the per-run lock.
@@ -140,8 +189,6 @@ def prepare_ext4_workspace(
         if journal.get("state") != "mounted":
             raise RuntimeError("mount was not independently observed and journaled")
 
-        executable = watchdog_executable or sys.executable
-        script = Path(watchdog_script or Path(__file__).with_name("watchdog_expiry.py")).resolve()
         watchdog_arguments = (str(script), "--state-dir", str(state_dir))
         with helper.lifecycle_session(state_dir, run_id) as session:
             lease_result = systemd_lease.arm_systemd_lease(
