@@ -851,7 +851,6 @@ def _open_run_lock(dir_fd: int, run_id: str) -> int:
     return fd
 
 
-@contextmanager
 def _open_workspace_ownership_lock(dir_fd: int) -> int:
     """Open the stable state-directory-wide lock used for workspace reservations."""
     name = ".workspace-ownership.lock"
