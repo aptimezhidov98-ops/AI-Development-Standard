@@ -402,7 +402,6 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 elif scenario == "workspace_aliases_image_path":
                     candidate["identity"]["workspace"]["path"] = owner["identity"]["image"]["path"]
                 elif scenario == "workspace_aliases_image_inode":
-                    owner["identity"]["image"].update({"device": 8, "inode": 7331, "size": 67108864})
                     candidate["identity"]["workspace"].update({"target_device": 8, "target_inode": 7331})
                 elif scenario == "same_directory_entry_through_parent_alias":
                     candidate["identity"]["workspace"]["path"] = "/mnt/alias/run.img"
@@ -410,6 +409,13 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                     candidate["identity"]["workspace"]["parent_inode"] = owner["identity"]["image"]["parent_inode"]
 
                 helper.write_journal(state_dir, owner_id, owner)
+                if scenario == "workspace_aliases_image_inode":
+                    with helper.lifecycle_session(state_dir, owner_id) as session:
+                        session.transition(
+                            "image_create_intent",
+                            "image_created",
+                            {"image": {"device": 8, "inode": 7331, "size": 67108864}},
+                        )
                 with self.assertRaisesRegex(ValueError, "already reserved by another run"):
                     helper.write_journal(state_dir, candidate_id, candidate)
                 self.assertFalse(helper.journal_path(state_dir, candidate_id).exists())
