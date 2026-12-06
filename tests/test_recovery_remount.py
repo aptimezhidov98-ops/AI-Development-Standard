@@ -199,7 +199,9 @@ class RecoveryRemountTests(unittest.TestCase):
         self.assertEqual(journal["identity"]["mount_history"][-1]["mount_id"], new_mount["mount_id"])
 
     def test_mount_conflict_prevents_mount_and_keeps_inspected_state(self):
+        loop_opener = mock.Mock(side_effect=AssertionError("loop must not be opened before mount absence is proven"))
         dependencies, loop, mount_calls, _, _ = self.dependencies(
+            loop_opener=loop_opener,
             mount_absence_verifier=mock.Mock(
                 side_effect=ValueError("unexpected mount at workspace target")
             )
@@ -209,7 +211,8 @@ class RecoveryRemountTests(unittest.TestCase):
                 self.state_dir, self.run_id, **dependencies
             )
         self.assertEqual(mount_calls, [])
-        self.assertTrue(loop.closed)
+        self.assertFalse(loop.closed)
+        loop_opener.assert_not_called()
         self.assertEqual(
             helper.read_journal(self.state_dir, self.run_id)["state"],
             "recovery_inspected",
