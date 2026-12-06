@@ -29,6 +29,7 @@ class ControllerHarness:
                 "parent_inode": 10, "target_device": 8, "target_inode": 11,
             },
             "image": None, "loop": None, "lease": None,
+            "mount_history": [], "current_mount": None,
         }
         self.revision = 0
         self.calls = []
@@ -86,6 +87,42 @@ class ControllerHarness:
         self.state = "loop_attached"
         self.identity["loop"] = self.attachment.journal_identity()
         return self.attachment, self.journal()
+
+    def recover_mount(self, *args, **kwargs):
+        self.calls.append("recover_mount")
+        if self.fail_at == "recover_mount":
+            raise ValueError("mount namespace recovery is ambiguous")
+        self.state = "mounted"
+        self.revision += 1
+        self.identity["mount_history"] = [{
+            "generation": 1, "mount_id": "44",
+        }]
+        self.identity["current_mount"] = 1
+        return {
+            "state": "mounted",
+            "mount_generation": 1,
+            "journal": self.journal(),
+        }
+
+    def reconcile_lease(self, session, executable, arguments, delay_seconds=3600):
+        self.calls.append("reconcile_lease")
+        if self.fail_at == "reconcile_lease":
+            raise ValueError("lease pair is ambiguous")
+        self.state = "lease_armed"
+        self.revision += 1
+        return {"journal": self.journal(), "observation": self.lease_observation()}
+
+    def inspect_lease(self, *args, **kwargs):
+        self.calls.append("inspect_lease")
+        return self.lease_observation()
+
+    @staticmethod
+    def lease_observation(timer_state="active", service_state="inactive"):
+        return {
+            "timer": {"active_state": timer_state},
+            "service": {"active_state": service_state},
+            "pending_jobs": [],
+        }
 
     def resume_format(self, *args):
         self.calls.append("resume_format")
@@ -203,6 +240,109 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             3600,
         ))
         self.assertNotIn("launch_agent", self.h.calls)
+
+    def test_mount_intent_uses_exact_namespace_recovery_before_arming_lease(self):
+        self.h.state = "mount_intent"
+        self.h.identity["image"] = {"device": 8, "inode": 99, "size": 64 * 1024 * 1024}
+        self.h.identity["loop"] = self.h.attachment.journal_identity()
+        with mock.patch.object(
+            controller, "mount_intent_recovery",
+            mock.Mock(reconcile_initial_mount_intent=self.h.recover_mount),
+            create=True,
+        ):
+            result = self.prepare()
+
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls, ["recover_mount", "arm_lease"])
+        self.assertEqual(self.h.identity["current_mount"], 1)
+        self.assertNotIn("format_image", self.h.calls)
+        self.assertNotIn("mount", self.h.calls)
+
+    def test_mount_recovery_failure_never_arms_watchdog(self):
+        self.h.state = "mount_intent"
+        self.h.identity["image"] = {"device": 8, "inode": 99, "size": 64 * 1024 * 1024}
+        self.h.identity["loop"] = self.h.attachment.journal_identity()
+        self.h.fail_at = "recover_mount"
+        with mock.patch.object(
+            controller, "mount_intent_recovery",
+            mock.Mock(reconcile_initial_mount_intent=self.h.recover_mount),
+            create=True,
+        ):
+            with self.assertRaisesRegex(ValueError, "mount namespace recovery is ambiguous"):
+                self.prepare()
+        self.assertEqual(self.h.calls, ["recover_mount"])
+        self.assertNotIn("arm_lease", self.h.calls)
+
+    def test_existing_mounted_state_arms_lease_without_repeating_mount(self):
+        self.h.state = "mounted"
+        self.h.identity["image"] = {"device": 8, "inode": 99, "size": 64 * 1024 * 1024}
+        self.h.identity["loop"] = self.h.attachment.journal_identity()
+        result = self.prepare()
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls, ["arm_lease"])
+        self.assertNotIn("mount", self.h.calls)
+        self.assertNotIn("attach_loop", self.h.calls)
+
+    def test_existing_lease_arm_intent_reconciles_the_recorded_pair(self):
+        self.h.state = "lease_arm_intent"
+        self.h.identity["lease"] = {"timer_unit": "timer", "service_unit": "service"}
+        with mock.patch.object(
+            controller.systemd_lease, "reconcile_systemd_lease_arm",
+            side_effect=self.h.reconcile_lease,
+        ):
+            result = self.prepare()
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls, ["reconcile_lease"])
+        self.assertNotIn("arm_lease", self.h.calls)
+        self.assertNotIn("mount", self.h.calls)
+
+    def test_existing_lease_armed_state_is_read_only_inspected(self):
+        self.h.state = "lease_armed"
+        self.h.identity["lease"] = {"timer_unit": "timer", "service_unit": "service"}
+        before = self.h.journal()
+        with (
+            mock.patch.object(
+                controller.systemd_lease, "systemd_lease_identity",
+                return_value=self.h.identity["lease"],
+            ),
+            mock.patch.object(
+                controller.systemd_lease, "_watchdog_command",
+                return_value=("/usr/bin/python3", ["python3", "watchdog"]),
+            ),
+            mock.patch.object(
+                controller.systemd_lease, "inspect_systemd_lease",
+                side_effect=self.h.inspect_lease,
+            ),
+        ):
+            result = self.prepare()
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls, ["inspect_lease"])
+        self.assertEqual(self.h.journal(), before)
+        self.assertNotIn("arm_lease", self.h.calls)
+        self.assertNotIn("reconcile_lease", self.h.calls)
+
+    def test_existing_lease_armed_state_rejects_inactive_timer_without_mutation(self):
+        self.h.state = "lease_armed"
+        self.h.identity["lease"] = {"timer_unit": "timer", "service_unit": "service"}
+        before = self.h.journal()
+        with (
+            mock.patch.object(
+                controller.systemd_lease, "systemd_lease_identity",
+                return_value=self.h.identity["lease"],
+            ),
+            mock.patch.object(
+                controller.systemd_lease, "_watchdog_command",
+                return_value=("/usr/bin/python3", ["python3", "watchdog"]),
+            ),
+            mock.patch.object(
+                controller.systemd_lease, "inspect_systemd_lease",
+                return_value=self.h.lease_observation(timer_state="inactive"),
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "not in the exact armed state"):
+                self.prepare()
+        self.assertEqual(self.h.journal(), before)
+        self.assertNotIn("arm_lease", self.h.calls)
 
     def test_namespace_witness_failure_stops_before_mount_intent_or_mount(self):
         self.h.fail_at = "namespace_witness"
