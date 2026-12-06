@@ -194,6 +194,70 @@ def read_witness_at(
         os.close(fd)
 
 
+def read_initial_mount_witness_at(
+    state_dir_fd: int,
+    journal: dict,
+    namespace_identity: dict,
+) -> dict | None:
+    """Revalidate the original pre-mount witness after generation one is journaled.
+
+    The witness remains bound to the revision that entered mount_intent. Later
+    mounted/lease revisions are projected back to that exact boundary only
+    after proving the journal still contains precisely generation one.
+    """
+    if not isinstance(journal, dict):
+        raise ValueError("initial mount witness requires a durable schema-v8 journal")
+    state = journal.get("state")
+    offsets = {"mounted": 0, "lease_arm_intent": 1, "lease_armed": 2}
+    if state not in offsets:
+        raise ValueError("initial mount witness is only verifiable before watchdog expiry")
+    helper._validate_journal(journal)
+    identity = journal.get("identity")
+    if not isinstance(identity, dict):
+        raise ValueError("initial mount witness journal identity is missing")
+    history = identity.get("mount_history")
+    workspace = identity.get("workspace")
+    image = identity.get("image")
+    loop = identity.get("loop")
+    if (
+        not isinstance(history, list)
+        or len(history) != 1
+        or not isinstance(history[0], dict)
+        or history[0].get("generation") != 1
+        or identity.get("current_mount") != 1
+        or not isinstance(workspace, dict)
+        or not isinstance(image, dict)
+        or not isinstance(loop, dict)
+    ):
+        raise ValueError("initial mount witness requires exactly mount generation one")
+    generation = history[0]
+    observed_revision = generation.get("observed_revision")
+    if (
+        type(observed_revision) is not int
+        or observed_revision <= 0
+        or observed_revision != journal["revision"] - offsets[state]
+        or generation.get("target") != workspace.get("path")
+        or generation.get("filesystem") != "ext4"
+        or generation.get("source") != loop.get("path")
+        or generation.get("major") != loop.get("major")
+        or generation.get("minor") != loop.get("minor")
+        or type(generation.get("mount_namespace_device")) is not int
+        or type(generation.get("mount_namespace_inode")) is not int
+        or generation.get("mount_namespace_inode", 0) <= 0
+    ):
+        raise ValueError("initial mount generation or revision differs from its durable witness boundary")
+
+    synthetic = dict(journal)
+    synthetic["state"] = "mount_intent"
+    synthetic["revision"] = observed_revision - 1
+    synthetic_identity = dict(identity)
+    synthetic_identity["mount_history"] = []
+    synthetic_identity["current_mount"] = None
+    synthetic_identity["lease"] = None
+    synthetic["identity"] = synthetic_identity
+    return read_witness_at(state_dir_fd, synthetic, namespace_identity)
+
+
 def publish_witness_at(
     state_dir_fd: int,
     journal: dict,
