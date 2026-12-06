@@ -2206,7 +2206,7 @@ def format_image(
         parent_info = os.fstat(parent_fd)
         if "parent_device" in expected_image or "parent_inode" in expected_image:
             if (
-                expected.get("parent_device"), expected.get("parent_inode")
+                expected_image.get("parent_device"), expected_image.get("parent_inode")
             ) != (parent_info.st_dev, parent_info.st_ino):
                 raise ValueError("backing image parent directory identity changed before formatting")
         image_fd = os.open(
