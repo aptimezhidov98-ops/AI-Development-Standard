@@ -1750,6 +1750,22 @@ def image_identity(image: Path) -> dict:
 
 
 def verify_image_identity(image: Path, expected: dict) -> None:
+    has_parent_device = "parent_device" in expected
+    has_parent_inode = "parent_inode" in expected
+    if has_parent_device != has_parent_inode:
+        raise ValueError("backing image parent identity is incomplete")
+    if has_parent_device:
+        if not _is_int(expected["parent_device"]) or not _is_int(expected["parent_inode"]):
+            raise ValueError("backing image parent identity is invalid")
+        parent_fd = _open_directory_path(Path(image).parent)
+        try:
+            parent_stat = os.fstat(parent_fd)
+            if (parent_stat.st_dev, parent_stat.st_ino) != (
+                expected["parent_device"], expected["parent_inode"]
+            ):
+                raise ValueError("backing image parent directory identity changed")
+        finally:
+            os.close(parent_fd)
     actual = image_identity(image)
     if any(actual.get(key) != expected.get(key) for key in ("device", "inode", "size")):
         raise ValueError("backing image identity changed")
