@@ -285,10 +285,11 @@ def inspect_fired_watchdog_invocation(
     systemd may garbage-collect a transient timer after it fires. If the timer
     remains queryable, its exact identity and trigger relationship are checked;
     a nonzero LastTrigger timestamp is corroborating evidence when available.
+    If it remains loaded, systemd may omit transient-unit relationship and
+    fragment metadata after elapse; any metadata it does expose must match.
     If it has been unloaded, the exact active service invocation is still
-    checked, including RefuseManualStart=yes: systemd must have activated this
-    unique service through a dependency rather than a manual start. Trigger
-    environment variables are also best-effort and are not required.
+    checked, including RefuseManualStart=yes: the unique service cannot be
+    manually started. Trigger environment variables are best-effort.
     """
     timer_unit, service_unit, _run_token = _validate_request(
         lease, run_id, expected_executable, expected_argv
@@ -366,8 +367,11 @@ def inspect_fired_watchdog_invocation(
         if (
             timer["ActiveState"] not in {"active", "inactive"}
             or not timer["SubState"]
-            or timer["Triggers"] != service_unit
-            or not timer["FragmentPath"].startswith("/")
+            or timer["Triggers"] not in {"", service_unit}
+            or (
+                timer["FragmentPath"] != ""
+                and not timer["FragmentPath"].startswith("/")
+            )
             or (
                 observed_trigger not in {"", "0"}
                 and not observed_trigger.isdecimal()
@@ -394,10 +398,7 @@ def inspect_fired_watchdog_invocation(
         service["Id"] != service_unit
         or service["LoadState"] != "loaded"
         or service["ActiveState"] != "active"
-        or (
-            service["TriggeredBy"] != timer_unit
-            if timer_loaded else service["TriggeredBy"] not in {"", timer_unit}
-        )
+        or service["TriggeredBy"] not in {"", timer_unit}
         or not service["FragmentPath"].startswith("/")
         or service["User"] not in {"", "root", "0"}
         or service["Group"] not in {"", "root", "0"}
