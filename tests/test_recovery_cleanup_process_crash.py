@@ -161,7 +161,7 @@ class RecoveryCleanupProcessCrashTests(unittest.TestCase):
                         if name == self.image.name:
                             os._exit(93)
                     kwargs["unlink_fn"] = unlink_fn
-                        elif point == "after_manifest_unlink":
+                elif point == "after_manifest_unlink":
                     manifest_name = recovery_freeze_snapshot._manifest_name(self.run_id)
                     def unlink_fn(name, *, dir_fd):
                         os.unlink(name, dir_fd=dir_fd)
