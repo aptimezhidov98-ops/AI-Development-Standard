@@ -55,6 +55,18 @@ class ControllerHarness:
             raise RuntimeError("injected image failure")
         return {"device": 8, "inode": 99, "size": 64 * 1024 * 1024}
 
+    def resume_image(self, *args):
+        self.calls.append("resume_image")
+        if self.state != "image_create_intent":
+            raise AssertionError(f"expected image_create_intent, found {self.state}")
+        if self.fail_at == "resume_image":
+            raise ValueError("preserving ambiguous artifact")
+        self.state = "image_created"
+        self.identity["image"] = {
+            "device": 8, "inode": 99, "size": 64 * 1024 * 1024,
+        }
+        return self.journal()
+
     def format_image(self, *args):
         self.calls.append("format_image")
         if self.fail_at == "format_image":
@@ -103,6 +115,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             mock.patch.object(controller, "_preflight_paths"),
             mock.patch.object(controller.helper, "create_initial_workspace_journal", side_effect=self.h.create_journal),
             mock.patch.object(controller.helper, "create_sparse_image", side_effect=self.h.create_image),
+            mock.patch.object(controller.helper, "resume_initial_image_creation", side_effect=self.h.resume_image),
             mock.patch.object(controller.helper, "transition_journal", side_effect=self.h.transition),
             mock.patch.object(controller.helper, "format_image", side_effect=self.h.format_image),
             mock.patch.object(controller.helper, "verify_formatted_image", side_effect=self.h.verify_image),
@@ -142,6 +155,26 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             3600,
         ))
         self.assertNotIn("launch_agent", self.h.calls)
+
+    def test_existing_initial_intent_resumes_before_formatting(self):
+        self.h.state = "image_create_intent"
+        result = self.prepare()
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls[:3], ["resume_image", "filesystem_format_intent", "format_image"])
+        self.assertNotIn("journal", self.h.calls)
+        self.assertNotIn("create_image", self.h.calls)
+        self.assertEqual(self.h.identity["image"]["inode"], 99)
+
+    def test_ambiguous_existing_image_fails_closed_before_format_or_mount(self):
+        self.h.state = "image_create_intent"
+        self.h.fail_at = "resume_image"
+        with self.assertRaisesRegex(ValueError, "preserving ambiguous artifact"):
+            self.prepare()
+        self.assertEqual(self.h.state, "image_create_intent")
+        self.assertEqual(self.h.calls, ["resume_image"])
+        self.assertNotIn("format_image", self.h.calls)
+        self.assertNotIn("mount", self.h.calls)
+        self.assertNotIn("arm_lease", self.h.calls)
 
     def test_invalid_watchdog_path_is_rejected_before_journal_or_storage_side_effects(self):
         with self.assertRaisesRegex(ValueError, "single-token path"):
