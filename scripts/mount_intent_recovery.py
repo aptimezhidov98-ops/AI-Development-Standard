@@ -143,141 +143,114 @@ def reconcile_initial_mount_intent(
     attachment = None
     parent_fd = None
     target_fd = None
-    with ext4_workspace_helper.workspace_ownership_lock(state_dir) as ownership_dir_fd:
-        with ext4_workspace_helper.lifecycle_session(state_dir, run_id) as session:
-            journal = session.read()
-            if journal.get("schema_version") != 8 or journal.get("run_id") != run_id:
-                raise ValueError("initial mount recovery requires the exact schema-v8 run journal")
-            if journal.get("state") != "mount_intent":
-                raise ValueError("journal is not at the initial mount_intent recovery boundary")
-
-            identity = journal.get("identity")
-            if not isinstance(identity, dict):
-                raise ValueError("mount-intent journal identity is missing")
-            workspace_identity = identity.get("workspace")
-            image_identity = identity.get("image")
-            loop_identity = identity.get("loop")
-            if (
-                not isinstance(workspace_identity, dict)
-                or not isinstance(image_identity, dict)
-                or not isinstance(loop_identity, dict)
-                or identity.get("mount_history") != []
-                or identity.get("current_mount") is not None
-            ):
-                raise ValueError("mount-intent journal lacks exact initial workspace, image, or loop identity")
-            if (
-                workspace_identity.get("path") != str(workspace)
-                or image_identity.get("path") != str(image)
-                or image_identity.get("byte_limit") != byte_limit
-                or image_identity.get("inode_limit") != inode_limit
-            ):
-                raise ValueError("requested workspace/image limits differ from the durable journal")
-
-            ext4_workspace_helper.assert_workspace_unowned(
-                ownership_dir_fd,
-                run_id,
-                workspace_identity["path"],
-                image_identity["path"],
-                workspace_identity,
-                image_identity,
-            )
-
-            # The mountinfo read below is authoritative only after this exact
-            # process has proved it is still in the namespace persisted pre-mount.
-            namespace = namespace_capturer(namespace_path)
-            if not isinstance(namespace, dict) or set(namespace) != {"device", "inode"}:
-                raise ValueError("current mount namespace identity is unavailable")
-            witness = witness_reader(ownership_dir_fd, journal, namespace)
-            if witness is None:
-                raise ValueError(
-                    "mount_intent has no durable namespace witness; operator review required"
-                )
-            if (
-                witness.get("namespace_device") != namespace["device"]
-                or witness.get("namespace_inode") != namespace["inode"]
-            ):
-                raise ValueError("current process is not in the witnessed mount namespace")
-
-            _verify_workspace_parent_identity(workspace_identity)
-            image_verifier(image, image_identity)
-
-            mountinfo = mountinfo_reader(mountinfo_path)
-            records = _target_mount_records(mountinfo, str(workspace))
-            if len(records) > 1:
-                raise ValueError("multiple or duplicate mounts occupy the exact workspace target")
-            already_mounted = bool(records)
-            if already_mounted:
-                _validate_mount_record(records[0], str(workspace), loop_identity)
-            else:
-                # The underlying target inode is visible only while vacant.
-                # When occupied, its original identity is bound by the durable
-                # pre-mount witness and the exact mount record in that namespace.
-                observed_workspace = workspace_verifier(
-                    workspace, workspace_identity, mountinfo_path
-                )
-                if observed_workspace != workspace_identity:
-                    raise ValueError("workspace target identity differs from the durable journal")
-
-            image_verifier(image, image_identity)
-            attachment = loop_discoverer(
-                image,
-                {
-                    "device": image_identity["device"],
-                    "inode": image_identity["inode"],
-                    "size": image_identity["size"],
-                },
-                dev_root,
-                sysfs_root,
-            )
-            observed_loop = loop_verifier(
-                attachment,
-                {
-                    "device": image_identity["device"],
-                    "inode": image_identity["inode"],
-                    "size": image_identity["size"],
-                },
-                sysfs_root,
-            )
-            if observed_loop != loop_identity or attachment.journal_identity() != loop_identity:
-                raise ValueError("unique live loop attachment differs from the exact journal identity")
-
-            expected_mount = {
-                "target": str(workspace),
-                "filesystem": "ext4",
-                "source": loop_identity["path"],
-                "major": loop_identity["major"],
-                "minor": loop_identity["minor"],
-            }
-
-            if already_mounted:
-                observation = mount_observer(
-                    workspace,
-                    loop_identity,
-                    mountinfo_path=mountinfo_path,
-                    namespace_path=namespace_path,
-                )
-                _validate_observation(observation, expected_mount, witness)
-                if any(observation.get(key) != records[0].get(key) for key in (
-                    "mount_id", "target", "filesystem", "source", "major", "minor"
-                )):
-                    raise ValueError("mountinfo changed during exact-namespace mount adoption")
-            else:
-                parent_fd, target_fd, target_identity = target_opener(
-                    workspace, workspace_identity
-                )
-                if target_identity != (
-                    workspace_identity["target_device"], workspace_identity["target_inode"]
+    try:
+        with ext4_workspace_helper.workspace_ownership_lock(state_dir) as ownership_dir_fd:
+            with ext4_workspace_helper.lifecycle_session(state_dir, run_id) as session:
+                journal = session.read()
+                if journal.get("schema_version") != 8 or journal.get("run_id") != run_id:
+                    raise ValueError("initial mount recovery requires the exact schema-v8 run journal")
+                if journal.get("state") != "mount_intent":
+                    raise ValueError("journal is not at the initial mount_intent recovery boundary")
+    
+                identity = journal.get("identity")
+                if not isinstance(identity, dict):
+                    raise ValueError("mount-intent journal identity is missing")
+                workspace_identity = identity.get("workspace")
+                image_identity = identity.get("image")
+                loop_identity = identity.get("loop")
+                if (
+                    not isinstance(workspace_identity, dict)
+                    or not isinstance(image_identity, dict)
+                    or not isinstance(loop_identity, dict)
+                    or identity.get("mount_history") != []
+                    or identity.get("current_mount") is not None
                 ):
-                    raise ValueError("pinned workspace target identity differs from the durable journal")
-                # Close the observation-to-side-effect race as far as the
-                # kernel interface permits: re-read exact target occupancy
-                # immediately before mounting through the pinned target fd.
-                if _target_mount_records(
-                    mountinfo_reader(mountinfo_path), str(workspace)
+                    raise ValueError("mount-intent journal lacks exact initial workspace, image, or loop identity")
+                if (
+                    workspace_identity.get("path") != str(workspace)
+                    or image_identity.get("path") != str(image)
+                    or image_identity.get("byte_limit") != byte_limit
+                    or image_identity.get("inode_limit") != inode_limit
                 ):
-                    raise ValueError("workspace target became occupied before the retry mount")
-                mount_operation(loop_identity["path"], target_fd)
-                try:
+                    raise ValueError("requested workspace/image limits differ from the durable journal")
+    
+                ext4_workspace_helper.assert_workspace_unowned(
+                    ownership_dir_fd,
+                    run_id,
+                    workspace_identity["path"],
+                    image_identity["path"],
+                    workspace_identity,
+                    image_identity,
+                )
+    
+                # The mountinfo read below is authoritative only after this exact
+                # process has proved it is still in the namespace persisted pre-mount.
+                namespace = namespace_capturer(namespace_path)
+                if not isinstance(namespace, dict) or set(namespace) != {"device", "inode"}:
+                    raise ValueError("current mount namespace identity is unavailable")
+                witness = witness_reader(ownership_dir_fd, journal, namespace)
+                if witness is None:
+                    raise ValueError(
+                        "mount_intent has no durable namespace witness; operator review required"
+                    )
+                if (
+                    witness.get("namespace_device") != namespace["device"]
+                    or witness.get("namespace_inode") != namespace["inode"]
+                ):
+                    raise ValueError("current process is not in the witnessed mount namespace")
+    
+                _verify_workspace_parent_identity(workspace_identity)
+                image_verifier(image, image_identity)
+    
+                mountinfo = mountinfo_reader(mountinfo_path)
+                records = _target_mount_records(mountinfo, str(workspace))
+                if len(records) > 1:
+                    raise ValueError("multiple or duplicate mounts occupy the exact workspace target")
+                already_mounted = bool(records)
+                if already_mounted:
+                    _validate_mount_record(records[0], str(workspace), loop_identity)
+                else:
+                    # The underlying target inode is visible only while vacant.
+                    # When occupied, its original identity is bound by the durable
+                    # pre-mount witness and the exact mount record in that namespace.
+                    observed_workspace = workspace_verifier(
+                        workspace, workspace_identity, mountinfo_path
+                    )
+                    if observed_workspace != workspace_identity:
+                        raise ValueError("workspace target identity differs from the durable journal")
+    
+                image_verifier(image, image_identity)
+                attachment = loop_discoverer(
+                    image,
+                    {
+                        "device": image_identity["device"],
+                        "inode": image_identity["inode"],
+                        "size": image_identity["size"],
+                    },
+                    dev_root,
+                    sysfs_root,
+                )
+                observed_loop = loop_verifier(
+                    attachment,
+                    {
+                        "device": image_identity["device"],
+                        "inode": image_identity["inode"],
+                        "size": image_identity["size"],
+                    },
+                    sysfs_root,
+                )
+                if observed_loop != loop_identity or attachment.journal_identity() != loop_identity:
+                    raise ValueError("unique live loop attachment differs from the exact journal identity")
+    
+                expected_mount = {
+                    "target": str(workspace),
+                    "filesystem": "ext4",
+                    "source": loop_identity["path"],
+                    "major": loop_identity["major"],
+                    "minor": loop_identity["minor"],
+                }
+    
+                if already_mounted:
                     observation = mount_observer(
                         workspace,
                         loop_identity,
@@ -285,53 +258,81 @@ def reconcile_initial_mount_intent(
                         namespace_path=namespace_path,
                     )
                     _validate_observation(observation, expected_mount, witness)
+                    if any(observation.get(key) != records[0].get(key) for key in (
+                        "mount_id", "target", "filesystem", "source", "major", "minor"
+                    )):
+                        raise ValueError("mountinfo changed during exact-namespace mount adoption")
+                else:
+                    parent_fd, target_fd, target_identity = target_opener(
+                        workspace, workspace_identity
+                    )
+                    if target_identity != (
+                        workspace_identity["target_device"], workspace_identity["target_inode"]
+                    ):
+                        raise ValueError("pinned workspace target identity differs from the durable journal")
+                    # Close the observation-to-side-effect race as far as the
+                    # kernel interface permits: re-read exact target occupancy
+                    # immediately before mounting through the pinned target fd.
+                    if _target_mount_records(
+                        mountinfo_reader(mountinfo_path), str(workspace)
+                    ):
+                        raise ValueError("workspace target became occupied before the retry mount")
+                    mount_operation(loop_identity["path"], target_fd)
+                    try:
+                        observation = mount_observer(
+                            workspace,
+                            loop_identity,
+                            mountinfo_path=mountinfo_path,
+                            namespace_path=namespace_path,
+                        )
+                        _validate_observation(observation, expected_mount, witness)
+                    except Exception as error:
+                        raise RuntimeError(
+                            "mount side effect occurred but exact namespace observation failed; "
+                            "the mount was left untouched for reconciliation"
+                        ) from error
+    
+                # Recheck immutable storage identities after the kernel observation,
+                # then append generation one exactly once.
+                image_verifier(image, image_identity)
+                loop_after = loop_verifier(
+                    attachment,
+                    {
+                        "device": image_identity["device"],
+                        "inode": image_identity["inode"],
+                        "size": image_identity["size"],
+                    },
+                    sysfs_root,
+                )
+                if loop_after != loop_identity:
+                    raise ValueError("loop attachment changed during initial mount reconciliation")
+    
+                try:
+                    recorded = session.record_initial_mount(observation)
                 except Exception as error:
                     raise RuntimeError(
-                        "mount side effect occurred but exact namespace observation failed; "
+                        "mount was verified but generation-one journalization failed; "
                         "the mount was left untouched for reconciliation"
                     ) from error
-
-            # Recheck immutable storage identities after the kernel observation,
-            # then append generation one exactly once.
-            image_verifier(image, image_identity)
-            loop_after = loop_verifier(
-                attachment,
-                {
-                    "device": image_identity["device"],
-                    "inode": image_identity["inode"],
-                    "size": image_identity["size"],
-                },
-                sysfs_root,
-            )
-            if loop_after != loop_identity:
-                raise ValueError("loop attachment changed during initial mount reconciliation")
-
-            try:
-                recorded = session.record_initial_mount(observation)
-            except Exception as error:
-                raise RuntimeError(
-                    "mount was verified but generation-one journalization failed; "
-                    "the mount was left untouched for reconciliation"
-                ) from error
-            verified = session.read()
-            if (
-                verified.get("state") != "mounted"
-                or verified.get("revision") != recorded.get("revision")
-                or verified.get("identity", {}).get("current_mount") != 1
-                or len(verified.get("identity", {}).get("mount_history", [])) != 1
-                or verified["identity"]["mount_history"][0].get("mount_id") != observation.get("mount_id")
-            ):
-                raise RuntimeError("initial mount generation was not durably verified")
-
-            return {
-                "run_id": run_id,
-                "state": "mounted",
-                "revision": verified["revision"],
-                "mount_generation": 1,
-                "mount": observation,
-                "loop": loop_after,
-                "adopted_existing_mount": already_mounted,
-            }
+                verified = session.read()
+                if (
+                    verified.get("state") != "mounted"
+                    or verified.get("revision") != recorded.get("revision")
+                    or verified.get("identity", {}).get("current_mount") != 1
+                    or len(verified.get("identity", {}).get("mount_history", [])) != 1
+                    or verified["identity"]["mount_history"][0].get("mount_id") != observation.get("mount_id")
+                ):
+                    raise RuntimeError("initial mount generation was not durably verified")
+    
+                return {
+                    "run_id": run_id,
+                    "state": "mounted",
+                    "revision": verified["revision"],
+                    "mount_generation": 1,
+                    "mount": observation,
+                    "loop": loop_after,
+                    "adopted_existing_mount": already_mounted,
+                }
     # The lock contexts above own their descriptors. These are only the
     # target-parent and target handles opened for a vacant-target retry.
     finally:
