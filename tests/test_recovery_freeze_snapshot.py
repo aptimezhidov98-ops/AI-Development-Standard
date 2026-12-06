@@ -234,6 +234,29 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
         self.assertEqual(result["state"], "recovery_snapshot_verified")
         retry_dependencies["snapshot_creator"].assert_not_called()
 
+    def test_snapshot_destination_cannot_alias_another_run_workspace(self):
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+        (self.state_dir / "other.json").write_text("fixture", encoding="utf-8")
+        other_journal = {
+            "identity": {
+                "workspace": {"path": str(destination)},
+                "image": {"path": str(self.root / "other.img")},
+                "snapshot": None,
+                "displaced": None,
+            }
+        }
+        state_fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with mock.patch.object(
+                actor.helper, "_read_journal_at", return_value=other_journal
+            ):
+                with self.assertRaisesRegex(ValueError, "reserved by another run"):
+                    actor._assert_snapshot_unreserved(
+                        state_fd, self.run_id, destination
+                    )
+        finally:
+            os.close(state_fd)
+
     def test_preexisting_snapshot_without_durable_manifest_is_not_adopted(self):
         destination = actor._snapshot_path(str(self.workspace), self.run_id)
         destination.mkdir(mode=0o700)
