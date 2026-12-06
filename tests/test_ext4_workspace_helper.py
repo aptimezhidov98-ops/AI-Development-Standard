@@ -554,7 +554,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         )
         self.assertEqual(
             [item["observed_revision"] for item in recovered["identity"]["mount_history"]],
-            [7, 18],
+            [7, 19],
         )
         self.assertEqual(
             [item["mount_id"] for item in recovered["identity"]["mount_history"]],
