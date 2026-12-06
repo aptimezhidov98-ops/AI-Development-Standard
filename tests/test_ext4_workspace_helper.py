@@ -475,6 +475,25 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         self.assertEqual(final["identity"]["displaced"], displaced)
         self.assertFalse(hasattr(helper, "update_journal"))
 
+    def test_snapshot_identity_can_be_recorded_at_schema_v8_recovery_verification(self):
+        snapshot = {
+            "path": "/var/lib/benchmark/workspace.snapshot",
+            "device": 8,
+            "inode": 1235,
+        }
+        merged = helper._merge_identity(
+            {"snapshot": None},
+            {"snapshot": snapshot},
+            "recovery_snapshot_verified",
+        )
+        self.assertEqual(merged["snapshot"], snapshot)
+        with self.assertRaisesRegex(ValueError, "write-once"):
+            helper._merge_identity(
+                merged,
+                {"snapshot": snapshot},
+                "recovery_snapshot_verified",
+            )
+
     def test_watchdog_branch_is_explicit_and_ends_in_recovery_required(self):
         run_id = "run-watchdog-branch"
         helper.write_journal(self.state_dir, run_id, self.initial_v8_record(run_id))
