@@ -1,5 +1,6 @@
 """POSIX process-death tests for durable freeze/snapshot recovery boundaries."""
 import errno
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import tempfile
@@ -195,6 +196,109 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
         self.assertTrue((destination / "marker.txt").is_file())
         self._retry_and_verify()
 
+
+
+    def _crash_child_after_transition(self, target_state, expected_code):
+        pid = os.fork()
+        if pid == 0:
+            original_session = helper.lifecycle_session
+
+            @contextmanager
+            def crash_session(*args, **kwargs):
+                with original_session(*args, **kwargs) as session:
+                    class SessionProxy:
+                        def __getattr__(self, name):
+                            return getattr(session, name)
+
+                        def transition(self, expected, new, identity_updates=None):
+                            result = session.transition(expected, new, identity_updates)
+                            if new == target_state:
+                                os._exit(expected_code)
+                            return result
+
+                    yield SessionProxy()
+
+            try:
+                with mock.patch.object(helper, "lifecycle_session", crash_session):
+                    actor.freeze_and_snapshot_recovery_workspace(
+                        self.state_dir, self.run_id, **self.dependencies()
+                    )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), expected_code)
+
+    def test_process_exit_after_freeze_intent_before_freeze_retries(self):
+        self._install_mount_verification()
+        self._crash_child_after_transition("recovery_freeze_intent", 85)
+        self.assertEqual(
+            helper.read_journal(self.state_dir, self.run_id)["state"],
+            "recovery_freeze_intent",
+        )
+        self._retry_and_verify()
+
+    def test_process_exit_after_snapshot_intent_before_copy_retries(self):
+        self._install_mount_verification()
+        self._crash_child_after_transition("recovery_snapshot_copying", 86)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "recovery_snapshot_copying")
+        self.assertTrue((self.state_dir / actor._manifest_name(self.run_id)).is_file())
+        self.assertFalse(actor._snapshot_path(str(self.workspace), self.run_id).exists())
+        self._retry_and_verify()
+
+    def test_process_exit_during_partial_snapshot_copy_preserves_conflict(self):
+        self._install_mount_verification()
+
+        def create_partial_then_die(source, destination):
+            destination.mkdir()
+            (destination / "partial.txt").write_text("incomplete", encoding="utf-8")
+            os._exit(87)
+
+        self._crash_child(self.dependencies(snapshot_creator=create_partial_then_die), 87)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "recovery_snapshot_copying")
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+        self.assertEqual((destination / "partial.txt").read_text(encoding="utf-8"), "incomplete")
+        with self.assertRaises((OSError, ValueError)):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **self.dependencies()
+            )
+        self.assertEqual((destination / "partial.txt").read_text(encoding="utf-8"), "incomplete")
+        self.assertEqual(
+            helper.read_journal(self.state_dir, self.run_id)["state"],
+            "recovery_snapshot_copying",
+        )
+
+    def test_process_exit_after_snapshot_verification_before_thaw_retries(self):
+        self._install_mount_verification()
+        original_verify = actor._verify_snapshot_directory
+
+        def verify_then_die(*args, **kwargs):
+            result = original_verify(*args, **kwargs)
+            os._exit(88)
+            return result
+
+        with mock.patch.object(actor, "_verify_snapshot_directory", side_effect=verify_then_die):
+            self._crash_child(self.dependencies(), 88)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "recovery_snapshot_copying")
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+        self.assertTrue((destination / "marker.txt").is_file())
+        self._retry_and_verify()
+
+    def test_process_exit_after_verified_journal_transition_leaves_durable_success(self):
+        self._install_mount_verification()
+        self._crash_child_after_transition("recovery_snapshot_verified", 89)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "recovery_snapshot_verified")
+        self.assertIsNotNone(journal["identity"]["snapshot"])
+        destination = Path(journal["identity"]["snapshot"]["path"])
+        self.assertEqual(
+            (destination / "marker.txt").read_text(encoding="utf-8"),
+            "durable recovery payload",
+        )
 
 if __name__ == "__main__":
     unittest.main()
