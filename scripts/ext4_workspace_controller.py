@@ -135,6 +135,20 @@ def prepare_ext4_workspace(
     except FileNotFoundError:
         existing = None
 
+    def resume_known_journal(record):
+        state = record.get("state")
+        if state == "image_create_intent":
+            return helper.resume_initial_image_creation(
+                state_dir, run_id, workspace, image, byte_limit, inode_limit
+            )
+        if state == "image_created":
+            return record
+        if state == "filesystem_format_intent":
+            return helper.resume_initial_formatting(
+                state_dir, run_id, workspace, image, byte_limit, inode_limit
+            )
+        raise ValueError("existing journal is not at a supported initial preparation recovery boundary")
+
     if existing is None:
         try:
             initial = helper.create_initial_workspace_journal(
@@ -142,23 +156,15 @@ def prepare_ext4_workspace(
             )
         except (FileExistsError, ValueError):
             # Recheck after a concurrent creator may have won the initial
-            # journal race. Do not reinterpret a constructor error unless a
-            # valid journal now exists.
+            # journal race. Never reinterpret the constructor error without
+            # finding and validating the winner's durable journal.
             try:
-                helper.read_journal(state_dir, run_id)
+                concurrent = helper.read_journal(state_dir, run_id)
             except FileNotFoundError:
                 raise
-            initial = helper.resume_initial_image_creation(
-                state_dir, run_id, workspace, image, byte_limit, inode_limit
-            )
+            initial = resume_known_journal(concurrent)
     else:
-        # A previous invocation may have durably created the initial intent
-        # and died before image allocation. Resume only if the final image path
-        # is still absent; an unjournaled existing image is ambiguous and must
-        # be preserved for operator inspection.
-        initial = helper.resume_initial_image_creation(
-            state_dir, run_id, workspace, image, byte_limit, inode_limit
-        )
+        initial = resume_known_journal(existing)
 
     if initial.get("schema_version") != 8:
         raise RuntimeError("initial schema-v8 journal was not durably verified")
@@ -170,25 +176,28 @@ def prepare_ext4_workspace(
         )
         if journal.get("state") != "image_created":
             raise RuntimeError("image-created journal transition was not verified")
-    elif initial.get("state") == "image_created":
+    elif initial.get("state") in {"image_created", "filesystem_formatted"}:
         journal = initial
     else:
-        raise ValueError("existing journal is not at a resumable initial preparation boundary")
+        raise ValueError("existing journal is not at a supported initial preparation boundary")
 
-    journal = helper.transition_journal(
-        state_dir, run_id, "image_created", "filesystem_format_intent"
-    )
-    if journal.get("state") != "filesystem_format_intent":
-        raise RuntimeError("filesystem-format intent was not persisted")
+    if journal.get("state") == "image_created":
+        journal = helper.transition_journal(
+            state_dir, run_id, "image_created", "filesystem_format_intent"
+        )
+        if journal.get("state") != "filesystem_format_intent":
+            raise RuntimeError("filesystem-format intent was not persisted")
 
-    image_record = journal["identity"]["image"]
-    helper.format_image(image, image_record, inode_limit)
-    helper.verify_formatted_image(image, image_record, inode_limit)
-    journal = helper.transition_journal(
-        state_dir, run_id, "filesystem_format_intent", "filesystem_formatted"
-    )
-    if journal.get("state") != "filesystem_formatted":
-        raise RuntimeError("formatted-filesystem journal transition was not verified")
+        image_record = journal["identity"]["image"]
+        helper.format_image(image, image_record, inode_limit)
+        helper.verify_formatted_image(image, image_record, inode_limit)
+        journal = helper.transition_journal(
+            state_dir, run_id, "filesystem_format_intent", "filesystem_formatted"
+        )
+        if journal.get("state") != "filesystem_formatted":
+            raise RuntimeError("formatted-filesystem journal transition was not verified")
+    elif journal.get("state") != "filesystem_formatted":
+        raise ValueError("filesystem-format recovery did not reach a verified state")
 
     journal = helper.transition_journal(
         state_dir, run_id, "filesystem_formatted", "loop_attach_intent"

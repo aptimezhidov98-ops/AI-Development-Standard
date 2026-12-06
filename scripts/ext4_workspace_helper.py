@@ -1543,6 +1543,91 @@ def resume_initial_image_creation(
             return updated
 
 
+
+def resume_initial_formatting(
+    state_dir: Path,
+    run_id: str,
+    workspace: Path,
+    image: Path,
+    byte_limit: int,
+    inode_limit: int,
+) -> dict:
+    """Advance a durable format intent only when the exact image is already valid ext4.
+
+    Formatting is never repeated after an interrupted mkfs: a partially formatted
+    or otherwise unverifiable image remains untouched for explicit inspection.
+    """
+    workspace = Path(os.path.abspath(os.fspath(workspace)))
+    image = Path(os.path.abspath(os.fspath(image)))
+    if (
+        type(byte_limit) is not int
+        or type(inode_limit) is not int
+        or not 16 * 1024 * 1024 <= byte_limit <= 16 * 1024 * 1024 * 1024
+        or not 128 <= inode_limit <= 1_000_000
+    ):
+        raise ValueError("invalid initial format recovery bounds")
+
+    with workspace_ownership_lock(state_dir) as ownership_dir_fd:
+        with lifecycle_session(state_dir, run_id) as session:
+            journal = session.read()
+            if journal.get("schema_version") != 8 or journal.get("run_id") != run_id:
+                raise ValueError("initial format recovery requires the exact schema-v8 run journal")
+            if journal.get("state") != "filesystem_format_intent":
+                raise ValueError("journal is not at the initial filesystem-format intent boundary")
+
+            identity = journal["identity"]
+            workspace_record = identity["workspace"]
+            image_record = identity["image"]
+            if (
+                workspace_record.get("path") != str(workspace)
+                or image_record.get("path") != str(image)
+                or image_record.get("byte_limit") != byte_limit
+                or image_record.get("inode_limit") != inode_limit
+                or any(image_record.get(key) is None for key in ("device", "inode", "size"))
+                or image_record.get("size") != byte_limit
+                or identity.get("loop") is not None
+                or identity.get("mount_history") != []
+                or identity.get("current_mount") is not None
+                or identity.get("lease") is not None
+                or identity.get("snapshot") is not None
+                or identity.get("displaced") is not None
+            ):
+                raise ValueError("initial format recovery request differs from the durable journal")
+
+            verify_workspace_identity(workspace, workspace_record)
+            assert_workspace_unowned(
+                ownership_dir_fd,
+                run_id,
+                str(workspace),
+                str(image),
+                workspace_record,
+                image_record,
+            )
+            verify_image_identity(image, image_record)
+            verified = verify_formatted_image(image, image_record, inode_limit)
+            if (
+                not isinstance(verified, dict)
+                or verified.get("filesystem") != "ext4"
+                or verified.get("image_bytes") != byte_limit
+                or verified.get("inode_count") != inode_limit
+                or verified.get("reserved_blocks") != 0
+            ):
+                raise ValueError(
+                    "existing image does not satisfy the exact ext4 format contract; "
+                    "preserving ambiguous artifact without reformatting"
+                )
+
+            updated = session.transition(
+                "filesystem_format_intent", "filesystem_formatted"
+            )
+            if (
+                updated.get("state") != "filesystem_formatted"
+                or updated.get("identity", {}).get("image") != image_record
+            ):
+                raise RuntimeError("recovered filesystem-format state was not durably verified")
+            return updated
+
+
 def _public_mount_operation(
     state_dir: Path, run_id: str, expected_state: str, new_state: str, observation: dict
 ) -> dict:

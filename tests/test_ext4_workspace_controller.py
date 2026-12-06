@@ -67,6 +67,16 @@ class ControllerHarness:
         }
         return self.journal()
 
+
+    def resume_format(self, *args):
+        self.calls.append("resume_format")
+        if self.state != "filesystem_format_intent":
+            raise AssertionError(f"expected filesystem_format_intent, found {self.state}")
+        if self.fail_at == "resume_format":
+            raise ValueError("preserving unverifiable formatted image")
+        self.state = "filesystem_formatted"
+        return self.journal()
+
     def format_image(self, *args):
         self.calls.append("format_image")
         if self.fail_at == "format_image":
@@ -116,6 +126,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             mock.patch.object(controller.helper, "create_initial_workspace_journal", side_effect=self.h.create_journal),
             mock.patch.object(controller.helper, "create_sparse_image", side_effect=self.h.create_image),
             mock.patch.object(controller.helper, "resume_initial_image_creation", side_effect=self.h.resume_image),
+            mock.patch.object(controller.helper, "resume_initial_formatting", side_effect=self.h.resume_format),
             mock.patch.object(controller.helper, "transition_journal", side_effect=self.h.transition),
             mock.patch.object(controller.helper, "format_image", side_effect=self.h.format_image),
             mock.patch.object(controller.helper, "verify_formatted_image", side_effect=self.h.verify_image),
@@ -175,6 +186,33 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.assertNotIn("format_image", self.h.calls)
         self.assertNotIn("mount", self.h.calls)
         self.assertNotIn("arm_lease", self.h.calls)
+
+
+    def test_existing_format_intent_verifies_without_reformatting(self):
+        self.h.state = "filesystem_format_intent"
+        self.h.identity["image"] = {
+            "device": 8, "inode": 99, "size": 64 * 1024 * 1024,
+        }
+        result = self.prepare()
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls[:3], ["resume_format", "loop_attach_intent", "attach_loop"])
+        self.assertNotIn("format_image", self.h.calls)
+        self.assertNotIn("verify_image", self.h.calls)
+        self.assertEqual(self.h.state, "lease_armed")
+
+    def test_unverifiable_format_intent_fails_closed_before_loop_attach(self):
+        self.h.state = "filesystem_format_intent"
+        self.h.identity["image"] = {
+            "device": 8, "inode": 99, "size": 64 * 1024 * 1024,
+        }
+        self.h.fail_at = "resume_format"
+        with self.assertRaisesRegex(ValueError, "preserving unverifiable"):
+            self.prepare()
+        self.assertEqual(self.h.state, "filesystem_format_intent")
+        self.assertEqual(self.h.calls, ["resume_format"])
+        self.assertNotIn("format_image", self.h.calls)
+        self.assertNotIn("attach_loop", self.h.calls)
+        self.assertNotIn("mount", self.h.calls)
 
     def test_invalid_watchdog_path_is_rejected_before_journal_or_storage_side_effects(self):
         with self.assertRaisesRegex(ValueError, "single-token path"):
