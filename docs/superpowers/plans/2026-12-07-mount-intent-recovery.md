@@ -30,11 +30,11 @@ Recover schema-v8 `mount_intent` only when the current process proves it is in t
 
 ## Implementation tasks
 
-1. **RED — focused actor tests.** Add `tests/test_mount_intent_recovery.py` covering exact already-mounted adoption, vacant-target retry, namespace mismatch, missing/legacy witness, wrong source/filesystem/device numbers, duplicate target records, changed workspace/image/loop identity, and no side effects on every rejected case. Add process-death tests at witness validation, mount side effect, observation, and journalization boundaries using a real schema-v8 journal/sidecar and child-process termination.
-2. **RED verification.** Commit only the new tests and run the existing Validate standard workflow on this branch. Confirm the new tests fail because the actor/API is absent, not because of test setup errors.
-3. **GREEN — dedicated actor.** Add `scripts/mount_intent_recovery.py` with `reconcile_initial_mount_intent(state_dir, run_id, workspace, image, byte_limit, inode_limit, *, dev_root=Path("/dev"), sysfs_root=Path("/sys"), mountinfo_path=Path("/proc/thread-self/mountinfo"), namespace_path=Path("/proc/thread-self/ns/mnt")) -> dict`. Keep both locks for witness validation, evidence inspection, optional mount, independent observation, and one journal append. Close the loop descriptor in all paths.
-4. **GREEN — controller integration.** Route existing `mount_intent` through the new actor. Support resuming `mounted`, `lease_arm_intent`, and `lease_armed` using the existing systemd lease APIs and exact read-only inspection; do not recreate or rename lease identities. Keep the existing fresh-prepare path unchanged except for shared final lease handling.
-5. **Regression and documentation.** Run focused tests, the complete unittest suite, Linux live integration, and Windows finalization checks. Update the recovery contract and this plan only with behavior confirmed on the final HEAD. Preserve the explicit operator-review boundary for old intents and all fail-closed cases.
+1. **[x] RED — focused actor tests.** Add `tests/test_mount_intent_recovery.py` covering exact already-mounted adoption, vacant-target retry, namespace mismatch, missing/legacy witness, wrong source/filesystem/device numbers, duplicate target records, changed workspace/image/loop identity, and no side effects on every rejected case. Add process-death tests at witness validation, mount side effect, observation, and journalization boundaries using a real schema-v8 journal/sidecar and child-process termination.
+2. **[x] RED verification.** Commit only the new tests and run the existing Validate standard workflow on this branch. Confirm the new tests fail because the actor/API is absent, not because of test setup errors.
+3. **[x] GREEN — dedicated actor.** Add `scripts/mount_intent_recovery.py` with `reconcile_initial_mount_intent(state_dir, run_id, workspace, image, byte_limit, inode_limit, *, dev_root=Path("/dev"), sysfs_root=Path("/sys"), mountinfo_path=Path("/proc/thread-self/mountinfo"), namespace_path=Path("/proc/thread-self/ns/mnt")) -> dict`. Keep both locks for witness validation, evidence inspection, optional mount, independent observation, and one journal append. Close the loop descriptor in all paths.
+4. **[x] GREEN — controller integration.** Route existing `mount_intent` through the new actor. Support resuming `mounted`, `lease_arm_intent`, and `lease_armed` using the existing systemd lease APIs and exact read-only inspection; do not recreate or rename lease identities. Keep the existing fresh-prepare path unchanged except for shared final lease handling.
+5. **[x] Regression and documentation.** Run focused tests, the complete unittest suite, Linux live integration, and Windows finalization checks. Update the recovery contract and this plan only with behavior confirmed on the final HEAD. Preserve the explicit operator-review boundary for old intents and all fail-closed cases.
 
 ## Verification gates
 
@@ -43,3 +43,23 @@ Recover schema-v8 `mount_intent` only when the current process proves it is in t
 - Linux live integration must complete successfully on the exact new HEAD; a still-running job is not a pass.
 - Verify PR #13 head, `main`, all checks, and changed files after the final commit.
 - Do not merge PR #13, modify `main`, enable quotas, or remove old branches.
+
+
+## Confirmed implementation outcome — 2026-12-07
+
+The actor, controller integration, adversarial tests, and documentation checkpoint are implemented. The focused tests now include process death after witness validation, after the mount side effect, after independent observation but before journalization, and after journalization. They also reject wrong filesystem/source/device numbers and duplicate target mounts.
+
+The first live Linux run exposed an unrelated inventory edge case: unused loop devices can have incomplete optional sysfs attributes. The scanner was corrected to consult the kernel attachment status first and skip only devices for which the kernel returns `ENXIO`; attached devices still require complete matching sysfs evidence.
+
+**Code verification at `e7db1b8fe302ff8a8e33a07095b5a426d6f5b34e`:** Validate standard passed (546 tests, 10 skipped); Windows finalization checks passed; the complete Linux sandbox probe passed, including live production ext4 controller/watchdog/recovery cleanup checks. The recovery contract now records these results in its 2026-12-07 checkpoint. A documentation-only follow-up commit is being validated separately.
+
+## Next implementation stage
+
+Implement the cleanup actor's durable namespace-witness lifecycle:
+- validate the witness against `mount_history[0]` (generation 1), not the latest recovery mount generation;
+- keep the current latest-generation mount-absence check for the namespace in which the final recovery mount was observed;
+- remove the witness only after the displaced directory, backing image, and recovery manifest have been removed and their parent directories fsynced;
+- make retries from `cleanup_intent` fail closed if the witness is missing while any earlier artifact remains, but allow completion if the witness is absent only after all earlier cleanup operations are durably complete;
+- add process-death tests at witness validation, each destructive cleanup boundary, witness unlink, and terminal journalization.
+
+Quotas remain disabled. PR #13 remains Draft/unmerged, and `main` must not be modified.
