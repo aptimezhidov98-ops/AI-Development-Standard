@@ -73,6 +73,7 @@ def _expected_record(journal: dict, namespace: dict, revision: int) -> dict:
         or journal["revision"] < 0
     ):
         raise ValueError("namespace witness requires an exact schema-v8 mount-intent journal")
+    helper._validate_journal(journal)
     identity = journal.get("identity")
     if not isinstance(identity, dict):
         raise ValueError("namespace witness journal identity is missing")
@@ -118,7 +119,9 @@ def _validate_record(value: object, expected: dict) -> dict:
             raise ValueError("mount namespace witness contains an invalid integer")
     if value["namespace_inode"] == 0:
         raise ValueError("mount namespace witness inode must be nonzero")
-    if value != expected:
+    canonical_value = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    canonical_expected = json.dumps(expected, sort_keys=True, separators=(",", ":"))
+    if canonical_value != canonical_expected:
         raise ValueError("mount namespace witness differs from the exact run, namespace, or journal identity")
     return value
 
@@ -149,12 +152,15 @@ def read_witness_at(
         ):
             raise ValueError("mount namespace witness is not a protected regular file")
         chunks = []
+        total = 0
         while True:
             chunk = os.read(fd, 65536)
-            if not chunk == b"":
-                chunks.append(chunk)
-            else:
+            if not chunk:
                 break
+            total += len(chunk)
+            if total > 65536:
+                raise ValueError("mount namespace witness exceeds the size limit")
+            chunks.append(chunk)
         try:
             value = json.loads(b"".join(chunks).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -185,6 +191,7 @@ def publish_witness_at(
     name = witness_name(journal["run_id"])
     existing = read_witness_at(state_dir_fd, journal, namespace_identity)
     if existing is not None:
+        fsync_fn(state_dir_fd)
         return existing
 
     payload = (json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\\n").encode("utf-8")
