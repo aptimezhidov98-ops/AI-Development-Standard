@@ -371,8 +371,21 @@ def freeze_and_snapshot_recovery_workspace(
                 entries = _read_manifest(
                     state_fd, manifest_name, run_id, journal["run_token"], destination
                 )
+                manifest_preexisting = entries is not None
+                if state in {"recovery_mounted", "recovery_freeze_intent"} and manifest_preexisting:
+                    raise ValueError("source manifest exists before the durable frozen boundary")
+                if state == "recovery_snapshot_copying" and not manifest_preexisting:
+                    raise ValueError("retryable snapshot-copy state has no durable source manifest")
                 current_entries = inventory(Path(workspace["path"]))
                 if entries is None:
+                    # A destination without a previously published manifest is
+                    # not evidence of an interrupted copy and must never be adopted.
+                    try:
+                        os.stat(destination.name, dir_fd=parent_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        raise ValueError("snapshot destination exists without a durable source manifest")
                     entries = current_entries
                     _publish_manifest(
                         state_fd, manifest_name, run_id, journal["run_token"],
@@ -398,6 +411,8 @@ def freeze_and_snapshot_recovery_workspace(
                 except FileNotFoundError:
                     snapshot_creator(Path(workspace["path"]), destination)
                 else:
+                    if state != "recovery_snapshot_copying" or not manifest_preexisting:
+                        raise ValueError("snapshot destination exists outside a retryable copy boundary")
                     snapshot_verifier(entries, destination)
                 snapshot_verifier(entries, destination)
                 snapshot_identity = _verify_snapshot_directory(parent_fd, destination)
