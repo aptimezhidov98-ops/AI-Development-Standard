@@ -325,7 +325,7 @@ def quiesce_candidate_scope(
     journal = session.read()
     if (
         not isinstance(journal, dict)
-        or journal.get("schema_version") not in {6, 7}
+        or journal.get("schema_version") not in {6, 7, 8}
         or journal.get("run_id") != run_id
         or journal.get("state") not in {
             "candidate_stop_intent",
@@ -334,7 +334,7 @@ def quiesce_candidate_scope(
             "watchdog_candidate_stopped",
         }
     ):
-        raise ValueError("candidate quiescence requires a schema-v6/v7 durable stop state")
+        raise ValueError("candidate quiescence requires a schema-v6/v7/v8 durable stop state")
     identity = journal.get("identity")
     if not isinstance(identity, dict):
         raise ValueError("candidate journal identity is missing")
