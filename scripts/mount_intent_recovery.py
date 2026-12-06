@@ -346,3 +346,166 @@ def reconcile_initial_mount_intent(
             finally:
                 if attachment is not None:
                     attachment.close()
+
+
+def verify_recorded_initial_mount_at(
+    state_dir_fd: int,
+    session,
+    workspace: Path,
+    image: Path,
+    byte_limit: int,
+    inode_limit: int,
+    *,
+    dev_root: Path = Path("/dev"),
+    sysfs_root: Path = Path("/sys"),
+    mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
+    namespace_path: Path = Path("/proc/thread-self/ns/mnt"),
+    namespace_capturer: Callable = mount_namespace_witness.capture_namespace_identity,
+    witness_reader: Callable = mount_namespace_witness.read_initial_mount_witness_at,
+    image_verifier: Callable = ext4_workspace_helper.verify_image_identity,
+    loop_discoverer: Callable = loop_attachment_recovery.discover_unique_loop_attachment,
+    loop_verifier: Callable = ext4_workspace_helper.verify_loop_attachment,
+    mountinfo_reader: Callable | None = None,
+    mount_observer: Callable = ext4_workspace_helper.observe_mount_namespace,
+) -> dict:
+    """Read-only verify generation one while the caller holds both lifecycle locks.
+
+    This gate is required before arming or reconciling the systemd watchdog.
+    It proves the exact namespace, durable pre-mount witness, image, unique
+    loop attachment, and current ext4 mount all still describe generation one.
+    """
+    workspace = Path(workspace)
+    image = Path(image)
+    mountinfo_path = Path(mountinfo_path)
+    namespace_path = Path(namespace_path)
+    mountinfo_reader = mountinfo_reader or (
+        lambda path: Path(path).read_text(encoding="utf-8")
+    )
+
+    journal = session.read()
+    state = journal.get("state")
+    if (
+        journal.get("schema_version") != 8
+        or state not in {"mounted", "lease_arm_intent", "lease_armed"}
+    ):
+        raise ValueError("recorded initial mount verification requires a mounted or lease state")
+    identity = journal.get("identity")
+    if not isinstance(identity, dict):
+        raise ValueError("recorded initial mount journal identity is missing")
+    workspace_identity = identity.get("workspace")
+    image_identity = identity.get("image")
+    loop_identity = identity.get("loop")
+    history = identity.get("mount_history")
+    if (
+        not isinstance(workspace_identity, dict)
+        or not isinstance(image_identity, dict)
+        or not isinstance(loop_identity, dict)
+        or not isinstance(history, list)
+        or len(history) != 1
+        or identity.get("current_mount") != 1
+        or workspace_identity.get("path") != str(workspace)
+        or image_identity.get("path") != str(image)
+        or image_identity.get("byte_limit") != byte_limit
+        or image_identity.get("inode_limit") != inode_limit
+    ):
+        raise ValueError("recorded workspace does not contain the exact initial mount generation")
+    generation = history[0]
+    ext4_workspace_helper.assert_workspace_unowned(
+        state_dir_fd,
+        journal["run_id"],
+        workspace_identity["path"],
+        image_identity["path"],
+        workspace_identity,
+        image_identity,
+    )
+
+    namespace = namespace_capturer(namespace_path)
+    if not isinstance(namespace, dict) or set(namespace) != {"device", "inode"}:
+        raise ValueError("current mount namespace identity is unavailable")
+    witness = witness_reader(state_dir_fd, journal, namespace)
+    if witness is None:
+        raise ValueError("initial mount namespace witness is missing; operator review required")
+    if (
+        generation.get("mount_namespace_device") != witness["namespace_device"]
+        or generation.get("mount_namespace_inode") != witness["namespace_inode"]
+    ):
+        raise ValueError("mount generation one does not match the durable namespace witness")
+
+    _verify_workspace_parent_identity(workspace_identity)
+    image_verifier(image, image_identity)
+    mountinfo = mountinfo_reader(mountinfo_path)
+    records = _target_mount_records(mountinfo, str(workspace))
+    if len(records) != 1:
+        raise ValueError("recorded initial workspace mount is missing or ambiguous")
+    _validate_mount_record(records[0], str(workspace), loop_identity)
+    for key in ("mount_id", "target", "filesystem", "source", "major", "minor"):
+        if records[0].get(key) != generation.get(key):
+            raise ValueError("live mountinfo differs from journaled mount generation one")
+
+    attachment = None
+    try:
+        attachment = loop_discoverer(
+            image,
+            {
+                "device": image_identity["device"],
+                "inode": image_identity["inode"],
+                "size": image_identity["size"],
+            },
+            dev_root,
+            sysfs_root,
+        )
+        observed_loop = loop_verifier(
+            attachment,
+            {
+                "device": image_identity["device"],
+                "inode": image_identity["inode"],
+                "size": image_identity["size"],
+            },
+            sysfs_root,
+        )
+        if observed_loop != loop_identity or attachment.journal_identity() != loop_identity:
+            raise ValueError("live unique loop attachment differs from mount generation one")
+
+        expected_mount = {
+            "target": str(workspace),
+            "filesystem": "ext4",
+            "source": loop_identity["path"],
+            "major": loop_identity["major"],
+            "minor": loop_identity["minor"],
+        }
+        observation = mount_observer(
+            workspace,
+            loop_identity,
+            mountinfo_path=mountinfo_path,
+            namespace_path=namespace_path,
+        )
+        _validate_observation(observation, expected_mount, witness)
+        for key in ("mount_id", "target", "filesystem", "source", "major", "minor"):
+            if observation.get(key) != generation.get(key):
+                raise ValueError("observed mount differs from journaled mount generation one")
+
+        image_verifier(image, image_identity)
+        loop_after = loop_verifier(
+            attachment,
+            {
+                "device": image_identity["device"],
+                "inode": image_identity["inode"],
+                "size": image_identity["size"],
+            },
+            sysfs_root,
+        )
+        if loop_after != loop_identity:
+            raise ValueError("loop attachment changed during initial mount verification")
+        if session.read() != journal:
+            raise RuntimeError("workspace journal changed during read-only initial mount verification")
+        return {
+            "run_id": journal["run_id"],
+            "state": state,
+            "mount_generation": 1,
+            "mount": observation,
+            "loop": loop_after,
+            "witness": witness,
+        }
+    finally:
+        if attachment is not None:
+            attachment.close()
