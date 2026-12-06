@@ -70,6 +70,7 @@ class RecoveryRestorePublishTests(unittest.TestCase):
         finally:
             os.close(state_fd)
         parent = self.root.stat()
+        workspace_target = self.workspace.stat()
         image = self.image.stat()
         snapshot = self.snapshot_path.stat()
         self.loop = {
@@ -85,6 +86,8 @@ class RecoveryRestorePublishTests(unittest.TestCase):
                 "workspace": {
                     "path": str(self.workspace), "parent_device": parent.st_dev,
                     "parent_inode": parent.st_ino,
+                    "target_device": workspace_target.st_dev,
+                    "target_inode": workspace_target.st_ino,
                 },
                 "image": {
                     "path": str(self.image), "parent_device": parent.st_dev,
