@@ -234,6 +234,22 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
         self.assertEqual(result["state"], "recovery_snapshot_verified")
         retry_dependencies["snapshot_creator"].assert_not_called()
 
+    def test_preexisting_snapshot_without_durable_manifest_is_not_adopted(self):
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+        destination.mkdir(mode=0o700)
+        sentinel = destination / "keep.txt"
+        sentinel.write_text("unowned data", encoding="utf-8")
+        dependencies = self.dependencies()
+
+        with self.assertRaisesRegex(ValueError, "without a durable source manifest"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "unowned data")
+        self.assertFalse((self.state_dir / actor._manifest_name(self.run_id)).exists())
+        self.assertEqual(self.session.journal["state"], "recovery_frozen")
+
     def test_partial_snapshot_is_preserved_and_never_overwritten(self):
         dependencies = self.dependencies()
         destination = actor._snapshot_path(str(self.workspace), self.run_id)
