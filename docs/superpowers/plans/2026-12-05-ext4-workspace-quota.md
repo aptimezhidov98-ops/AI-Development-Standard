@@ -632,4 +632,27 @@ Not yet implemented:
 
 **Known design boundary:** schema v8 permits only the existing snapshot identity fields (`path`, `device`, `inode`). The source manifest therefore belongs in a protected, deterministic state-directory sidecar; do not silently add journal keys or reinterpret schema v8. If implementation requires a journal-shape change, introduce an explicit new schema version and audit every consumer before proceeding.
 
-**Still not authorized:** recovery unmount/detach and restore/publish actor, generic runner prepare/finalize integration, full crash-injection matrix, production rollout, and workspace quota enablement.
+**Still outside this implementation checkpoint:** displaced-directory/manifest/image cleanup, generic runner prepare/finalize integration, the complete crash-injection matrix across all lifecycle actors, production rollout, and workspace quota enablement.
+
+
+### Recovery atomic workspace restore/publication actor — implementation checkpoint (2026-12-06)
+
+**Verified code HEAD:** `68fdf29cafdb042e195d7ab3facc695a82381b13`. On this exact HEAD, Validate standard run #47647299161 and Linux sandbox probe #47647299162 completed SUCCESS. Validate standard ran 440 tests with 10 expected skips; Windows finalization locking, documentation validation, and all privileged Linux probes passed.
+
+**Implementation:** separate schema-v8 actor `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()`. It accepts only `loop_detached`, `restore_displace_intent`, `workspace_displaced`, `restore_publish_intent`, and idempotent `workspace_restored` states. It acquires the global workspace ownership lock before the per-run lifecycle lock and retains both across all checks and filesystem operations.
+
+Before mutation, the actor revalidates the exact schema-v8 journal, immutable workspace parent and original target device/inode, latest append-only mount generation and namespace absence, image identity, detached journal-bound loop, stopped watchdog timer/service with no pending jobs, candidate-scope emptiness, durable source manifest, and snapshot content/device/inode.
+
+The two publication operations are separately intent-first and no-replace:
+1. Persist `restore_displace_intent` together with the write-once original mountpoint identity, then move the empty original mountpoint to the deterministic run-bound sibling path using `renameat2(RENAME_NOREPLACE)`; fsync the parent and persist `workspace_displaced`.
+2. Persist `restore_publish_intent`, move the verified snapshot sibling to the workspace path with no-replace semantics, fsync the parent, verify the published directory retains the snapshot device/inode and full manifest contents, then persist `workspace_restored`.
+
+Retry reconciliation distinguishes pre-rename and post-rename path arrangements by the durable intent and pinned inode. It never adopts a displaced directory without a durable intent, overwrites an existing destination, or recursively deletes ambiguous paths. The original empty mountpoint remains preserved at its displaced path; the backing image and source manifest are also retained. Re-entering `workspace_restored` performs read-only verification and does not advance the journal revision.
+
+**Tests and live validation:**
+- `tests/test_recovery_restore_publish.py`: 13 tests cover normal publication, both rename-before-journal crash windows, parent-fsync failures and retry, foreign/colliding paths, nonempty mountpoint, snapshot identity mismatch, mount presence, active watchdog, populated candidate scope, and idempotent terminal verification.
+- `tests/test_ext4_workspace_helper.py`: validates write-once displaced identity recording at the durable intent while retaining compatibility with the older `workspace_displaced` recording stage.
+- `tests/test_ext4_workspace_controller_live.py`: Ubuntu 24.04 privileged live path now invokes the production actor after real ext4 freeze/snapshot/thaw and exact unmount/loop detach. It verifies the restored marker, empty displaced mountpoint, absent snapshot path, and preserved backing image.
+- Exact CI runs: Validate standard #47647299161 — SUCCESS (440 tests, 10 skipped); Linux sandbox probe #47647299162 — SUCCESS, including the production ext4 recovery publication live test and remaining privileged probes.
+
+**Boundary:** this proves the restore/publication actor and its current integration test, not the complete recovery lifecycle's crash matrix or production readiness. Cleanup of the displaced directory, manifest sidecar, and backing image is deliberately not performed here and requires a separate fail-closed cleanup actor. Generic runner prepare/finalize integration remains separate. Workspace quotas remain disabled; do not merge PR #13 or enable quotas without explicit authorization.
