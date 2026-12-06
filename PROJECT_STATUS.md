@@ -6,14 +6,15 @@
 ## Актуальная проверенная контрольная точка
 
 - PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base/main SHA: `be1a64777b1b85d1520908ff04589e49f7b5df49`. Merge/release/deploy не выполнялись.
-- Последний проверенный кодовый HEAD: `c24077fe469cd5fcc2abc5b4a60cad6502ae8378`. На нём Validate standard run #47631805301 и Linux sandbox probe run #47631805312 завершились SUCCESS.
-- Validate standard выполнил 378 unit-тестов: SUCCESS. Documentation validation: SUCCESS (24 обязательных файла, раздела и локальные Markdown-ссылки). Windows finalization-lock job: SUCCESS. Linux sandbox probe на Ubuntu 24.04: SUCCESS.
-- Предыдущий подтверждённый live integration включает реальный systemd watchdog expiry с ext4, cleanup durable ext4 workspace image, bounded tmpfs systemd scope, loop allocation/mount и watchdog cleanup.
+- Последний проверенный кодовый HEAD: `2288e9425f3cb4a099875348d11f48cb048ad993`. На нём Validate standard run #47633324448 и Linux sandbox probe run #47633324479 завершились SUCCESS.
+- Validate standard выполнил 382 unit-теста: SUCCESS. Documentation validation: SUCCESS (24 обязательных файла, раздела и локальные Markdown-ссылки). Windows finalization-lock job: SUCCESS. Linux sandbox probe на Ubuntu 24.04: SUCCESS.
+- Предыдущие live integration проверки включают реальный systemd watchdog expiry с ext4, cleanup durable ext4 workspace image, bounded tmpfs systemd scope, loop allocation/mount и watchdog cleanup.
 - Schema v8: обязательные `workspace.target_device/target_inode`, строгая валидация, descriptor-relative no-follow capture/verification, проверка mountpoint replacement и parent identity backing image. Schema v7 продолжает watchdog cleanup/post-exit до `recovery_required`, но не может переходить в recovery inspection/remount без target identity.
-- **Cross-run ownership lock реализован:** `.workspace-ownership.lock` в защищённом state directory; inventory всех журналов через strict validators; fail-closed при malformed/corrupt journal; резервирование workspace и image paths с проверкой cross-category collisions; global ownership lock берётся перед per-run lifecycle lock. Non-`complete` журналы, включая `blocked`, сохраняют reservation; только `complete` освобождает его.
-- На кодовом HEAD c24077fe добавлены 4 regression tests на active inventory, workspace/image collision, exclusive lock и corrupt journal. Recovery contract требует удерживать global lock на всём critical section inspection и затем брать per-run lock.
-- Следующий этап: read-only schema-v8 recovery inspection actor. Он должен проверить exact watchdog timer/service quiescence, candidate scope quiescence, отсутствие старого mount в исходном namespace, точную идентичность workspace/image/parent/loop и отсутствие конфликтующих владельцев. Actor не должен монтировать, выделять loop device или менять workspace.
-- Ещё не завершены: production runner wiring для capture helper; recovery inspection actor; recovery mount generation; freeze/snapshot/restore integration; generic runner prepare/finalize integration; crash-injection matrix; live end-to-end recovery. Workspace quota остаётся выключенной.
+- Cross-run ownership lock: `.workspace-ownership.lock` в защищённом state directory; inventory всех журналов через strict validators; fail-closed при malformed/corrupt journal; резервирование workspace/image paths с проверкой cross-category collisions, parent-directory entries и observed inode aliases. Global lock берётся перед per-run lifecycle lock. Non-`complete` журналы, включая `blocked`, сохраняют reservation; только `complete` освобождает его.
+- **Read-only schema-v8 recovery inspection actor реализован:** `scripts/recovery_inspection.py::inspect_recovery_workspace()`. Проверяет workspace parent/target, image parent/file, точный существующий loop device, отсутствие старого mount в recorded namespace, watchdog quiescence, candidate scope emptiness и cross-run ownership. Не монтирует, не выделяет/не отсоединяет loop, не изменяет systemd, процессы или workspace. При успехе переводит journal в `recovery_inspected`; возвращает `remount_authorized=false`. При ошибке остаётся в retryable `recovery_inspection_intent`.
+- На проверенном кодовом HEAD добавлены 3 recovery inspection tests и hardlink-alias ownership test. Все 382 unit tests прошли.
+- Следующий этап: отдельный recovery remount actor. Он обязан заново выполнить все live checks под тем же global-before-per-run lock, не доверять предыдущему результату inspection, использовать только записанный loop device и fd-pinned target, подтвердить новую mount generation и сохранить её в journal.
+- Ещё не завершены: production runner wiring для capture helper; recovery remount actor и live remount integration; freeze/snapshot/restore orchestration; generic runner prepare/finalize integration; crash-injection matrix. Workspace quota остаётся выключенной.
 - Не объявлять recovery или workspace quota production-ready до завершения перечисленных этапов и полного CI на одном HEAD.
 
 ## Источник истины
@@ -21,8 +22,8 @@
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
 - Ветка: `feat/linux-bwrap-runner-integration`
 - PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Проверенный кодовый HEAD: `c24077fe469cd5fcc2abc5b4a60cad6502ae8378`
-- CI: [Linux sandbox probe #47631805312](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47631805312) — SUCCESS; [Validate standard #47631805301](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47631805301) — SUCCESS.
+- Проверенный кодовый HEAD: `2288e9425f3cb4a099875348d11f48cb048ad993`
+- CI: [Linux sandbox probe #47633324479](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47633324479) — SUCCESS; [Validate standard #47633324448](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47633324448) — SUCCESS.
 - Более поздние коммиты в этой контрольной точке обновляют только документацию; перед следующим этапом сверить их фактический HEAD и CI.
 - `main`: `be1a64777b1b85d1520908ff04589e49f7b5df49` (не изменён).
 
