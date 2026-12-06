@@ -364,3 +364,18 @@ The schema-v5 mount, loop, image, lease, and recovery invariants in this documen
 A candidate scope is a separate containment domain from the watchdog service ControlGroup. The watchdog must independently prove the candidate scope empty before unmounting the workspace. A schema-v5 journal remains a valid legacy journal for its existing non-candidate lifecycle, but it cannot be used to launch a candidate agent and is never silently upgraded. No recovery actor may infer candidate quiescence from the watchdog service cgroup or from a terminal-looking journal state alone.
 
 Schema v6 journal validation and transitions are implemented, but candidate-specific systemd inspection/quiescence and controller-owned agent launch are not yet implemented. Until those components and the crash matrix pass, this document does not authorize workspace quota enablement or claim end-to-end recovery.
+
+
+## 13. Dedicated schema-v8 ext4 workspace preparation controller
+
+`scripts/ext4_workspace_controller.py` now provides a separate, intent-first preparation entry point. It is deliberately not wired into `agent_benchmark_generic.py` and does not launch a candidate. The generic runner's existing directory-based preparation path remains unchanged.
+
+The controller requires pre-existing root-owned, non-group/world-writable state, workspace-parent, workspace-mountpoint, and image-parent directories. The workspace target must be an existing unmounted directory accepted by the schema-v8 workspace identity capturer. The image destination must be absent. It creates the initial schema-v8 journal before storage side effects, then advances only through the existing validated transitions:
+
+`image_create_intent → image_created → filesystem_format_intent → filesystem_formatted → loop_attach_intent → loop_attached → mount_intent → mounted → lease_arm_intent → lease_armed`.
+
+The controller delegates image creation/format verification, loop attachment verification, and mount generation recording to the existing helpers. It arms the exact systemd watchdog lease through `arm_systemd_lease(...)` while holding the required per-run lifecycle session. The watchdog script path and state-directory argument are passed to the lease helper; the helper itself appends the journal-bound run ID and run token. The controller verifies the final schema-v8 `lease_armed` journal and closes its loop descriptor without detaching the journal-owned loop device.
+
+Failure handling is fail-closed. It does not attempt broad cleanup or detach resources after an ambiguous side effect; the durable intent remains for explicit reconciliation. The controller returns only after the mount generation and exact watchdog lease are confirmed. It has no candidate-launch operation, no runner integration flag, and no quota behavior.
+
+The unit tests inject the storage, mount, journal, and lease dependencies to verify ordering, watchdog argv construction, and fail-closed behavior before mount. These are controller orchestration tests, not a privileged end-to-end controller test with a real ext4 mount and systemd timer. That real-kernel/systemd integration remains a required validation stage before the controller can be treated as production-ready or connected to the generic runner.
