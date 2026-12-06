@@ -249,3 +249,29 @@
 **Граница этапа:** это не production-ready recovery lifecycle. Полная crash-injection matrix по всем границам freeze/manifest/copy/thaw ещё не завершена. Отдельные actors для recovery unmount/detach, atomic workspace displacement/publication и restored-tree verification не реализованы. Generic runner integration и workspace quota не включены.
 
 Следующий шаг: завершить adversarial crash/retry matrix для freeze/snapshot actor, затем реализовать отдельный exact-generation recovery unmount/detach actor. Не объединять PR и не включать quotas.
+
+
+## Initial ext4 image-creation recovery boundary — 2026-12-06
+
+На PR code HEAD `f618a425c9fec122746a7a5d0a0a95e48096fe50` добавлено безопасное продолжение первоначальной подготовки после process interruption на границе `image_create_intent`.
+
+Подтверждено:
+- если журнал уже существует в `image_create_intent`, image path отсутствует, workspace identity и image-parent identity совпадают с durable journal, а ownership inventory не выявляет конфликтов — `resume_initial_image_creation()` создаёт образ и записывает его точные device/inode/size в переход `image_created`;
+- контроллер распознаёт уже существующий initial journal и вызывает этот recovery path вместо повторного создания журнала;
+- если файл образа существует, но его inode ещё не записан в журнал, recovery отказывает fail-closed. Файл сохраняется без чтения содержимого, принятия его за свой, удаления или перезаписи;
+- изменение image-parent identity блокирует recovery;
+- блокировки берутся в установленном порядке: global workspace ownership lock, затем per-run lifecycle lock.
+
+Добавлены пять проверок, включая POSIX process-death сценарии:
+- авария до выделения образа — безопасный повтор проходит;
+- авария после создания образа, но до durable identity transition — повтор блокируется и сохраняет неоднозначный файл;
+- чужой/непривязанный файл и заменённый родительский каталог не изменяются.
+
+Проверки на точном HEAD:
+- Validate standard #47655704958 — SUCCESS: 483 tests, 10 skipped; документация, consumer-project suites и Windows finalization locking SUCCESS.
+- Linux sandbox probe #47655704923 — SUCCESS; все privileged probes прошли, включая production ext4 workspace controller, systemd watchdog cleanup и tmpfs scope.
+- PR #13 остаётся open/Draft; base `main` не менялась. Workspace quota не включать.
+
+**Граница этапа:** это recovery только для начальной границы создания образа. Существующий образ без записанной inode identity намеренно остаётся неоднозначным и требует отдельного безопасного решения; автоматическое adoption/deletion запрещено. Повторное продолжение более поздних initial states (`image_created`, `filesystem_format_intent`, `loop_attach_intent`, `mount_intent`, `lease_arm_intent`) ещё не реализовано и должно разбираться отдельно с проверкой соответствующего kernel/systemd side effect.
+
+Следующий шаг: спроектировать и протестировать восстановление из `filesystem_format_intent` и `loop_attach_intent`, особенно поиск и доказательство exact backing-image loop binding после аварии до записи loop identity. Не выделять новый loop device, пока прежний не исключён или не подтверждён.
