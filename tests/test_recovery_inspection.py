@@ -68,7 +68,12 @@ class RecoveryInspectionTests(unittest.TestCase):
             "revision": 0,
             "identity": {
                 "workspace": self.workspace_identity,
-                "image": self.image_identity,
+                "image": {
+                    **self.image_identity,
+                    "device": None,
+                    "inode": None,
+                    "size": None,
+                },
                 "loop": None,
                 "mount_history": [],
                 "current_mount": None,
@@ -80,7 +85,12 @@ class RecoveryInspectionTests(unittest.TestCase):
         }
         helper.write_journal(self.state_dir, self.run_id, record)
         helper.transition_journal(
-            self.state_dir, self.run_id, "image_create_intent", "image_created"
+            self.state_dir, self.run_id, "image_create_intent", "image_created",
+            {"image": {
+                "device": self.image_identity["device"],
+                "inode": self.image_identity["inode"],
+                "size": self.image_identity["size"],
+            }},
         )
         helper.transition_journal(
             self.state_dir, self.run_id, "image_created", "filesystem_format_intent"
