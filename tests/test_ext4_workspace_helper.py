@@ -129,10 +129,14 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
             record, {"displaced": displaced}, "restore_displace_intent"
         )
         self.assertEqual(merged["displaced"], displaced)
-        with self.assertRaisesRegex(ValueError, "only be recorded"):
+        with self.assertRaisesRegex(ValueError, "write-once"):
             helper._merge_identity(
-                record, {"displaced": displaced}, "workspace_displaced"
+                merged, {"displaced": displaced}, "workspace_displaced"
             )
+        legacy_stage = helper._merge_identity(
+            record, {"displaced": displaced}, "workspace_displaced"
+        )
+        self.assertEqual(legacy_stage["displaced"], displaced)
 
     def test_schema_v8_journal_preserves_workspace_target_identity_across_transitions(self):
         record = self.initial_v8_record()
