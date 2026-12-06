@@ -8,6 +8,7 @@ from unittest import mock
 from scripts import ext4_workspace_helper as helper
 from scripts import recovery_inspection
 from scripts import systemd_lease
+from scripts.candidate_scope import candidate_scope_unit
 
 
 class RecoveryInspectionTests(unittest.TestCase):
@@ -187,7 +188,7 @@ class RecoveryInspectionTests(unittest.TestCase):
 
     def test_active_candidate_scope_is_rejected(self):
         candidate = {
-            "scope_unit": "candidate-recovery-run.service",
+            "scope_unit": candidate_scope_unit(self.run_id, self.token),
             "argv_sha256": "a" * 64,
             "adapter_id": "test-adapter",
             "launch_intent_revision": 1,
