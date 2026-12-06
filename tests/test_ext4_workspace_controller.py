@@ -68,6 +68,14 @@ class ControllerHarness:
         return self.journal()
 
 
+    def recover_loop(self, *args):
+        self.calls.append("recover_loop")
+        if self.fail_at == "recover_loop":
+            raise RuntimeError("ambiguous loop attachment")
+        self.state = "loop_attached"
+        self.identity["loop"] = self.attachment.journal_identity()
+        return self.attachment, self.journal()
+
     def resume_format(self, *args):
         self.calls.append("resume_format")
         if self.state != "filesystem_format_intent":
@@ -127,6 +135,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             mock.patch.object(controller.helper, "create_sparse_image", side_effect=self.h.create_image),
             mock.patch.object(controller.helper, "resume_initial_image_creation", side_effect=self.h.resume_image),
             mock.patch.object(controller.helper, "resume_initial_formatting", side_effect=self.h.resume_format),
+            mock.patch.object(controller.loop_attachment_recovery, "recover_loop_attachment_intent", side_effect=self.h.recover_loop),
             mock.patch.object(controller.helper, "transition_journal", side_effect=self.h.transition),
             mock.patch.object(controller.helper, "format_image", side_effect=self.h.format_image),
             mock.patch.object(controller.helper, "verify_formatted_image", side_effect=self.h.verify_image),
@@ -213,6 +222,31 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.assertNotIn("format_image", self.h.calls)
         self.assertNotIn("attach_loop", self.h.calls)
         self.assertNotIn("mount", self.h.calls)
+
+    def test_existing_loop_attach_intent_recovers_exact_attachment_without_allocating_another(self):
+        self.h.state = "loop_attach_intent"
+        self.h.identity["image"] = {
+            "device": 8, "inode": 99, "size": 64 * 1024 * 1024,
+        }
+        result = self.prepare()
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls[:5], ["recover_loop", "verify_loop", "mount_intent", "mount", "arm_lease"])
+        self.assertNotIn("attach_loop", self.h.calls)
+        self.assertNotIn("loop_attach_intent", self.h.calls)
+        self.assertTrue(self.h.attachment.closed)
+
+    def test_ambiguous_loop_attach_intent_fails_closed_without_mount_or_new_attachment(self):
+        self.h.state = "loop_attach_intent"
+        self.h.identity["image"] = {
+            "device": 8, "inode": 99, "size": 64 * 1024 * 1024,
+        }
+        self.h.fail_at = "recover_loop"
+        with self.assertRaisesRegex(RuntimeError, "ambiguous loop attachment"):
+            self.prepare()
+        self.assertEqual(self.h.calls, ["recover_loop"])
+        self.assertNotIn("attach_loop", self.h.calls)
+        self.assertNotIn("mount", self.h.calls)
+        self.assertNotIn("arm_lease", self.h.calls)
 
     def test_invalid_watchdog_path_is_rejected_before_journal_or_storage_side_effects(self):
         with self.assertRaisesRegex(ValueError, "single-token path"):
