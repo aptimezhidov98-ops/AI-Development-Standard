@@ -182,8 +182,17 @@ def _assert_snapshot_unreserved(state_dir_fd: int, run_id: str, destination: Pat
         if not helper._RUN_ID.fullmatch(other_run):
             raise ValueError("workspace ownership inventory contains an invalid journal name")
         other = helper._read_journal_at(state_dir_fd, other_run)
-        snapshot = other["identity"].get("snapshot")
-        if snapshot is not None and snapshot["path"] == str(destination):
+        other_identity = other["identity"]
+        reserved_paths = {
+            other_identity["workspace"]["path"],
+            other_identity["image"]["path"],
+            str(_snapshot_path(other_identity["workspace"]["path"], other_run)),
+        }
+        for category in ("snapshot", "displaced"):
+            record = other_identity.get(category)
+            if record is not None:
+                reserved_paths.add(record["path"])
+        if str(destination) in reserved_paths:
             raise ValueError("recovery snapshot path is reserved by another run")
 
 
