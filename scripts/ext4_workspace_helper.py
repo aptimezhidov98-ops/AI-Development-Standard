@@ -1095,6 +1095,115 @@ def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
     return journal_path(state_dir, run_id)
 
 
+def create_initial_workspace_journal(
+    state_dir: Path,
+    run_id: str,
+    workspace: Path,
+    image: Path,
+    byte_limit: int,
+    inode_limit: int,
+    *,
+    run_token: str | None = None,
+    created_at: str | None = None,
+    workspace_identity_capturer=capture_workspace_identity,
+) -> dict:
+    """Capture and durably persist schema-v8 target identity before image or mount creation.
+
+    This is the trusted constructor for a new ext4 workspace lifecycle journal.
+    It creates no image, loop device, filesystem, mount, lease, or candidate
+    process. The caller must create the unmounted workspace directory first.
+    """
+    journal_path(state_dir, run_id)
+    if type(byte_limit) is not int or not 16 * 1024 * 1024 <= byte_limit <= 16 * 1024 * 1024 * 1024:
+        raise ValueError("workspace backing-image byte limit must be from 16 MiB to 16 GiB")
+    if type(inode_limit) is not int or not 128 <= inode_limit <= 1_000_000:
+        raise ValueError("workspace backing-image inode limit must be from 128 to 1000000")
+    token = run_token if run_token is not None else secrets.token_hex(32)
+    if not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{64}", token):
+        raise ValueError("run token must be exactly 64 lowercase hexadecimal characters")
+
+    workspace_path = Path(workspace)
+    image_path = Path(image)
+    if ".." in workspace_path.parts or ".." in image_path.parts:
+        raise ValueError("workspace and backing image paths must not contain parent traversal")
+    workspace_path = Path(os.path.abspath(os.fspath(workspace_path)))
+    image_path = Path(os.path.abspath(os.fspath(image_path)))
+    if (
+        not workspace_path.is_absolute()
+        or workspace_path.name in {"", ".", ".."}
+        or not image_path.is_absolute()
+        or image_path.name in {"", ".", ".."}
+    ):
+        raise ValueError("workspace and backing image paths must be canonical absolute paths")
+    if (
+        workspace_path == image_path
+        or workspace_path in image_path.parents
+        or image_path in workspace_path.parents
+    ):
+        raise ValueError("workspace and backing image must not be nested or overlap")
+
+    workspace_identity = workspace_identity_capturer(workspace_path)
+    if (
+        not isinstance(workspace_identity, dict)
+        or workspace_identity.get("path") != str(workspace_path)
+        or set(workspace_identity) != {
+            "path", "parent_device", "parent_inode", "target_device", "target_inode"
+        }
+    ):
+        raise ValueError("workspace identity capture returned an invalid schema-v8 identity")
+
+    image_parent_fd = _open_directory_path(image_path.parent)
+    try:
+        parent_info = os.fstat(image_parent_fd)
+        try:
+            os.stat(image_path.name, dir_fd=image_parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("backing image destination must be absent before journal creation")
+        image_parent_identity = {
+            "parent_device": parent_info.st_dev,
+            "parent_inode": parent_info.st_ino,
+        }
+    finally:
+        os.close(image_parent_fd)
+
+    from datetime import datetime, timezone
+    timestamp = created_at or datetime.now(timezone.utc).isoformat()
+    state = {
+        "schema_version": 8,
+        "run_id": run_id,
+        "run_token": token,
+        "created_at": timestamp,
+        "state": "image_create_intent",
+        "revision": 0,
+        "identity": {
+            "workspace": workspace_identity,
+            "image": {
+                "path": str(image_path),
+                **image_parent_identity,
+                "device": None,
+                "inode": None,
+                "size": None,
+                "byte_limit": byte_limit,
+                "inode_limit": inode_limit,
+            },
+            "loop": None,
+            "mount_history": [],
+            "current_mount": None,
+            "lease": None,
+            "snapshot": None,
+            "displaced": None,
+            "candidate": None,
+        },
+    }
+    write_journal(state_dir, run_id, state)
+    persisted = read_journal(state_dir, run_id)
+    if persisted != state:
+        raise RuntimeError("initial schema-v8 workspace journal was not durably verified")
+    return persisted
+
+
 def _merge_identity(current: dict, updates: dict, new_state: str) -> dict:
     if not isinstance(updates, dict) or not updates:
         raise ValueError("identity updates must be a non-empty mapping")
