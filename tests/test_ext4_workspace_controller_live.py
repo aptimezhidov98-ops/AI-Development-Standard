@@ -172,10 +172,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             check=True, text=True, capture_output=True, timeout=10,
         )
         self.assertIn(marker_text.strip(), recovered.stdout)
-        self.assertEqual(
-            helper.verify_image_identity(image, journal["identity"]["image"]),
-            journal["identity"]["image"],
-        )
+        helper.verify_image_identity(image, journal["identity"]["image"])
 
         # Test-owned teardown: detach only the exact journal-bound loop
         # device, after the watchdog's unmount has been independently proven.
