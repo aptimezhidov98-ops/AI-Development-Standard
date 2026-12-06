@@ -392,7 +392,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                     os.close(gate_write)
                     os.close(result_read)
                     try:
-                        if os.read(gate_read, 1) != b"go":
+                        if os.read(gate_read, 1) not in (b"g", b"o"):
                             os._exit(91)
                         helper.write_journal(
                             self.state_dir,
