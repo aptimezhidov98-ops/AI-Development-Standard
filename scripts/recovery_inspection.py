@@ -18,6 +18,7 @@ def inspect_recovery_workspace(
     workspace_verifier: Callable = ext4_workspace_helper.verify_workspace_identity,
     image_verifier: Callable = ext4_workspace_helper.verify_image_identity,
     loop_opener: Callable = ext4_workspace_helper.open_recorded_loop_device,
+    loop_verifier: Callable = ext4_workspace_helper.verify_loop_attachment,
     mount_absence_verifier: Callable = ext4_workspace_helper.verify_mount_absent_in_namespace,
     lease_verifier: Callable = systemd_lease.verify_watchdog_lease_stopped,
     candidate_inspector: Callable = candidate_process_scope.inspect_candidate_scope,
@@ -33,7 +34,7 @@ def inspect_recovery_workspace(
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("a valid run identifier is required")
 
-    with ext4_workspace_helper.workspace_ownership_lock(state_dir):
+    with ext4_workspace_helper.workspace_ownership_lock(state_dir) as ownership_dir_fd:
         with ext4_workspace_helper.lifecycle_session(state_dir, run_id) as session:
             journal = session.read()
             if journal.get("schema_version") != 8:
@@ -69,10 +70,7 @@ def inspect_recovery_workspace(
             # current run is excluded; every other non-complete run remains an
             # owner, including blocked journals.
             ext4_workspace_helper.assert_workspace_unowned(
-                ext4_workspace_helper._open_state_dir(state_dir),
-                run_id,
-                workspace["path"],
-                image["path"],
+                ownership_dir_fd, run_id, workspace["path"], image["path"]
             )
 
             expected_lease = systemd_lease.systemd_lease_identity(
@@ -88,7 +86,7 @@ def inspect_recovery_workspace(
 
             loop_attachment = loop_opener(journal)
             try:
-                loop_observation = ext4_workspace_helper.verify_loop_attachment(
+                loop_observation = loop_verifier(
                     loop_attachment,
                     {
                         "device": image["device"],
