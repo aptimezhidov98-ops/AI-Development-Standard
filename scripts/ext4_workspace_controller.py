@@ -130,19 +130,33 @@ def prepare_ext4_workspace(
 
     # The constructor takes the global ownership lock internally. Do not hold
     # it here: its lock is non-reentrant and must precede the per-run lock.
-    initial = helper.create_initial_workspace_journal(
-        state_dir, run_id, workspace, image, byte_limit, inode_limit
-    )
-    if initial.get("schema_version") != 8 or initial.get("state") != "image_create_intent":
-        raise RuntimeError("initial schema-v8 journal was not durably created")
+    try:
+        initial = helper.create_initial_workspace_journal(
+            state_dir, run_id, workspace, image, byte_limit, inode_limit
+        )
+    except FileExistsError:
+        # A previous invocation may have durably created the initial intent
+        # and died before image allocation. Resume only if the final image path
+        # is still absent; an unjournaled existing image is ambiguous and must
+        # be preserved for operator inspection.
+        initial = helper.resume_initial_image_creation(
+            state_dir, run_id, workspace, image, byte_limit, inode_limit
+        )
 
-    image_identity = helper.create_sparse_image(image, byte_limit)
-    journal = helper.transition_journal(
-        state_dir, run_id, "image_create_intent", "image_created",
-        {"image": image_identity},
-    )
-    if journal.get("state") != "image_created":
-        raise RuntimeError("image-created journal transition was not verified")
+    if initial.get("schema_version") != 8:
+        raise RuntimeError("initial schema-v8 journal was not durably verified")
+    if initial.get("state") == "image_create_intent":
+        image_identity = helper.create_sparse_image(image, byte_limit)
+        journal = helper.transition_journal(
+            state_dir, run_id, "image_create_intent", "image_created",
+            {"image": image_identity},
+        )
+        if journal.get("state") != "image_created":
+            raise RuntimeError("image-created journal transition was not verified")
+    elif initial.get("state") == "image_created":
+        journal = initial
+    else:
+        raise ValueError("existing journal is not at a resumable initial preparation boundary")
 
     journal = helper.transition_journal(
         state_dir, run_id, "image_created", "filesystem_format_intent"
