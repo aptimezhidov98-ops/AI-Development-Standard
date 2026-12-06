@@ -145,39 +145,51 @@ def discover_unique_loop_attachment(
         raise ValueError("journal image identity is incomplete")
     helper.verify_image_identity(image_path, image_identity)
 
-    names_before = _device_names(sysfs_root)
+    def scan_inventory():
+        names = _device_names(sysfs_root)
+        found = []
+        try:
+            for name in names:
+                inspected = _open_and_inspect(
+                    name, image_path, image_identity, Path(dev_root), Path(sysfs_root),
+                    open_fn, fstat_fn, ioctl_fn,
+                )
+                if inspected is not None:
+                    found.append(inspected)
+            if _device_names(sysfs_root) != names:
+                raise RuntimeError("loop-device inventory changed during recovery scan")
+            return names, found
+        except BaseException:
+            for item, _ in found:
+                item.close()
+            raise
+
     matches = []
+    confirmation = []
     try:
-        for name in names_before:
-            inspected = _open_and_inspect(
-                name, image_path, image_identity, Path(dev_root), Path(sysfs_root),
-                open_fn, fstat_fn, ioctl_fn,
-            )
-            if inspected is not None:
-                matches.append(inspected)
-        names_after = _device_names(sysfs_root)
-        if names_after != names_before:
-            raise RuntimeError("loop-device inventory changed during recovery scan")
+        names_before, matches = scan_inventory()
         if len(matches) != 1:
             raise RuntimeError(
                 "expected exactly one matching loop attachment; refusing automatic allocation"
             )
         attachment, observed = matches[0]
-        # Re-open the selected path and compare the current path binding with the held fd.
-        current = _open_and_inspect(
-            Path(attachment.path).name, image_path, image_identity, Path(dev_root),
-            Path(sysfs_root), open_fn, fstat_fn, ioctl_fn,
-        )
-        if current is None:
-            raise RuntimeError("matching loop attachment disappeared during recovery")
-        current_attachment, current_identity = current
-        try:
-            if current_identity != observed or (
-                current_attachment.major, current_attachment.minor
-            ) != (attachment.major, attachment.minor):
-                raise RuntimeError("loop attachment changed during recovery revalidation")
-        finally:
-            current_attachment.close()
+
+        # A second full scan catches a device that became attached after its
+        # entry was inspected in the first pass. This narrows, but cannot
+        # eliminate, races with arbitrary external root processes.
+        names_confirmed, confirmation = scan_inventory()
+        if names_confirmed != names_before or len(confirmation) != 1:
+            raise RuntimeError("loop attachment inventory is not uniquely stable")
+        confirmed_attachment, confirmed_identity = confirmation[0]
+        if (
+            confirmed_identity != observed
+            or confirmed_attachment.path != attachment.path
+            or (confirmed_attachment.major, confirmed_attachment.minor)
+            != (attachment.major, attachment.minor)
+        ):
+            raise RuntimeError("loop attachment changed during full inventory revalidation")
+
+        helper.verify_image_identity(image_path, image_identity)
         final_identity = helper.verify_loop_attachment(
             attachment, image_identity, sysfs_root, ioctl_fn=ioctl_fn, fstat_fn=fstat_fn
         )
@@ -185,9 +197,12 @@ def discover_unique_loop_attachment(
             raise RuntimeError("held loop descriptor changed during final revalidation")
         return attachment
     except BaseException:
-        for attachment, _ in matches:
-            attachment.close()
+        for item, _ in matches:
+            item.close()
         raise
+    finally:
+        for item, _ in confirmation:
+            item.close()
 
 
 def recover_loop_attachment_intent(
