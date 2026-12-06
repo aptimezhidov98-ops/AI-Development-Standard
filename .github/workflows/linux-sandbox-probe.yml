@@ -10,11 +10,14 @@ on:
       - "scripts/agent_benchmark_generic.py"
       - "scripts/workspace_snapshot.py"
       - "scripts/ext4_workspace_helper.py"
+      - "scripts/ext4_workspace_controller.py"
       - "scripts/systemd_lease.py"
       - "scripts/watchdog_recovery.py"
       - "tests/test_systemd_lease.py"
       - "tests/test_watchdog_expiry.py"
       - "tests/test_watchdog_expiry_live.py"
+      - "tests/test_ext4_workspace_controller_live.py"
+      - "tests/test_ext4_workspace_controller.py"
       - "docs/benchmark-runs/WATCHDOG-EXPIRY-ACTOR-CONTRACT.md"
       - "scripts/process_scope.py"
       - "tests/test_process_scope.py"
@@ -648,6 +651,12 @@ jobs:
         run: |
           set -euo pipefail
           sudo python3 -m unittest discover -s tests -p test_watchdog_expiry_live.py -v
+
+      - name: Verify the production ext4 workspace controller with live systemd and loop devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo python3 -m unittest discover -s tests -p test_ext4_workspace_controller_live.py -v
 
       - name: Probe watchdog cleanup of a durable ext4 workspace image
         shell: bash
