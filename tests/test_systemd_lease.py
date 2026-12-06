@@ -522,6 +522,7 @@ class FakeLeaseArmRunner:
 
 class FiredWatchdogInvocationTests(unittest.TestCase):
     def inspect(self, runner, **kwargs):
+        runner.timer_state = "inactive"
         kwargs.setdefault("timer_trigger_unit", TIMER_UNIT)
         kwargs.setdefault(
             "timer_trigger_monotonic_usec", str(runner.last_trigger_monotonic)
