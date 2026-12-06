@@ -46,7 +46,7 @@ class FakeSystemctl:
         self.service_unloaded = False
         self.unload_timer_after_stop = False
         self.timer_unloaded = False
-        self.last_trigger_monotonic = "123456789"
+        self.last_trigger_monotonic = "0"
         self.main_pid = str(os.getpid())
         self.invocation_id = "d" * 32
 
@@ -523,6 +523,7 @@ class FakeLeaseArmRunner:
 class FiredWatchdogInvocationTests(unittest.TestCase):
     def inspect(self, runner, **kwargs):
         runner.timer_state = "inactive"
+        runner.last_trigger_monotonic = "123456789"
         kwargs.setdefault("timer_trigger_unit", TIMER_UNIT)
         kwargs.setdefault(
             "timer_trigger_monotonic_usec", str(runner.last_trigger_monotonic)
@@ -591,6 +592,7 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
         runner = FakeSystemctl()
         runner.service_state = "active"
         runner.timer_state = "inactive"
+        runner.last_trigger_monotonic = "123456789"
         evidence = systemd_lease.stop_watchdog_timer_for_current_invocation(
             LEASE, RUN_ID, EXECUTABLE, ARGV,
             pid=os.getpid(), invocation_id="d" * 32, runner=runner,
