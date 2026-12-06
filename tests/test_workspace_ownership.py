@@ -77,6 +77,51 @@ class WorkspaceOwnershipTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already reserved"):
             helper.write_journal(self.state_dir, "owner-three", same_image)
 
+    def test_backing_image_hardlink_alias_is_rejected_by_inode_identity(self):
+        first = self.journal("owner-one")
+        helper.write_journal(self.state_dir, "owner-one", first)
+        image_path = Path(first["identity"]["image"]["path"])
+        with image_path.open("wb") as stream:
+            stream.truncate(64 * 1024 * 1024)
+        image_stat = image_path.stat()
+        helper.transition_journal(
+            self.state_dir,
+            "owner-one",
+            "image_create_intent",
+            "image_created",
+            {
+                "image": {
+                    "device": image_stat.st_dev,
+                    "inode": image_stat.st_ino,
+                    "size": image_stat.st_size,
+                }
+            },
+        )
+
+        alias = self.root / "different-name.img"
+        os.link(image_path, alias)
+        second = self.journal("owner-two")
+        alias_identity = {
+            "path": str(alias),
+            "parent_device": alias.parent.stat().st_dev,
+            "parent_inode": alias.parent.stat().st_ino,
+            "device": image_stat.st_dev,
+            "inode": image_stat.st_ino,
+            "size": image_stat.st_size,
+            "byte_limit": 64 * 1024 * 1024,
+            "inode_limit": 1024,
+        }
+        with helper.workspace_ownership_lock(self.state_dir) as dir_fd:
+            with self.assertRaisesRegex(ValueError, "identity is already reserved"):
+                helper.assert_workspace_unowned(
+                    dir_fd,
+                    "owner-two",
+                    second["identity"]["workspace"]["path"],
+                    str(alias),
+                    second["identity"]["workspace"],
+                    alias_identity,
+                )
+
     def test_ownership_lock_is_exclusive_and_nonblocking_by_default(self):
         with helper.workspace_ownership_lock(self.state_dir):
             with self.assertRaises(BlockingIOError):
