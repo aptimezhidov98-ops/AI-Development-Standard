@@ -53,13 +53,14 @@ The first live Linux run exposed an unrelated inventory edge case: unused loop d
 
 **Code verification at `e7db1b8fe302ff8a8e33a07095b5a426d6f5b34e`:** Validate standard passed (546 tests, 10 skipped); Windows finalization checks passed; the complete Linux sandbox probe passed, including live production ext4 controller/watchdog/recovery cleanup checks. The recovery contract now records these results in its 2026-12-07 checkpoint. A documentation-only follow-up commit is being validated separately.
 
-## Next implementation stage
+## Follow-on cleanup witness lifecycle — completed 2026-12-07
 
-Implement the cleanup actor's durable namespace-witness lifecycle:
-- validate the witness against `mount_history[0]` (generation 1), not the latest recovery mount generation;
-- keep the current latest-generation mount-absence check for the namespace in which the final recovery mount was observed;
-- remove the witness only after the displaced directory, backing image, and recovery manifest have been removed and their parent directories fsynced;
-- make retries from `cleanup_intent` fail closed if the witness is missing while any earlier artifact remains, but allow completion if the witness is absent only after all earlier cleanup operations are durably complete;
-- add process-death tests at witness validation, each destructive cleanup boundary, witness unlink, and terminal journalization.
+- **[x]** Validate the immutable sidecar against `mount_history[0]` (generation 1), even when later recovery mount generations were created in other namespaces.
+- **[x]** Preserve the existing latest-generation mount-absence check for the namespace in which the final recovery mount was observed.
+- **[x]** Remove the witness only after the displaced directory, backing image, and recovery manifest have been removed and their parent directories fsynced.
+- **[x]** Fail closed if the witness is missing while any earlier artifact remains; allow retry completion with an absent witness only after all earlier cleanup operations are absent and the state directory is fsynced.
+- **[x]** Add process-death tests after cleanup intent, displaced-directory removal, image unlink, manifest unlink, witness unlink, and witness fsync before terminal journalization.
+
+**Code verification at `dc18ea3914f5848eab51d9ff148efefb4bf5f464`:** Validate standard passed (552 tests, 10 skipped); Windows finalization checks passed; the complete Linux sandbox probe passed, including live ext4 controller/watchdog/recovery cleanup. The recovery contract now records the verified cleanup behavior. The documentation-only follow-up commit is being validated separately.
 
 Quotas remain disabled. PR #13 remains Draft/unmerged, and `main` must not be modified.
