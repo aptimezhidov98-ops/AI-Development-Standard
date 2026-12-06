@@ -935,6 +935,7 @@ def assert_workspace_unowned(
             )
 
 
+@contextmanager
 def _locked_state_dir(state_dir: Path, run_id: str, blocking: bool = False):
     """Pin the protected state directory and acquire its stable per-run lock."""
     journal_path(state_dir, run_id)
