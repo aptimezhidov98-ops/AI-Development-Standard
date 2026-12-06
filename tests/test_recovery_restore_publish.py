@@ -95,7 +95,7 @@ class RecoveryRestorePublishTests(unittest.TestCase):
                     "inode": image.st_ino, "size": image.st_size,
                 },
                 "loop": self.loop, "mount_history": [{
-                    "generation": 2, "mount_id": "222",
+                    "generation": 1, "mount_id": "222",
                     "mount_namespace_device": 10, "mount_namespace_inode": 20,
                     "observed_revision": 30, "target": str(self.workspace),
                     "filesystem": "ext4", "source": self.loop["path"],
