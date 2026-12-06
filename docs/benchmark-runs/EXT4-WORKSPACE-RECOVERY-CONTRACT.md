@@ -1,6 +1,6 @@
 # Generation-aware ext4 workspace recovery contract
 
-**Status:** staged implementation; not a production-readiness claim. Schema v8 and the read-only recovery inspection actor are implemented and covered by CI. Recovery remount, freeze/snapshot/restore orchestration, generic runner integration, and the complete crash-injection matrix remain unfinished.  
+**Status:** staged implementation; not a production-readiness claim. Schema v8, the read-only recovery inspection actor, and the recovery remount actor are implemented and covered by unit CI. Live end-to-end recovery, production runner integration, freeze/snapshot/restore orchestration, and the complete crash-injection matrix remain unfinished.  
 **Current journal contracts:** [schema v6](CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](CANDIDATE-JOURNAL-SCHEMA-V7.md), and [schema v8](CANDIDATE-JOURNAL-SCHEMA-V8.md). Older v4/v5 references in this document are retained as design history, not as the current journal specification.
 **Scope:** Linux ext4 loop-backed benchmark workspace on the existing PR #13 branch. Windows backend, macOS, and production workspace quota enablement are outside this change.
 
@@ -108,6 +108,22 @@ The actor performs no mount, unmount, loop allocation/configuration/detach, syst
 - no other non-complete journal reserving the same workspace or image path, directory entry, or observed inode identity. Malformed inventory fails closed.
 
 After all observations pass, it durably advances only the journal from `recovery_inspection_intent` to `recovery_inspected`. The return value explicitly sets `remount_authorized=false`: inspection is evidence for the next actor, not a capability or permission to mount. The eventual remount actor must repeat all live checks while holding the same global-before-per-run lock order immediately before its fd-pinned mount operation. A failed observation leaves the journal in the non-success inspection-intent state for safe retry; it never reports inspection success.
+
+### 4.3 Recovery remount actor
+
+`scripts/recovery_remount.py::remount_recovery_workspace()` implements the schema-v8 remount operation as a separate actor. It accepts only `recovery_inspected` or a retryable `recovery_mount_intent` journal. It acquires the global ownership lock before the per-run lifecycle lock and retains both across all checks, mount, observation, and journal persistence.
+
+The actor does not trust the previous inspection result. Under the locks it repeats the full live prerequisite checks: workspace parent/target identity, backing-image parent/file identity, exact loop attachment, previous mount absence in the recorded namespace, watchdog timer/service quiescence, candidate-scope emptiness when applicable, and cross-run ownership inventory.
+
+It then opens and pins the exact schema-v8 workspace target, verifies its recorded target device/inode, and persists `recovery_mount_intent` before invoking the existing fd-pinned `fsopen/fsconfig/fsmount/move_mount` path. The source is exclusively the journal-recorded loop device; the actor never allocates, configures, substitutes, or detaches a loop device. After the mount syscall it independently observes the exact ext4 mount in the calling thread's recorded namespace, re-verifies the held loop attachment, and records the next append-only mount generation through `LifecycleSession.record_recovery_mount()`.
+
+Failure semantics are intentionally asymmetric:
+
+- A failure before the mount side effect leaves the durable intent. A retry is permitted only after the actor repeats all checks and proves the target still unmounted.
+- A failure after the kernel mount side effect (including observation or journal persistence failure) leaves `recovery_mount_intent` and does not attempt rollback or a second mount. A later pass sees the occupied target and fails closed pending explicit reconciliation.
+- The actor closes the pinned target and loop descriptors on all exit paths, including descriptor-close errors.
+
+Unit tests cover successful generation-two recording, conflict rejection before opening the loop device, candidate-scope rejection, and post-mount observation failure without rollback. The actor is **not yet exercised by a privileged live recovery-remount integration test**. Existing Linux live probes cover the lower-level fd-pinned mount, loop, systemd, and watchdog primitives separately; they are not evidence of end-to-end recovery.
 
 Unit coverage includes successful inspection, active candidate rejection, mount-conflict rejection, and durable non-success state on failure. The ownership inventory also has a regression test for two different pathnames that are hard links to the same backing-image inode.
 
