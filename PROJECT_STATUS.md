@@ -6,7 +6,7 @@
 ## Актуальная проверенная контрольная точка
 
 - PR #13 — Draft/open; ветка feat/linux-bwrap-runner-integration; base main. Merge/release/deploy не выполнялись.
-- Последний проверенный HEAD: 8ef219e086d9743f91cabdf5d44205f216e6c1cb (test: cover remaining freeze snapshot crash boundaries).
+- Последний проверенный кодовый HEAD: 8ef219e086d9743f91cabdf5d44205f216e6c1cb (test: cover remaining freeze snapshot crash boundaries). Текущий HEAD содержит только последующее обновление этого контрольного документа.
 - Validate standard #47652181914 — SUCCESS: **457 тестов пройдены, 10 штатно пропущены**; документация и Windows finalization locking прошли.
 - Linux sandbox probe #47652181925 — SUCCESS: все privileged probes прошли, включая watchdog expiry и production ext4 workspace controller с реальным systemd/loop/ext4. Отдельный unit-test шаг в Linux workflow был штатно skipped, поскольку полный набор выполнен в Validate standard.
 - В tests/test_recovery_freeze_snapshot_process_crash.py добавлены пять process-death сценариев: после freeze intent, после snapshot-copy intent, при частичной копии, после проверки snapshot до thaw и после финальной durable journal transition. Все пять прошли в полном CI.
@@ -21,8 +21,8 @@
 - Репозиторий: https://github.com/aptimezhidov98-ops/AI-Development-Standard
 - Ветка: feat/linux-bwrap-runner-integration
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open
-- Проверенный HEAD: 8ef219e086d9743f91cabdf5d44205f216e6c1cb
-- CI: Validate standard #47652181914 — SUCCESS; Linux sandbox probe #47652181925 — SUCCESS.
+- Текущий HEAD: 550a1aabe83d9e006c17d197dffa8688fee6b915 (только PROJECT_STATUS.md); последний проверенный кодовый HEAD: 8ef219e086d9743f91cabdf5d44205f216e6c1cb.
+- CI на кодовом HEAD: Validate standard #47652181914 — SUCCESS; Linux sandbox probe #47652181925 — SUCCESS. Проверка документационного HEAD ещё ожидается.
 - main не изменялась.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
