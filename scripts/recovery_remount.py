@@ -193,9 +193,13 @@ def remount_recovery_workspace(
                     "mounted": mounted,
                 }
             finally:
-                if target_fd is not None:
-                    close_fd(target_fd)
-                if parent_fd is not None:
-                    close_fd(parent_fd)
-                if loop_attachment is not None:
-                    loop_attachment.close()
+                try:
+                    if target_fd is not None:
+                        close_fd(target_fd)
+                finally:
+                    try:
+                        if parent_fd is not None:
+                            close_fd(parent_fd)
+                    finally:
+                        if loop_attachment is not None:
+                            loop_attachment.close()
