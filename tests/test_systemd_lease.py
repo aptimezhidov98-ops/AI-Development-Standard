@@ -81,6 +81,7 @@ class FakeSystemctl:
                 if self.service_unloaded:
                     output = "\n".join((
                         f"Id={SERVICE_UNIT}",
+                        "LoadState=not-found",
                         "ActiveState=inactive",
                         "SubState=dead",
                         "ControlGroup=",
@@ -399,6 +400,91 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
 
 
 
+
+
+class SystemdLeasePostExitVerificationTests(unittest.TestCase):
+    def test_post_exit_verification_accepts_loaded_inactive_exact_pair_without_stopping(self):
+        runner = FakeSystemctl()
+        runner.timer_state = "inactive"
+        runner.service_state = "inactive"
+        result = systemd_lease.verify_watchdog_lease_stopped(
+            LEASE, RUN_ID, LEASE["run_token"], runner=runner
+        )
+        self.assertTrue(result["stopped"])
+        self.assertEqual(result["timer"]["load_state"], "loaded")
+        self.assertEqual(result["service"]["load_state"], "loaded")
+        self.assertEqual(result["pending_jobs"], [])
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+    def test_post_exit_verification_accepts_garbage_collected_exact_pair(self):
+        runner = FakeSystemctl()
+        runner.timer_unloaded = True
+        runner.service_unloaded = True
+        result = systemd_lease.verify_watchdog_lease_stopped(
+            LEASE, RUN_ID, LEASE["run_token"], runner=runner
+        )
+        self.assertEqual(result["timer"]["load_state"], "not-found")
+        self.assertEqual(result["service"]["load_state"], "not-found")
+        self.assertTrue(result["stopped"])
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+    def test_post_exit_verification_rejects_active_or_transitional_units(self):
+        for attribute, value in (
+            ("timer_state", "active"),
+            ("service_state", "active"),
+        ):
+            with self.subTest(attribute=attribute):
+                runner = FakeSystemctl()
+                setattr(runner, attribute, value)
+                with self.assertRaisesRegex(ValueError, "inactive/dead"):
+                    systemd_lease.verify_watchdog_lease_stopped(
+                        LEASE, RUN_ID, LEASE["run_token"], runner=runner
+                    )
+                self.assertFalse(any("stop" in command for command in runner.commands))
+
+    def test_post_exit_verification_rejects_pending_reactivation_and_wrong_lease(self):
+        runner = FakeSystemctl()
+        runner.timer_state = "inactive"
+        runner.service_state = "inactive"
+        runner.pending_jobs = [(31, SERVICE_UNIT, "start", "waiting")]
+        with self.assertRaisesRegex(ValueError, "pending systemd jobs"):
+            systemd_lease.verify_watchdog_lease_stopped(
+                LEASE, RUN_ID, LEASE["run_token"], runner=runner
+            )
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+        with self.assertRaisesRegex(ValueError, "run-derived pair"):
+            systemd_lease.verify_watchdog_lease_stopped(
+                {**LEASE, "service_unit": "other.service"},
+                RUN_ID,
+                LEASE["run_token"],
+                runner=FakeSystemctl(),
+            )
+
+    def test_post_exit_verification_rejects_failed_or_mismatched_unit_observation(self):
+        cases = (
+            ("LoadState=loaded", "LoadState=error", "timer"),
+            (f"Id={SERVICE_UNIT}", "Id=other.service", "service"),
+            ("SubState=dead", "SubState=failed", "service"),
+        )
+        for old, new, unit_kind in cases:
+            with self.subTest(old=old, new=new):
+                runner = FakeSystemctl()
+                runner.timer_state = "inactive"
+                runner.service_state = "inactive"
+                original = runner.__call__
+
+                def altered(command, **kwargs):
+                    result = original(command, **kwargs)
+                    expected = TIMER_UNIT if unit_kind == "timer" else SERVICE_UNIT
+                    if "show" in command and command[-1] == expected:
+                        result.stdout = result.stdout.replace(old, new)
+                    return result
+
+                with self.assertRaises(ValueError):
+                    systemd_lease.verify_watchdog_lease_stopped(
+                        LEASE, RUN_ID, LEASE["run_token"], runner=altered
+                    )
 
 
 def _create_mounted_v7_journal(state_dir: Path, run_id: str, run_token: str, version: int = 7):
