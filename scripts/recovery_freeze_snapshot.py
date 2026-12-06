@@ -339,7 +339,8 @@ def freeze_and_snapshot_recovery_workspace(
                 mount_observation = _verify_live_mount(
                     mount_fd, Path(workspace["path"]), loop, generation, mount_observer
                 )
-                state_fd = helper._open_state_dir(state_dir)
+                # Reuse the directory inode protected by the global ownership lock.
+                state_fd = os.dup(ownership_dir_fd)
 
                 # A retry may have died after the kernel freeze but before the
                 # journal advanced, or after snapshot creation. Revalidate the
