@@ -50,6 +50,9 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="watchdog-expiry-live-") as directory:
             root = Path(directory)
+            # The candidate runs as nobody and must be able to create only its
+            # test PID marker; protected state remains in a mode-0700 child.
+            root.chmod(0o755)
             state_dir = root / "state"
             state_dir.mkdir(mode=0o700)
             image = root / "workspace.img"
