@@ -14,9 +14,11 @@ import sys
 
 try:
     from . import ext4_workspace_helper as helper
+    from . import loop_attachment_recovery
     from . import systemd_lease
 except ImportError:  # Support direct execution from the scripts directory.
     import ext4_workspace_helper as helper
+    import loop_attachment_recovery
     import systemd_lease
 
 
