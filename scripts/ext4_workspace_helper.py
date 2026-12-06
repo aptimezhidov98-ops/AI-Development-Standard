@@ -412,6 +412,11 @@ _V7_TO_V5_STATE = {
 }
 # Schema v8 adds immutable identity for the underlying workspace mountpoint.
 # Its lifecycle graph and all other identity invariants are exactly v7.
+_RECOVERY_ONLY_STATES = {
+    "recovery_inspection_intent", "recovery_inspected", "recovery_mount_intent",
+    "recovery_mounted", "recovery_freeze_intent", "recovery_frozen",
+    "recovery_snapshot_copying", "recovery_snapshot_verified",
+}
 _STATES_V8_SET = set(_STATES_V7_SET)
 _STATE_TRANSITIONS_V8 = {
     state: set(targets) for state, targets in _STATE_TRANSITIONS_V7.items()
@@ -975,6 +980,11 @@ def _record_mount_at(
     current = _read_journal_at(dir_fd, run_id)
     if current["state"] != expected_state:
         raise ValueError("journal state changed; expected state mismatch")
+    if not is_v8 and (
+        new_state in _RECOVERY_ONLY_STATES
+        or (expected_state in _RECOVERY_ONLY_STATES and new_state != "blocked")
+    ):
+        raise ValueError("workspace recovery inspection and remount require schema v8 target identity")
     if (expected_state, new_state) not in {
         ("mount_intent", "mounted"),
         ("recovery_mount_intent", "recovery_mounted"),
@@ -987,6 +997,8 @@ def _record_mount_at(
             raise ValueError("initial mount requires empty history and null current mount")
     elif not history or identity["current_mount"] is not None:
         raise ValueError("recovery mount requires prior history and a verified unmounted state")
+    if expected_state == "recovery_mount_intent" and current["schema_version"] != 8:
+        raise ValueError("recovery mount generation requires schema v8 workspace target identity")
     required = {
         "mount_id", "mount_namespace_device", "mount_namespace_inode",
         "target", "filesystem", "source", "major", "minor",
@@ -2011,6 +2023,8 @@ def mount_image_and_record(
         journal = session.read()
         if journal.get("state") != expected_state:
             raise ValueError("journal is not in the required mount-intent state")
+        if recovery and journal.get("schema_version") != 8:
+            raise ValueError("recovery mount requires schema v8 workspace target identity")
         identity = journal["identity"]
         if identity["workspace"].get("path") != target_text:
             raise ValueError("mount target does not match the journal workspace")
