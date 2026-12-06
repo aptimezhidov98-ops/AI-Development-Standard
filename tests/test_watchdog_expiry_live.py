@@ -184,6 +184,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 # the exact scope until the watchdog quiesces it.
                 marker_dir = root / "candidate-marker"
                 marker_dir.mkdir(mode=0o755)
+                marker_dir.chmod(0o755)
                 child_pid_file = marker_dir / "child.pid"
                 candidate_unit = candidate_scope_unit(run_id, run_token)
                 candidate_script = (
