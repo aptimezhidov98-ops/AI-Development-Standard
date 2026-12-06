@@ -158,13 +158,11 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
             original(*args, **kwargs)
             os._exit(82)
 
-        self._crash_child(self.dependencies(), 82)
+        with mock.patch.object(actor, "_publish_manifest", side_effect=publish_then_die):
+            self._crash_child(self.dependencies(), 82)
         self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "recovery_frozen")
         self.assertTrue((self.state_dir / actor._manifest_name(self.run_id)).is_file())
-        with mock.patch.object(actor, "_publish_manifest", side_effect=publish_then_die):
-            # The child inherited the patched function only when the patch is active;
-            # run a dedicated child below so the durable write precedes process death.
-            pass
+        self._retry_and_verify()
 
     def test_process_exit_after_snapshot_copy_reconciles_verified_existing_copy(self):
         self._install_mount_verification()
