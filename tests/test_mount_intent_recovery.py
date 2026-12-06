@@ -41,19 +41,29 @@ class MountIntentRecoveryTests(unittest.TestCase):
         self.workspace = self.workspace_parent / self.run_id
         self.workspace.mkdir(mode=0o700)
         self.image = self.image_parent / f"{self.run_id}.img"
+        self.namespace = {"device": 9, "inode": 99001}
+        self.mountinfo = self.root / "mountinfo"
+        self.mountinfo.write_text("", encoding="utf-8")
+        self._create_mount_intent()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _create_mount_intent(self):
+        initial = helper.create_initial_workspace_journal(
+            self.state_dir,
+            self.run_id,
+            self.workspace,
+            self.image,
+            self.BYTE_LIMIT,
+            self.INODE_LIMIT,
+            run_token=self.token,
+        )
         with self.image.open("wb") as stream:
             stream.truncate(self.BYTE_LIMIT)
-        parent = self.workspace_parent.stat()
-        target = self.workspace.stat()
-        image_parent = self.image_parent.stat()
         image = self.image.stat()
-        self.workspace_identity = {
-            "path": str(self.workspace),
-            "parent_device": parent.st_dev,
-            "parent_inode": parent.st_ino,
-            "target_device": target.st_dev,
-            "target_inode": target.st_ino,
-        }
+        image_parent = self.image_parent.stat()
+        self.workspace_identity = initial["identity"]["workspace"]
         self.image_identity = {
             "path": str(self.image),
             "parent_device": image_parent.st_dev,
@@ -73,9 +83,6 @@ class MountIntentRecoveryTests(unittest.TestCase):
             "offset": 0,
             "size_limit": self.BYTE_LIMIT,
         }
-        self.namespace = {"device": 9, "inode": 99001}
-        self.mountinfo = self.root / "mountinfo"
-        self.mountinfo.write_text("", encoding="utf-8")
         self.attachment = FakeAttachment(self.loop_identity)
         self.mount_observation = {
             "mount_id": "44",
@@ -87,21 +94,6 @@ class MountIntentRecoveryTests(unittest.TestCase):
             "major": self.loop_identity["major"],
             "minor": self.loop_identity["minor"],
         }
-        self._create_mount_intent()
-
-    def tearDown(self):
-        self.temp.cleanup()
-
-    def _create_mount_intent(self):
-        helper.create_initial_workspace_journal(
-            self.state_dir,
-            self.run_id,
-            self.workspace,
-            self.image,
-            self.BYTE_LIMIT,
-            self.INODE_LIMIT,
-            run_token=self.token,
-        )
         helper.transition_journal(
             self.state_dir, self.run_id, "image_create_intent", "image_created",
             {"image": {
