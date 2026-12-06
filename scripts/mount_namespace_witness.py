@@ -146,7 +146,7 @@ def read_witness_at(
         info = os.fstat(fd)
         if (
             not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1
+            or info.st_nlink not in {1, 2}
             or stat.S_IMODE(info.st_mode) != 0o600
             or (os.geteuid() == 0 and info.st_uid != 0)
         ):
@@ -165,7 +165,31 @@ def read_witness_at(
             value = json.loads(b"".join(chunks).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ValueError("mount namespace witness is corrupt") from error
-        return _validate_record(value, expected)
+        record = _validate_record(value, expected)
+        if info.st_nlink == 2:
+            name = witness_name(journal["run_id"])
+            temp_prefix = f".{name}.tmp-"
+            candidates = [
+                entry for entry in os.listdir(state_dir_fd)
+                if entry.startswith(temp_prefix)
+                and re.fullmatch(re.escape(temp_prefix) + r"[0-9a-f]{32}", entry)
+            ]
+            if len(candidates) != 1:
+                raise ValueError("published witness has an unexplained additional hard link")
+            temp_info = os.stat(candidates[0], dir_fd=state_dir_fd, follow_symlinks=False)
+            final_info = os.stat(name, dir_fd=state_dir_fd, follow_symlinks=False)
+            if (
+                not stat.S_ISREG(temp_info.st_mode)
+                or (temp_info.st_dev, temp_info.st_ino) != (info.st_dev, info.st_ino)
+                or temp_info.st_nlink != 2
+                or (final_info.st_dev, final_info.st_ino) != (info.st_dev, info.st_ino)
+            ):
+                raise ValueError("published witness temporary link does not match the final record")
+            os.unlink(candidates[0], dir_fd=state_dir_fd)
+            os.fsync(state_dir_fd)
+            if os.fstat(fd).st_nlink != 1:
+                raise ValueError("published witness retained an unexpected hard link")
+        return record
     finally:
         os.close(fd)
 
