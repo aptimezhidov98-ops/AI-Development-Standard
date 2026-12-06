@@ -234,17 +234,16 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 ]
                 candidate_process = subprocess.Popen(
                     candidate_command,
-                    text=True,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                 )
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline and not child_pid_file.exists():
                     if candidate_process.poll() is not None:
-                        stdout, stderr = candidate_process.communicate(timeout=2)
                         self.fail(
-                            "candidate scope exited before detached child started: "
-                            + stdout + stderr
+                            "systemd-run exited before the candidate child created its marker: "
+                            f"returncode={candidate_process.returncode}"
                         )
                     time.sleep(0.05)
                 self.assertTrue(child_pid_file.exists(), "candidate child did not start")
