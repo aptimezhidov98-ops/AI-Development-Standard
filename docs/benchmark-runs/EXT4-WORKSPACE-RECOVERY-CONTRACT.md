@@ -461,3 +461,17 @@ Any changed parent identity, changed object during inspection, invalid request/j
 **Validation on code HEAD `c138f1308124f8ed7ffbb922a696b73cc0be7b07`:** Validate standard run #47678586293 — SUCCESS; Linux sandbox probe run #47678586154 — SUCCESS, including the live production ext4 workspace controller, watchdog expiry/recovery, loop/mount, and systemd probes. The Linux workflow's separate full-suite step was skipped; the standard workflow completed its compile, documentation, installer/benchmark, consumer acceptance/unit, and Windows finalization checks. These results validate the current head, not a future documentation or code change.
 
 **Boundary and next step:** unjournaled initial-image inspection is now implemented and unit-tested, but automatic adoption/deletion remains prohibited. Next, expose this read-only report through an explicit controller/operator diagnostic path, preserving the existing fail-closed prepare behavior; add controller-level tests proving the report is surfaced without retrying creation or mutating state. Do not start a broader recovery actor or enable workspace quotas until the remaining crash/race matrix is closed.
+
+
+### Controller diagnostics for unjournaled initial images — integration checkpoint (2026-12-06)
+
+**Verified code HEAD:** `40edfcbcc8ca5964bec637e94bcfbd483d6c4bb6`. On this exact HEAD, Validate standard run #47690084882 and Linux sandbox probe run #47690084872 both completed SUCCESS. The Validate standard workflow ran the complete repository unittest discovery: **508 tests passed**, including both new controller diagnostic tests and all six read-only inspector tests. The Windows finalization-lock job passed. The Linux probe passed all privileged sandbox, systemd, loop/ext4, watchdog, and production-controller probes. Its separate full-suite step was skipped by design for pull-request events (it runs only on workflow_dispatch); this does not replace or contradict the full 508-test run in Validate standard.
+
+**Controller integration:** `scripts/ext4_workspace_controller.py` now invokes the read-only orphan-image inspector only when resuming the matching `image_create_intent` fails with the existing fail-closed `ValueError`. A successful inspection report is attached to the original exception as `orphan_inspection` and summarized with an exception note when supported. The original exception is re-raised. If inspection itself fails, that failure does not mask the original resume error.
+
+**Regression coverage:**
+- `test_ambiguous_initial_image_surfaces_read_only_report_and_preserves_failure` verifies the report is surfaced, the resume path is attempted only once, and the journal/image identity remain unchanged.
+- `test_inspection_failure_does_not_mask_original_resume_error` verifies diagnostic failure preserves the original error and leaves durable state unchanged.
+- CI log confirms both tests passed in the full repository test run on this exact HEAD.
+
+**Safety boundary:** this is diagnostic surfacing only. It does not retry, adopt, delete, rename, format, or otherwise mutate an unjournaled artifact. Ambiguity remains fail-closed and requires operator review. Existing loop-attachment recovery remains unchanged and is not reimplemented. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
