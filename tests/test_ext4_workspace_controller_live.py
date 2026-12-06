@@ -15,6 +15,7 @@ import unittest
 from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
 from scripts import watchdog_recovery
+from scripts import systemd_lease
 
 
 _REQUIRED = (
@@ -47,8 +48,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         run_id = f"ext4-controller-live-{os.getpid()}-{os.urandom(4).hex()}"
         script = Path(__file__).resolve().parents[1] / "scripts" / "watchdog_expiry.py"
 
-        with tempfile.TemporaryDirectory(prefix="ext4-controller-live-") as raw_root:
-            root = Path(raw_root)
+        root = Path(tempfile.mkdtemp(prefix="ext4-controller-live-"))
             root.chmod(0o700)
             state_dir = root / "state"
             workspace_parent = root / "workspaces"
@@ -87,9 +87,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
                 executable, str(script), "--state-dir", str(state_dir),
                 "--run-id", run_id, "--run-token", token,
             ]
-            armed = __import__(
-                "scripts.systemd_lease", fromlist=["inspect_systemd_lease"]
-            ).inspect_systemd_lease(
+            armed = systemd_lease.inspect_systemd_lease(
                 lease, run_id, executable, watchdog_argv,
                 require_timer_only_start=True,
             )
@@ -150,8 +148,9 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
 
             # Test-owned teardown: detach only the exact journal-bound loop
             # device, after the watchdog's unmount has been independently proven.
-            attachment = helper.open_recorded_loop_attachment(journal)
+            attachment = helper.open_recorded_loop_device(journal)
             helper.detach_loop_device(attachment, journal["identity"]["image"])
+            shutil.rmtree(root)
 
 
 if __name__ == "__main__":
