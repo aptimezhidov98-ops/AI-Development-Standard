@@ -73,10 +73,12 @@ def cleanup_recovery_artifacts(
 ) -> dict:
     """Remove only run-bound displaced/image/manifest artifacts after verified restore.
 
-    Deletion order is deliberate: displaced directory, backing image, then
-    manifest. The manifest remains available to verify the restored tree until
-    all other destructive operations are complete. A retry from cleanup_intent
-    infers completed operations only from absent names and the strict ordering.
+    Deletion order is deliberate: displaced directory, backing image,
+    recovery manifest, then the original mount-namespace witness. The manifest
+    remains available to verify the restored tree until the earlier destructive
+    operations are complete; the witness is retained until every other artifact
+    is durably gone. A retry from cleanup_intent infers completed operations
+    only from absent names and the strict ordering.
     """
     if not isinstance(run_id, str) or not helper._RUN_ID.fullmatch(run_id):
         raise ValueError("a valid run identifier is required")
