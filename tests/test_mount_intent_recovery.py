@@ -129,7 +129,7 @@ class MountIntentRecoveryTests(unittest.TestCase):
         return (
             f'{value["mount_id"]} 25 {value["major"]}:{value["minor"]} / '
             f'{value["target"]} rw,relatime - {value["filesystem"]} '
-            f'{value["source"]} rw\\n'
+            f'{value["source"]} rw\n'
         )
 
     def dependencies(self, **overrides):
@@ -231,6 +231,17 @@ class MountIntentRecoveryTests(unittest.TestCase):
             self.run_recovery()
         self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "mount_intent")
 
+    def test_mount_observation_from_another_namespace_is_rejected(self):
+        self.mountinfo.write_text(self._mountinfo_line(), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "witnessed mount namespace"):
+            self.run_recovery(
+                mount_observer=lambda *args, **kwargs: dict(
+                    self.mount_observation, mount_namespace_inode=99002
+                )
+            )
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "mount_intent")
+        self.assertTrue(self.attachment.closed)
+
     def test_changed_image_or_loop_identity_fails_without_mount(self):
         with self.assertRaisesRegex(ValueError, "image"):
             self.run_recovery(image_verifier=mock.Mock(side_effect=ValueError("image identity changed")))
@@ -281,6 +292,42 @@ class MountIntentRecoveryTests(unittest.TestCase):
         self.assertEqual(result["state"], "mounted")
         self.assertEqual(mount_calls, [])
         self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["identity"]["current_mount"], 1)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX process semantics")
+    def test_process_death_after_observation_before_journalization_is_adopted_on_retry(self):
+        exit_code = 85
+        pid = os.fork()
+        if pid == 0:
+            try:
+                self.mountinfo.write_text(self._mountinfo_line(), encoding="utf-8")
+
+                def die_before_record(session, observation):
+                    os._exit(exit_code)
+
+                dependencies, _, _ = self.dependencies()
+                with mock.patch.object(
+                    helper.LifecycleSession, "record_initial_mount",
+                    autospec=True, side_effect=die_before_record,
+                ):
+                    mount_intent_recovery.reconcile_initial_mount_intent(
+                        self.state_dir, self.run_id, self.workspace, self.image,
+                        self.BYTE_LIMIT, self.INODE_LIMIT, **dependencies,
+                    )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), exit_code)
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "mount_intent")
+
+        result, mount_calls, _ = self.run_recovery()
+        self.assertEqual(result["state"], "mounted")
+        self.assertTrue(result["adopted_existing_mount"])
+        self.assertEqual(mount_calls, [])
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["identity"]["current_mount"], 1)
 
     @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX process semantics")
     def test_process_death_after_journalization_leaves_verified_mounted_state(self):
