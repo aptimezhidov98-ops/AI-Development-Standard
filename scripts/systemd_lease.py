@@ -730,7 +730,7 @@ _SYSTEMD_RUN_ENV = {
 
 
 def systemd_lease_identity(run_id: str, run_token: str) -> dict:
-    """Derive the only unit pair that a schema-v7 run may create."""
+    """Derive the only unit pair that a schema-v7/v8 run may create."""
     if not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id) or run_id in {".", ".."}:
         raise ValueError("invalid run identifier")
     if not isinstance(run_token, str) or not _TOKEN.fullmatch(run_token):
@@ -756,13 +756,13 @@ def _validate_v7_session(session, expected_state: str) -> tuple[dict, str, str]:
     run_id = session._run_id
     if (
         not isinstance(journal, dict)
-        or journal.get("schema_version") != 7
+        or journal.get("schema_version") not in {7, 8}
         or journal.get("run_id") != run_id
         or journal.get("state") != expected_state
         or not isinstance(journal.get("run_token"), str)
         or not isinstance(journal.get("identity"), dict)
     ):
-        raise ValueError(f"systemd lease operation requires a schema-v7 {expected_state} journal")
+        raise ValueError(f"systemd lease operation requires a schema-v7/v8 {expected_state} journal")
     identity = journal["identity"]
     if expected_state == "mounted":
         if identity.get("lease") is not None or identity.get("current_mount") is None:
@@ -968,7 +968,7 @@ def reconcile_systemd_lease_arm(
 
     current = session.read()
     if (
-        current.get("schema_version") != 7
+        current.get("schema_version") not in {7, 8}
         or current.get("run_id") != run_id
         or current.get("run_token") != run_token
         or current.get("state") != "lease_arm_intent"
@@ -999,7 +999,7 @@ def arm_systemd_lease(
     delay_seconds: int = 3600,
     runner=subprocess.run,
 ) -> dict:
-    """Persist schema-v7 lease intent, create the exact systemd pair, then verify it.
+    """Persist schema-v7/v8 lease intent, create the exact systemd pair, then verify it.
 
     The caller must hold lifecycle_session(state_dir, run_id) for the complete
     operation. Any failure after intent persistence leaves lease_arm_intent
@@ -1016,7 +1016,7 @@ def arm_systemd_lease(
 
     current = session.read()
     if (
-        current.get("schema_version") != 7
+        current.get("schema_version") not in {7, 8}
         or current.get("run_id") != run_id
         or current.get("run_token") != run_token
         or current.get("state") != "mounted"
