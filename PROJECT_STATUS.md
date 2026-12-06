@@ -233,3 +233,27 @@
 `tests/test_watchdog_expiry.py` покрывает порядок, arm race и отказные состояния. `tests/test_watchdog_expiry_live.py` выполняет privileged Ubuntu 24.04 integration с настоящими systemd timer/service, ext4 loop mount и candidate scope с detached descendant. Для actor checkpoint зафиксированы Linux probe #47627586169 и Validate standard #47627586163 — SUCCESS. На текущем PR HEAD `05889d750da61f3be4d2557086636434f8f945d7` оба workflow также завершились SUCCESS; последний commit изменял только этот статусный документ.
 
 **Следующий незавершённый этап:** recovery после `recovery_required` уже имеет read-only inspection и отдельный remount actor; требуется объединить их с durable freeze/write-barrier, verified snapshot, unmount/detach и atomic restore/publish. Полная crash-injection matrix, generic runner prepare/finalize integration и quota rollout остаются открытыми. Workspace quota не включать.
+
+
+## Recovery freeze and verified snapshot actor — implementation checkpoint (2026-12-06)
+
+На code HEAD `9d606e4c29fcea2ea17db1d45e640e9ea5ad4711` реализован отдельный schema-v8 actor `scripts/recovery_freeze_snapshot.py`.
+
+Подтверждено реализацией и тестами:
+- actor принимает только `recovery_mounted` и retryable состояния `recovery_freeze_intent`, `recovery_frozen`, `recovery_snapshot_copying`;
+- удерживает global workspace ownership lock, затем per-run lifecycle lock; manifest sidecar записывается через тот же pinned state-directory descriptor;
+- повторно проверяет ownership, backing image, loop identity, watchdog quiescence, candidate scope, точный mount ID/namespace/target/ext4 source;
+- выполняет `syncfs`, durable freeze intent и Linux FIFREEZE/FITHAW ioctl без shell-вызова `fsfreeze`;
+- сохраняет исходный manifest в защищённый атомарный sidecar, создаёт snapshot только в отсутствующем sibling-пути, проверяет содержимое и сохраняет write-once `identity.snapshot`;
+- retry принимает существующий snapshot только при наличии durable manifest и состоянии `recovery_snapshot_copying`; неполные, чужие и конфликтующие каталоги не перезаписываются и не удаляются;
+- после успешного snapshot filesystem разморожена; loop остаётся подключённым, mount остаётся записанным в journal.
+
+`tests/test_recovery_freeze_snapshot.py` проверяет порядок блокировок и операций, повтор после прерывания, complete/partial snapshot, отсутствие durable manifest и меж-run path collision. Привилегированный live test расширен: на Ubuntu 24.04 он проходит watchdog recovery, remount и реальный ext4 freeze → verified snapshot → thaw, после чего отдельно выполняет test-owned unmount/detach.
+
+Проверки на точном code HEAD:
+- Validate standard #47641637376 — SUCCESS: 408 tests, 10 skipped; документация, consumer-project tests и Windows finalization lock SUCCESS.
+- Linux sandbox probe #47641637336 — SUCCESS; production recovery live test с реальными ext4/loop/systemd прошёл, остальные privileged probes также SUCCESS.
+
+**Граница этапа:** это не production-ready recovery lifecycle. Полная crash-injection matrix по всем границам freeze/manifest/copy/thaw ещё не завершена. Отдельные actors для recovery unmount/detach, atomic workspace displacement/publication и restored-tree verification не реализованы. Generic runner integration и workspace quota не включены.
+
+Следующий шаг: завершить adversarial crash/retry matrix для freeze/snapshot actor, затем реализовать отдельный exact-generation recovery unmount/detach actor. Не объединять PR и не включать quotas.
