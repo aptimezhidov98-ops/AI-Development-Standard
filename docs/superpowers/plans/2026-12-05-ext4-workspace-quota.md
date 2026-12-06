@@ -670,3 +670,28 @@ Retry reconciliation distinguishes pre-rename and post-rename path arrangements 
 **Evidence boundary:** these tests exercise real process death, durable journal I/O, actor locks, and retry reconciliation. The unmount and loop-detach kernel effects are represented by injected callbacks plus fsync'd markers; they are not claimed as real kernel crash tests. The privileged Linux workflow separately passed the existing live ext4/loop/systemd recovery integration path.
 
 **Remaining matrix:** freeze/snapshot process-death windows (including frozen filesystem recovery, manifest publication, partial snapshot, thaw and terminal journal transition) and any other uncovered lifecycle side-effect/journal boundaries remain open. Do not start cleanup actor or generic runner integration until the required crash matrix is sufficiently complete and its CI passes. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
+
+
+### Recovery artifact cleanup actor — implementation checkpoint (2026-12-06)
+
+**Verified code HEAD:** `7955b7e9af4fd9bbd20e7579cdcb14e921339e9a`. Validate standard #47653405315 and Linux sandbox probe #47653405308 both completed SUCCESS. Validate standard ran 470 tests with 10 expected skips; Windows finalization locking and documentation/consumer-project checks passed. The privileged Linux workflow passed the full production ext4 recovery path including the new cleanup actor.
+
+**Implementation:** separate schema-v8 actor `scripts/recovery_cleanup.py::cleanup_recovery_artifacts()`. Schema v8 was not changed; its existing `workspace_restored → cleanup_intent → complete` transitions are used. The actor acquires the global ownership lock before the per-run lifecycle lock and retains both while it revalidates all resources and removes artifacts.
+
+**Preconditions re-proved by the actor:** cross-run ownership; restored workspace identity and content against the durable manifest; exact latest mount generation absent in its recorded namespace; null current mount; journal-bound loop detached; exact watchdog pair stopped with no pending jobs; candidate scope inactive/dead/unpopulated if present; unchanged workspace/image parent identities; exact displaced directory, image, and manifest identities.
+
+**Intent-first cleanup order:**
+1. Persist and read back `cleanup_intent`.
+2. Remove only the exact empty displaced directory and fsync its parent.
+3. Unlink only the exact backing image regular file and fsync its parent.
+4. Unlink the protected source manifest last and fsync the state directory.
+5. Verify the restored workspace identity and absence of all three artifacts, then persist `complete`.
+
+The manifest is retained until the displaced directory and backing image are gone, so retries after either earlier deletion can still verify restored contents. Missing artifacts are accepted only in the exact ordered state allowed by durable `cleanup_intent`; foreign paths, symlinks, inode mismatch, corrupt manifest, changed workspace, active resources, or ambiguous state fail closed. No recursive deletion is used; journal and lock files are retained.
+
+**Tests:**
+- `tests/test_recovery_cleanup.py`: 9 unit/failure-path tests.
+- `tests/test_recovery_cleanup_process_crash.py`: 4 real POSIX process-death tests using durable schema-v8 journal/locks and real rmdir/unlink effects.
+- `tests/test_ext4_workspace_controller_live.py`: privileged real ext4/loop/systemd recovery test now also invokes cleanup and confirms the restored marker survives while the three temporary artifacts are removed.
+
+**Remaining work:** the broader lifecycle crash/race matrix remains open (initial prepare, service-exit/reconciliation, loop reuse, mount-generation replacement, disk-full/inode exhaustion, corruption, concurrent actors). Generic runner/controller orchestration, candidate launcher/security gates, production rollout, and workspace quota enablement remain separate and unapproved.
