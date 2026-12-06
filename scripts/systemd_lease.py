@@ -283,12 +283,12 @@ def inspect_fired_watchdog_invocation(
     """Prove this process is the exact service invocation triggered by its lease timer.
 
     systemd may garbage-collect a transient timer after it fires. If the timer
-    remains queryable, its exact identity and nonzero LastTrigger timestamp are
-    checked. If it has been unloaded, the exact active service invocation is
-    still checked, including RefuseManualStart=yes: systemd must have activated
-    this unique service through a dependency rather than a manual start. Trigger
-    environment variables are used as corroboration when available, but are
-    explicitly best-effort in systemd and are not required.
+    remains queryable, its exact identity and trigger relationship are checked;
+    a nonzero LastTrigger timestamp is corroborating evidence when available.
+    If it has been unloaded, the exact active service invocation is still
+    checked, including RefuseManualStart=yes: systemd must have activated this
+    unique service through a dependency rather than a manual start. Trigger
+    environment variables are also best-effort and are not required.
     """
     timer_unit, service_unit, _run_token = _validate_request(
         lease, run_id, expected_executable, expected_argv
