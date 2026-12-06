@@ -1,0 +1,158 @@
+"""Privileged live integration for the ext4 workspace preparation controller.
+
+Runs the production controller against a real ext4 image, loop device, mount,
+and systemd watchdog lease. The watchdog must unmount the exact recorded mount
+while preserving the backing image and its contents.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+from scripts import ext4_workspace_controller
+from scripts import ext4_workspace_helper as helper
+from scripts import watchdog_recovery
+
+
+_REQUIRED = (
+    Path("/usr/bin/python3"),
+    Path("/usr/bin/systemd-run"),
+    Path("/usr/bin/systemctl"),
+    Path("/dev/loop-control"),
+)
+
+
+@unittest.skipUnless(
+    os.name == "posix"
+    and hasattr(os, "geteuid")
+    and os.geteuid() == 0
+    and all(path.exists() for path in _REQUIRED)
+    and shutil.which("mkfs.ext4")
+    and shutil.which("debugfs")
+    and shutil.which("losetup"),
+    "requires root, ext4 tools, Linux loop devices, and systemd",
+)
+class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
+    def test_controller_prepares_real_ext4_and_watchdog_preserves_image(self):
+        manager = subprocess.run(
+            ["/usr/bin/systemctl", "--system", "show-environment"],
+            check=False, text=True, capture_output=True, timeout=10,
+        )
+        if manager.returncode != 0:
+            self.skipTest("systemd system manager is unavailable")
+
+        run_id = f"ext4-controller-live-{os.getpid()}-{os.urandom(4).hex()}"
+        script = Path(__file__).resolve().parents[1] / "scripts" / "watchdog_expiry.py"
+
+        with tempfile.TemporaryDirectory(prefix="ext4-controller-live-") as raw_root:
+            root = Path(raw_root)
+            root.chmod(0o700)
+            state_dir = root / "state"
+            workspace_parent = root / "workspaces"
+            image_parent = root / "images"
+            for directory in (state_dir, workspace_parent, image_parent):
+                directory.mkdir(mode=0o700)
+            workspace = workspace_parent / run_id
+            image = image_parent / f"{run_id}.img"
+            workspace.mkdir(mode=0o700)
+
+            prepared = ext4_workspace_controller.prepare_ext4_workspace(
+                state_dir,
+                run_id,
+                workspace,
+                image,
+                64 * 1024 * 1024,
+                1024,
+                watchdog_delay_seconds=60,
+                watchdog_executable="/usr/bin/python3",
+                watchdog_script=script,
+            )
+            self.assertEqual(prepared["state"], "lease_armed")
+            journal = helper.read_journal(state_dir, run_id)
+            self.assertEqual(journal["schema_version"], 8)
+            self.assertEqual(journal["state"], "lease_armed")
+            self.assertEqual(journal["identity"]["current_mount"], 1)
+
+            marker_text = "controller-created data survives watchdog expiry\n"
+            marker = workspace / "controller-live-marker.txt"
+            marker.write_text(marker_text, encoding="utf-8")
+
+            lease = journal["identity"]["lease"]
+            token = journal["run_token"]
+            executable = "/usr/bin/python3"
+            watchdog_argv = [
+                executable, str(script), "--state-dir", str(state_dir),
+                "--run-id", run_id, "--run-token", token,
+            ]
+            armed = __import__(
+                "scripts.systemd_lease", fromlist=["inspect_systemd_lease"]
+            ).inspect_systemd_lease(
+                lease, run_id, executable, watchdog_argv,
+                require_timer_only_start=True,
+            )
+            self.assertEqual(armed["timer"]["active_state"], "active")
+            self.assertEqual(armed["service"]["active_state"], "inactive")
+
+            deadline = time.monotonic() + 105
+            while time.monotonic() < deadline:
+                journal = helper.read_journal(state_dir, run_id)
+                if journal["state"] == "watchdog_lease_stop_intent":
+                    break
+                time.sleep(0.25)
+            self.assertEqual(
+                journal["state"],
+                "watchdog_lease_stop_intent",
+                "real systemd watchdog did not reach its durable lease-stop boundary",
+            )
+
+            mount = journal["identity"]["mount_history"][-1]
+            absence = helper.verify_mount_absent_in_namespace(
+                workspace,
+                mount["mount_namespace_device"],
+                mount["mount_namespace_inode"],
+            )
+            self.assertEqual(
+                absence["mount_namespace_inode"], mount["mount_namespace_inode"]
+            )
+            self.assertTrue(image.is_file())
+            helper.verify_image_identity(image, journal["identity"]["image"])
+
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                service = subprocess.run(
+                    ["/usr/bin/systemctl", "--system", "is-active", lease["service_unit"]],
+                    check=False, text=True, capture_output=True, timeout=5,
+                )
+                if service.returncode != 0:
+                    break
+                time.sleep(0.2)
+            self.assertNotEqual(service.returncode, 0, "watchdog service did not exit")
+
+            with helper.lifecycle_session(state_dir, run_id) as session:
+                reconciled = watchdog_recovery.reconcile_watchdog_service_exit(session)
+                self.assertEqual(session.read()["state"], "recovery_required")
+            self.assertTrue(reconciled["recovery_required"])
+
+            debugfs = shutil.which("debugfs")
+            self.assertIsNotNone(debugfs)
+            recovered = subprocess.run(
+                [debugfs, "-R", "cat /controller-live-marker.txt", str(image)],
+                check=True, text=True, capture_output=True, timeout=10,
+            )
+            self.assertIn(marker_text.strip(), recovered.stdout)
+            self.assertEqual(
+                helper.verify_image_identity(image, journal["identity"]["image"]),
+                journal["identity"]["image"],
+            )
+
+            # Test-owned teardown: detach only the exact journal-bound loop
+            # device, after the watchdog's unmount has been independently proven.
+            attachment = helper.open_recorded_loop_attachment(journal)
+            helper.detach_loop_device(attachment, journal["identity"]["image"])
+
+
+if __name__ == "__main__":
+    unittest.main()
