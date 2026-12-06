@@ -232,18 +232,21 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                     "--",
                     *candidate_argv,
                 ]
-                candidate_process = subprocess.Popen(
-                    candidate_command,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                candidate_stderr_path = root / "candidate-runner.stderr"
+                with candidate_stderr_path.open("w", encoding="utf-8") as candidate_stderr:
+                    candidate_process = subprocess.Popen(
+                        candidate_command,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=candidate_stderr,
+                    )
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline and not child_pid_file.exists():
                     if candidate_process.poll() is not None:
                         self.fail(
                             "systemd-run exited before the candidate child created its marker: "
-                            f"returncode={candidate_process.returncode}"
+                            f"returncode={candidate_process.returncode}; "
+                            f"stderr={candidate_stderr_path.read_text(encoding='utf-8')}"
                         )
                     time.sleep(0.05)
                 self.assertTrue(child_pid_file.exists(), "candidate child did not start")
