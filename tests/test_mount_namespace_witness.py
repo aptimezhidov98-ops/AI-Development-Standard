@@ -194,5 +194,125 @@ class MountNamespaceWitnessTests(unittest.TestCase):
             os.close(fd)
 
 
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "fork"), "requires POSIX fork")
+    def test_process_exit_during_temporary_write_leaves_no_publishable_final_record(self):
+        fd = self.open_state()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                journal = helper.read_journal(self.state_dir, self.run_id)
+
+                def partial_write(target_fd, data):
+                    os.write(target_fd, bytes(data[:5]))
+                    os._exit(81)
+
+                witness.publish_witness_at(
+                    fd, journal, self.namespace, write_fn=partial_write
+                )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        os.close(fd)
+        self.assertEqual(os.WEXITSTATUS(status), 81)
+        self.assertFalse((self.state_dir / witness.witness_name(self.run_id)).exists())
+        check_fd = self.open_state()
+        try:
+            journal = helper.read_journal(self.state_dir, self.run_id)
+            self.assertIsNotNone(witness.publish_witness_at(check_fd, journal, self.namespace))
+        finally:
+            os.close(check_fd)
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "fork"), "requires POSIX fork")
+    def test_process_exit_after_temporary_file_fsync_is_retryable(self):
+        fd = self.open_state()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                journal = helper.read_journal(self.state_dir, self.run_id)
+
+                def sync_then_die(target_fd):
+                    os.fsync(target_fd)
+                    os._exit(82)
+
+                witness.publish_witness_at(
+                    fd, journal, self.namespace, fsync_fn=sync_then_die
+                )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        os.close(fd)
+        self.assertEqual(os.WEXITSTATUS(status), 82)
+        self.assertFalse((self.state_dir / witness.witness_name(self.run_id)).exists())
+        check_fd = self.open_state()
+        try:
+            journal = helper.read_journal(self.state_dir, self.run_id)
+            self.assertIsNotNone(witness.publish_witness_at(check_fd, journal, self.namespace))
+        finally:
+            os.close(check_fd)
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "fork"), "requires POSIX fork")
+    def test_process_exit_after_exclusive_link_is_reconciled_without_replacement(self):
+        fd = self.open_state()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                journal = helper.read_journal(self.state_dir, self.run_id)
+
+                def link_then_die(src, dst, **kwargs):
+                    os.link(src, dst, **kwargs)
+                    os._exit(83)
+
+                witness.publish_witness_at(
+                    fd, journal, self.namespace, link_fn=link_then_die
+                )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        os.close(fd)
+        self.assertEqual(os.WEXITSTATUS(status), 83)
+        self.assertTrue((self.state_dir / witness.witness_name(self.run_id)).is_file())
+        check_fd = self.open_state()
+        try:
+            journal = helper.read_journal(self.state_dir, self.run_id)
+            record = witness.publish_witness_at(check_fd, journal, self.namespace)
+            self.assertEqual(record["journal_revision"], journal["revision"] + 1)
+        finally:
+            os.close(check_fd)
+
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "fork"), "requires POSIX fork")
+    def test_process_exit_after_directory_fsync_is_idempotent(self):
+        fd = self.open_state()
+        pid = os.fork()
+        if pid == 0:
+            try:
+                journal = helper.read_journal(self.state_dir, self.run_id)
+
+                def sync_directory_then_die(target_fd):
+                    if os.path.isdir(f"/proc/self/fd/{target_fd}"):
+                        os.fsync(target_fd)
+                        os._exit(84)
+                    os.fsync(target_fd)
+
+                witness.publish_witness_at(
+                    fd, journal, self.namespace, fsync_fn=sync_directory_then_die
+                )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+        _, status = os.waitpid(pid, 0)
+        os.close(fd)
+        self.assertEqual(os.WEXITSTATUS(status), 84)
+        check_fd = self.open_state()
+        try:
+            journal = helper.read_journal(self.state_dir, self.run_id)
+            self.assertIsNotNone(witness.read_witness_at(check_fd, journal, self.namespace))
+            self.assertIsNotNone(witness.publish_witness_at(check_fd, journal, self.namespace))
+        finally:
+            os.close(check_fd)
+
+
 if __name__ == "__main__":
     unittest.main()
