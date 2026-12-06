@@ -599,3 +599,37 @@ Not yet implemented:
 - Privileged live end-to-end recovery-remount integration, freeze/snapshot/restore orchestration, and full crash-injection matrix. Workspace quota remains disabled.
 
 **Next step:** implement the dedicated controller-owned prepare orchestrator. It must compose the existing constructor, split image primitives, loop attach, journal transitions, `mount_image_and_record()`, and `arm_systemd_lease()` with the correct intent-first ordering. Keep the global ownership lock across the full preparation, but do not nest a second per-run lock around helpers that acquire their own `LifecycleSession`. The orchestrator must not launch an external agent; it returns only after exact lease verification. Any ambiguous post-side-effect failure preserves the journal/image/mount and returns blocked for reconciliation.
+
+
+
+### Recovery freeze and verified snapshot actor — design checkpoint (2026-12-06)
+
+**Verified starting point:** PR #13 code HEAD `70f7abfed9dae45fb213b0f164c87434d5191190`. On this exact HEAD, Linux sandbox probe run #47639352460 and Validate standard run #47639352471 completed SUCCESS. The privileged Linux job passed the production preparation-controller live test; Validate standard passed repository tests, documentation validation, consumer-project tests, and Windows finalization-lock checks.
+
+**Existing reusable pieces:**
+- Schema-v8 already defines `recovery_mounted → recovery_freeze_intent → recovery_frozen → recovery_snapshot_copying → recovery_snapshot_verified → unmount_intent`.
+- `workspace_snapshot.py` already provides descriptor-relative inventory, durable snapshot copying, and content verification for regular files, directories, and symlinks. It rejects hard links, special files, mount crossings, and path races.
+- The journal already has a write-once `identity.snapshot` record containing the canonical snapshot path and device/inode.
+- The recovery inspection and remount actors already use the global ownership lock before the per-run lifecycle lock.
+
+**Next implementation scope:** add a separate schema-v8 recovery freeze/snapshot actor. Do not modify the generic benchmark runner, start candidate processes, detach the loop device, publish the restored workspace, or enable quotas in this stage.
+
+**Required actor contract:**
+1. Accept only schema-v8 journals at `recovery_mounted` or explicitly retryable `recovery_freeze_intent`, `recovery_frozen`, and `recovery_snapshot_copying` boundaries. Acquire the global ownership lock, then the per-run lifecycle lock, and retain both across all observations and side effects.
+2. Revalidate cross-run ownership, workspace parent/target identity, backing-image parent/file identity, exact recorded loop binding, latest mount generation and namespace, watchdog timer/service quiescence, and candidate-scope emptiness. Never trust the prior inspection/remount result as current proof.
+3. Open and pin the exact current ext4 mount root; verify mount ID, target, filesystem type, loop source and namespace immediately before the write barrier. Call `syncfs` on that descriptor, persist `recovery_freeze_intent`, then use the Linux filesystem-freeze ioctl. Do not shell out to an unqualified `fsfreeze` path.
+4. Persist a source manifest in the protected state directory using an atomic, no-follow, fsynced sidecar whose name is deterministically bound to the run ID. The sidecar must be durable before snapshot copying starts. The snapshot destination must be a unique, absent sibling outside the mounted workspace and must not collide with another active journal reservation.
+5. Persist `recovery_snapshot_copying` before creating the snapshot. Create the snapshot using the existing verified snapshot primitive, compare its full inventory to the durable source manifest, and independently verify the snapshot directory device/inode. Persist the existing write-once `identity.snapshot` and advance only after all content and durability checks pass.
+6. Release the filesystem freeze on every normal and handled-error path. On retry after interruption, re-open and revalidate the exact mount, attempt a safe thaw of that same filesystem, and distinguish an already-thawed filesystem from an unknown ioctl/identity error. Never assume a process crash or reboot left the filesystem frozen or thawed.
+7. A partial or conflicting snapshot must not be overwritten or recursively deleted. Preserve it and fail closed for explicit reconciliation. If a complete snapshot exists after interruption, verify it against the durable manifest before recording success. A successful `recovery_snapshot_verified` state must mean the snapshot is durable and the filesystem write barrier has been released.
+8. Keep the loop attached and the current mount recorded after this actor returns. Exact-generation unmount, loop detach, atomic workspace displacement/publication, restored-tree verification, and terminal completion are later separate actors.
+
+**Tests-first acceptance criteria:**
+- Unit tests prove lock order/retention, schema and state gating, every identity revalidation, exact mount-generation binding, intent-before-ioctl ordering, manifest durability-before-copy, snapshot identity persistence, and no overwrite/delete on partial destination.
+- Inject failure/crash after each boundary: sync, freeze intent, successful freeze, manifest publication, snapshot intent, destination creation, partial copy, completed copy, snapshot verification, thaw, and final journal transition. Retry may advance only when fresh live observations and durable manifest/snapshot identity prove one unambiguous state.
+- Negative tests cover wrong mount ID/namespace/source, replaced workspace or image parent, loop reuse, active/pending watchdog, populated candidate descendants, cross-run snapshot collision, symlink/hardlink/special-file/mount-crossing content, corrupt manifest, changed snapshot, and failed/ambiguous thaw.
+- A privileged Ubuntu 24.04 live test must exercise the production actor with real ext4 freeze/thaw and loop mount. Unit tests or the existing preparation-controller live test do not substitute for this recovery actor test.
+
+**Known design boundary:** schema v8 permits only the existing snapshot identity fields (`path`, `device`, `inode`). The source manifest therefore belongs in a protected, deterministic state-directory sidecar; do not silently add journal keys or reinterpret schema v8. If implementation requires a journal-shape change, introduce an explicit new schema version and audit every consumer before proceeding.
+
+**Still not authorized:** recovery unmount/detach and restore/publish actor, generic runner prepare/finalize integration, full crash-injection matrix, production rollout, and workspace quota enablement.
