@@ -999,11 +999,6 @@ def _record_mount_at(
     current = _read_journal_at(dir_fd, run_id)
     if current["state"] != expected_state:
         raise ValueError("journal state changed; expected state mismatch")
-    if not is_v8 and (
-        new_state in _RECOVERY_ONLY_STATES
-        or (expected_state in _RECOVERY_ONLY_STATES and new_state != "blocked")
-    ):
-        raise ValueError("workspace recovery inspection and remount require schema v8 target identity")
     if (expected_state, new_state) not in {
         ("mount_intent", "mounted"),
         ("recovery_mount_intent", "recovery_mounted"),
@@ -1090,6 +1085,11 @@ def _transition_journal_at(
     is_v7 = current["schema_version"] == 7
     is_v8 = current["schema_version"] == 8
     supports_candidate = is_v6 or is_v7 or is_v8
+    if not is_v8 and (
+        new_state in _RECOVERY_ONLY_STATES
+        or (expected_state in _RECOVERY_ONLY_STATES and new_state != "blocked")
+    ):
+        raise ValueError("workspace recovery inspection and remount require schema v8 target identity")
     if not supports_candidate and (expected_state in _CANDIDATE_STATES or new_state in _CANDIDATE_STATES):
         raise ValueError("candidate lifecycle requires schema v6, v7, or v8")
     if current["state"] != expected_state:
