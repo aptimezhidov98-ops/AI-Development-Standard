@@ -473,3 +473,27 @@ Not yet implemented or claimed complete:
 - Live end-to-end recovery integration. Workspace quota remains disabled.
 
 **Next step:** implement the read-only schema-v8 recovery inspection actor only after defining the shared ownership lock and exact journal-inventory policy. It must not mount, allocate a new loop device, or mutate workspace data. The eventual remount actor must re-run the full inspection under the shared ownership lock immediately before the fd-pinned mount.
+
+
+### Cross-run workspace ownership reservation checkpoint — 2026-12-06
+
+**Implementation HEAD:** `c24077fe469cd5fcc2abc5b4a60cad6502ae8378`. Validate standard run #47631805301 and Linux sandbox probe run #47631805312 both completed SUCCESS on this exact HEAD. Validate standard ran 378 repository unit tests; documentation validation passed (24 required files/sections/links). The Linux privileged sandbox probe completed SUCCESS.
+
+Implemented:
+
+- Added a stable state-directory-wide `.workspace-ownership.lock`, opened without following symlinks and validated as a private singly-linked regular file (root-owned when privileged).
+- Added `workspace_ownership_lock()` and `workspace_owners_at()`. Inventory reads every journal descriptor-relatively and through existing strict schema validation. Invalid journal names, unreadable/corrupt journals, and unsupported/invalid records fail closed.
+- Added `assert_workspace_unowned()`, rejecting collisions across both workspace and backing-image paths, including cross-category collisions.
+- Initial `write_journal()` now takes the global ownership lock, inventories and reserves paths, then acquires the per-run lifecycle lock and writes the initial journal. Lock order is fixed: global ownership lock before per-run lock.
+- Non-`complete` journals retain both reservations, including `blocked` records. Only the durable `complete` terminal state releases a reservation. The workspace/image path identity is immutable after initial journal creation.
+- Added four tests covering active inventory, workspace/image collision rejection, exclusive nonblocking lock behavior, and fail-closed handling of corrupt journals.
+- Updated the recovery contract to require the recovery inspection actor to hold the global ownership lock throughout inventory and observation, then acquire the per-run lock in the defined order. The lock does not replace mountinfo, loop, systemd, cgroup, or pinned-inode checks.
+
+Not yet implemented:
+
+- Read-only schema-v8 recovery inspection actor that performs the required live observations under this lock.
+- Production runner wiring to capture schema-v8 target identity before first mount.
+- Recovery mount generation, freeze/snapshot/restore orchestration, generic runner prepare/finalize integration, and crash-injection matrix.
+- Live end-to-end recovery. Workspace quota remains disabled.
+
+**Next step:** implement a read-only recovery inspection actor using the ownership lock and per-run lock, with no mount, loop allocation, or workspace mutation. Define and test exact observations for watchdog timer/service quiescence, candidate scope quiescence, old mount absence, workspace/image/parent/loop identity, and conflicting owners. A separate remount actor must re-inspect under the same lock immediately before fd-pinned mount.
