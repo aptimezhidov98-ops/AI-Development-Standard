@@ -429,3 +429,24 @@ The schema-v3 journal is advanced to schema v4 before changing its identity shap
 - CI on baseline implementation HEAD c82b7f693403df39d63ab10195a6d05aaa40a5fd completed SUCCESS for Validate standard, Linux PR probe, and Linux push probe. The race-edge change and this checkpoint update were verified by full CI on exact HEAD c70f5751262b67574e61f1d56b5b0e684e420f28: Validate standard run 47543179470, Linux PR probe 47543179461, and Linux push probe 47543173280 all completed SUCCESS. The Linux PR suite reported 257 repository unit tests (6 skipped), 26 sandbox tests, 58 ext4 tests, and 14 systemd lease tests; privileged loop/ext4/systemd/watchdog probes passed.
 - Still not implemented: candidate systemd observer/quiescer, controller-owned agent launcher, watchdog/recovery actor wiring, crash-injection matrix, and live integration proving external agent descendants remain in the exact scope. Workspace quota remains disabled.
 
+
+
+### Recovery identity gap and schema-v8 design checkpoint — 2026-12-06
+
+A fresh review of the schema-v7 validator, workspace open helpers, and recovery contract found a missing durable identity needed before recovery can be implemented safely:
+
+- The journal records `workspace.path`, `parent_device`, and `parent_inode`, but does not record the device/inode of the underlying mountpoint directory itself.
+- `_open_workspace_target()` currently proves that the path resolves without symlinks to a root-controlled directory beneath the recorded parent. It cannot prove that this is the same directory that existed before the first mount.
+- Once the ext4 mount is removed, an attacker or unrelated privileged process could replace the underlying mountpoint directory while preserving the same path and parent. The existing journal has no value against which to compare the replacement.
+- The recovery contract explicitly requires the original workspace parent/mountpoint identity to be reopened and matched before remount. Therefore schema v7 cannot safely authorize `recovery_inspected` or `recovery_mount_intent` on its own.
+
+**Decision:** introduce schema v8 rather than adding optional fields to v7 or reinterpreting existing records.
+
+1. Schema v8 adds immutable `workspace.target_device` and `workspace.target_inode`, captured by opening the unmounted mountpoint with descriptor-relative `O_NOFOLLOW` before the first mount.
+2. Keep schema-v5, schema-v6, and schema-v7 validators and transition semantics strict and unchanged. No in-place migration and no inferred target identity for older journals.
+3. Schema-v8 validation requires nonnegative integer target device/inode values and preserves them unchanged through every lifecycle transition.
+4. Recovery must reopen the workspace parent and target without following symlinks after the old mount is proven absent, then compare both parent and target device/inode with the journal before any remount.
+5. The initial mount path must capture the underlying target identity before attaching ext4. The recovery mount path must revalidate it immediately before the fd-pinned mount. A mismatch or unavailable observation blocks recovery and preserves the image.
+6. Update all schema-version gates and consumers (watchdog actor, systemd lease helpers, candidate-scope helpers, recovery actors, fixtures, tests, and docs) as one compatibility change. Existing v7 watchdog journals remain readable for their already-supported watchdog cleanup/reconciliation path but are not eligible for automatic workspace recovery.
+
+**Current status:** design decision only; no schema-v8 code or migration has been implemented. Workspace quota remains disabled. The next implementation step is tests-first schema-v8 validation and target-identity capture, followed by a full consumer/compatibility audit before recovery actor work resumes.
