@@ -657,3 +657,16 @@ Retry reconciliation distinguishes pre-rename and post-rename path arrangements 
 - Exact CI runs: Validate standard #47648061257 — SUCCESS (442 tests, 10 skipped); Linux sandbox probe #47648061288 — SUCCESS, including the production ext4 recovery publication live test and remaining privileged probes.
 
 **Boundary:** this proves the restore/publication actor and its current integration test, not the complete recovery lifecycle's crash matrix or production readiness. Cleanup of the displaced directory, manifest sidecar, and backing image is deliberately not performed here and requires a separate fail-closed cleanup actor. Generic runner prepare/finalize integration remains separate. Workspace quotas remain disabled; do not merge PR #13 or enable quotas without explicit authorization.
+
+
+### Recovery unmount/detach process-crash coverage — implementation checkpoint (2026-12-06)
+
+**Verified code HEAD:** `43f6d3cfa2ced625ccf54bb31bb706157b0f937f`. Validate standard #47649519426 and Linux sandbox probe #47649519352 both completed SUCCESS. Validate standard ran 444 tests with 10 expected skips.
+
+**Added:** `tests/test_recovery_unmount_detach_process_crash.py` contains two POSIX subprocess tests built around real schema-v8 journals and the production unmount/detach actor:
+- Abrupt child-process exit after the unmount side-effect marker is fsynced but before the journal advances. The parent reopens the durable `unmount_intent`, retries, and verifies progression to `loop_detached`.
+- Abrupt child-process exit after the loop-detach side-effect marker is fsynced but before the final journal transition. The parent retries from `loop_detach_intent`, proves the detached state, and asserts that neither loop opening nor detach is repeated.
+
+**Evidence boundary:** these tests exercise real process death, durable journal I/O, actor locks, and retry reconciliation. The unmount and loop-detach kernel effects are represented by injected callbacks plus fsync'd markers; they are not claimed as real kernel crash tests. The privileged Linux workflow separately passed the existing live ext4/loop/systemd recovery integration path.
+
+**Remaining matrix:** freeze/snapshot process-death windows (including frozen filesystem recovery, manifest publication, partial snapshot, thaw and terminal journal transition) and any other uncovered lifecycle side-effect/journal boundaries remain open. Do not start cleanup actor or generic runner integration until the required crash matrix is sufficiently complete and its CI passes. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
