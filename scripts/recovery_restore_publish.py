@@ -101,14 +101,20 @@ def _rename_noreplace(
 
 
 def _verify_displaced(
-    parent_fd: int, path: Path, expected: dict, run_id: str, workspace_path: str
+    parent_fd: int, path: Path, expected: dict, run_id: str,
+    workspace_path: str, workspace_identity: dict,
 ) -> dict:
-    if path != _displaced_path(workspace_path, run_id) or expected.get("path") != str(path):
-        raise ValueError("displaced directory path is not bound to this run")
+    if (
+        path != _displaced_path(workspace_path, run_id)
+        or expected.get("path") != str(path)
+        or expected.get("device") != workspace_identity.get("target_device")
+        or expected.get("inode") != workspace_identity.get("target_inode")
+    ):
+        raise ValueError("displaced directory identity is not bound to the original workspace target")
     return _directory_at(
         parent_fd, path.name,
-        expected_device=expected.get("device"),
-        expected_inode=expected.get("inode"),
+        expected_device=workspace_identity["target_device"],
+        expected_inode=workspace_identity["target_inode"],
         require_empty=True,
     )
 
@@ -268,7 +274,9 @@ def restore_and_publish_recovery_workspace(
                             raise ValueError("workspace displacement has an ambiguous path arrangement")
                         original = _directory_at(
                             parent_fd, workspace_path.name,
-                            expected_device=parent_stat.st_dev, require_empty=True,
+                            expected_device=workspace["target_device"],
+                            expected_inode=workspace["target_inode"],
+                            require_empty=True,
                         )
                         displaced_record = {
                             "path": str(displaced_path),
@@ -299,13 +307,17 @@ def restore_and_publish_recovery_workspace(
                     elif not isinstance(displaced, dict):
                         raise ValueError("restore displacement intent lacks its pinned directory identity")
 
-                    if displaced.get("path") != str(displaced_path):
-                        raise ValueError("displaced directory identity is not bound to this run")
+                    if (
+                        displaced.get("path") != str(displaced_path)
+                        or displaced.get("device") != workspace["target_device"]
+                        or displaced.get("inode") != workspace["target_inode"]
+                    ):
+                        raise ValueError("displaced directory identity is not bound to the original workspace target")
                     if workspace_exists and not displaced_exists:
                         _directory_at(
                             parent_fd, workspace_path.name,
-                            expected_device=displaced["device"],
-                            expected_inode=displaced["inode"],
+                            expected_device=workspace["target_device"],
+                            expected_inode=workspace["target_inode"],
                             require_empty=True,
                         )
                         if not snapshot_exists:
@@ -364,7 +376,8 @@ def restore_and_publish_recovery_workspace(
                     if not isinstance(displaced, dict):
                         raise ValueError("workspace publication lacks a durable displaced identity")
                     _verify_displaced(
-                        parent_fd, displaced_path, displaced, run_id, str(workspace_path)
+                        parent_fd, displaced_path, displaced, run_id,
+                        str(workspace_path), workspace,
                     )
                     workspace_exists = _exists_at(parent_fd, workspace_path.name)
                     snapshot_exists = _exists_at(parent_fd, snapshot_path.name)
