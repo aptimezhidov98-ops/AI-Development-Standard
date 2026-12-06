@@ -585,6 +585,96 @@ def _inspect_quiesced_lease(lease: dict, runner=subprocess.run) -> dict:
     }
 
 
+
+def verify_watchdog_lease_stopped(
+    lease: dict,
+    run_id: str,
+    run_token: str,
+    runner=subprocess.run,
+) -> dict:
+    """Read-only proof that the exact journal-bound watchdog pair has exited.
+
+    This is for an external controller after the watchdog service has returned.
+    It never stops units. systemd may retain inactive transient units or
+    garbage-collect them; both exact-ID observations are accepted only in the
+    inactive/dead state, with no pending start/stop jobs.
+    """
+    expected = systemd_lease_identity(run_id, run_token)
+    if lease != expected:
+        raise ValueError("watchdog lease identity differs from the exact run-derived pair")
+
+    timer_unit = expected["timer_unit"]
+    service_unit = expected["service_unit"]
+    timer = _parse_properties(
+        _invoke_systemctl(
+            [
+                "show", "--no-pager",
+                "--property=Id,LoadState,ActiveState,SubState",
+                timer_unit,
+            ],
+            runner,
+        ),
+        ("Id", "LoadState", "ActiveState", "SubState"),
+        "post-exit watchdog timer",
+    )
+    service = _parse_properties(
+        _invoke_systemctl(
+            [
+                "show", "--no-pager",
+                "--property=Id,LoadState,ActiveState,SubState,ControlGroup",
+                service_unit,
+            ],
+            runner,
+        ),
+        ("Id", "LoadState", "ActiveState", "SubState", "ControlGroup"),
+        "post-exit watchdog service",
+    )
+    jobs = _parse_jobs(
+        _invoke_systemctl(["list-jobs", "--no-legend", "--no-pager"], runner)
+    )
+    pending = [job for job in jobs if job["unit"] in {timer_unit, service_unit}]
+
+    for label, observed, expected_unit in (
+        ("timer", timer, timer_unit),
+        ("service", service, service_unit),
+    ):
+        load_state = observed["LoadState"]
+        if load_state not in {"loaded", "not-found"}:
+            raise ValueError(f"post-exit watchdog {label} has an unsupported load state")
+        if load_state == "loaded" and observed["Id"] != expected_unit:
+            raise ValueError(f"post-exit watchdog {label} ID differs from the journal")
+        if load_state == "not-found" and observed["Id"] not in {"", expected_unit}:
+            raise ValueError(f"garbage-collected watchdog {label} has a contradictory ID")
+        if observed["ActiveState"] != "inactive" or observed["SubState"] != "dead":
+            raise ValueError(f"post-exit watchdog {label} is not inactive/dead")
+
+    if service["LoadState"] == "not-found" and service["ControlGroup"] != "":
+        raise ValueError("garbage-collected watchdog service retained a ControlGroup")
+    _validate_control_group(
+        service["ControlGroup"], service_unit, service["ActiveState"]
+    )
+    if pending:
+        raise ValueError("pending systemd jobs remain for the stopped watchdog lease")
+
+    return {
+        "timer": {
+            "unit": timer_unit,
+            "load_state": timer["LoadState"],
+            "active_state": timer["ActiveState"],
+            "sub_state": timer["SubState"],
+        },
+        "service": {
+            "unit": service_unit,
+            "load_state": service["LoadState"],
+            "active_state": service["ActiveState"],
+            "sub_state": service["SubState"],
+            "control_group": service["ControlGroup"],
+        },
+        "pending_jobs": [],
+        "stopped": True,
+    }
+
+
 def quiesce_systemd_lease(
     lease: dict,
     run_id: str,
