@@ -136,6 +136,7 @@ class RecoveryUnmountDetachTests(unittest.TestCase):
         class Attachment:
             def __init__(self):
                 self.closed = False
+                self.events = self.events
 
             def close(self):
                 self.closed = True
