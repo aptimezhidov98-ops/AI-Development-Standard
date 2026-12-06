@@ -77,6 +77,14 @@ If any observation is missing, contradictory, times out, or cannot be tied to th
 
 Once inspection passes, the actor mounts only the recorded loop device at the pinned target using the existing fd-pinned new mount API. It independently verifies mountinfo and loop identity after attachment, then appends exactly one new generation and sets current mount identity in the same journal transition. If journal persistence fails after the kernel mount succeeds, the actor must not guess or silently retry; the next recovery pass must identify the unjournaled mount as an orphan/conflict and block pending explicit reconciliation.
 
+### 4.0 Initial schema-v8 journal construction
+
+`scripts/ext4_workspace_helper.py::create_initial_workspace_journal()` is the trusted constructor for a new ext4 workspace lifecycle record. The caller first creates the empty workspace directory and ensures the backing-image parent exists. The constructor captures the underlying unmounted workspace parent and target device/inode identity, pins and records the image-parent identity, rejects an existing image destination and workspace/image path nesting, generates or validates the exact 64-hex run token, then persists a strict schema-v8 `image_create_intent` journal through the shared ownership reservation path.
+
+The constructor creates no backing image, filesystem, loop device, mount, watchdog lease, or candidate process. Its durable return is verified by reading the journal back and comparing the exact record. Subsequent image creation must use the recorded image path and parent identity; the first mount must use the recorded workspace target identity through the fd-pinned mount helper.
+
+This is a tested construction primitive, **not yet a production runner integration**. The existing `scripts/agent_benchmark_generic.py prepare/finalize` workflow is the baseline/final acceptance harness and remains a separate trust boundary; it has no ext4 lifecycle call sites and must not be modified to masquerade as the external candidate-agent controller. The candidate-agent contract explicitly keeps external agent execution separate from the generic runner's baseline/final acceptance scopes. A dedicated controller-owned workspace lifecycle orchestrator is still required.
+
 ### 4.1 Cross-run ownership reservation and inventory
 
 Per-run lifecycle locks do not prevent two different run IDs from reserving the same workspace target or backing-image path. Before any recovery actor may rely on a global uniqueness claim, initial journal creation and recovery inventory must therefore share a state-directory-wide ownership lock.
