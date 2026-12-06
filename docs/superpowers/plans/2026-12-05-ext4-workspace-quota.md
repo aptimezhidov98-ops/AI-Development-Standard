@@ -743,3 +743,16 @@ Implementation sequence:
 5. Only after verified `mounted`, wire the existing systemd lease arm/reconcile/inspect operations into controller resume. Require exact active timer + inactive service + no pending jobs before reporting `lease_armed`.
 
 This is a design gate only; no mount, journal, or lease recovery code was changed in this checkpoint. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
+
+
+### Initial mount namespace witness — protocol decision (2026-12-06)
+
+**Selected contract: schema-v8-compatible versioned sidecar; no schema-v9 migration.** The sidecar is a hidden deterministic state-directory file named .RUN_ID.mount-namespace-witness, not a .json journal, so the existing workspace-owner inventory remains unchanged. Its exact-key record binds protocol version, run ID/token, the exact next mount_intent revision, mount namespace device/inode, and workspace/image/loop identities.
+
+**Durability and ordering:** under workspace-ownership lock then per-run lifecycle lock, create a private mode-0600 temporary regular file through the pinned state-directory fd, write and fsync it, publish the final name atomically without replacement, remove the temporary name, and fsync the directory. Reopen and validate it. Only then persist/read back the matching mount_intent journal transition; only after both records agree may the mount syscall occur. Existing witnesses are immutable and reusable only after complete exact-match validation. If a crash leaves a witness while the journal is still loop_attached, retry may complete the intent transition only in the same namespace and with unchanged bound identities. If a crash leaves mount_intent without a witness, recovery must not manufacture one: operator review only.
+
+**Compatibility:** existing schema-v8 mount_intent records without the sidecar remain fail-closed. Recovery must prove the current thread is in the recorded namespace before inspecting mountinfo or retrying. A foreign namespace, missing/duplicate/mismatched mount record, replaced workspace/image/loop identity, or invalid sidecar stops recovery without mutation.
+
+**Required downstream work:** retain the witness until the final mount generation is journaled and lifecycle cleanup can verify the sidecar against that generation. Extend the cleanup actor to validate it and remove it last, with ordered retry and process-death tests for both present and already-removed states. This sidecar adds a durable artifact; cleanup support is part of the feature, not deferred housekeeping.
+
+**Next implementation slice:** sidecar serialization/publication/validation and focused crash-boundary tests only. Do not yet add mount retry, controller recovery, or lease reconciliation in the same change. Then run focused tests and full CI before proceeding to mount reconciliation.
