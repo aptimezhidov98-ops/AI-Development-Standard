@@ -14,6 +14,9 @@ import unittest
 
 from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
+from scripts import recovery_freeze_snapshot
+from scripts import recovery_inspection
+from scripts import recovery_remount
 from scripts import watchdog_recovery
 from scripts import systemd_lease
 
@@ -165,6 +168,30 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["state"], "recovery_required")
 
+        # Exercise the production recovery path on the exact image preserved
+        # by watchdog expiry: inspect, remount, freeze, snapshot, and thaw.
+        inspected = recovery_inspection.inspect_recovery_workspace(state_dir, run_id)
+        self.assertEqual(inspected["state"], "recovery_inspected")
+        remounted = recovery_remount.remount_recovery_workspace(state_dir, run_id)
+        self.assertEqual(remounted["state"], "recovery_mounted")
+        snapshot = recovery_freeze_snapshot.freeze_and_snapshot_recovery_workspace(
+            state_dir, run_id
+        )
+        self.assertEqual(snapshot["state"], "recovery_snapshot_verified")
+        self.assertTrue(snapshot["filesystem_thawed"])
+        snapshot_marker = Path(snapshot["snapshot"]["path"]) / "controller-live-marker.txt"
+        self.assertEqual(snapshot_marker.read_text(encoding="utf-8"), marker_text)
+
+        # The freeze/snapshot actor intentionally leaves the mount and loop
+        # attached. Test-owned teardown uses only the latest journal generation.
+        with helper.lifecycle_session(state_dir, run_id) as session:
+            session.transition("recovery_snapshot_verified", "unmount_intent")
+            helper._unmount_image_and_record_at(session, workspace)
+        journal = helper.read_journal(state_dir, run_id)
+        self.assertEqual(journal["state"], "unmounted")
+        attachment = helper.open_recorded_loop_device(journal)
+        helper.detach_loop_device(attachment, journal["identity"]["image"])
+
         debugfs = shutil.which("debugfs")
         self.assertIsNotNone(debugfs)
         recovered = subprocess.run(
@@ -173,11 +200,6 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         )
         self.assertIn(marker_text.strip(), recovered.stdout)
         helper.verify_image_identity(image, journal["identity"]["image"])
-
-        # Test-owned teardown: detach only the exact journal-bound loop
-        # device, after the watchdog's unmount has been independently proven.
-        attachment = helper.open_recorded_loop_device(journal)
-        helper.detach_loop_device(attachment, journal["identity"]["image"])
         shutil.rmtree(root)
 
 
