@@ -1,7 +1,7 @@
 # Generation-aware ext4 workspace recovery contract
 
-**Status:** historical design checkpoint; not an implementation or production-readiness claim. The initial schema-v4→v5 proposal below was superseded by implemented schemas v5/v6 and current schema v7.  
-**Current journal contracts:** [schema v6](CANDIDATE-JOURNAL-SCHEMA-V6.md) and [schema v7](CANDIDATE-JOURNAL-SCHEMA-V7.md). Older v4/v5 references in this document are retained as design history, not as the current journal specification.
+**Status:** staged implementation; not a production-readiness claim. Schema v8 and the read-only recovery inspection actor are implemented and covered by CI. Recovery remount, freeze/snapshot/restore orchestration, generic runner integration, and the complete crash-injection matrix remain unfinished.  
+**Current journal contracts:** [schema v6](CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](CANDIDATE-JOURNAL-SCHEMA-V7.md), and [schema v8](CANDIDATE-JOURNAL-SCHEMA-V8.md). Older v4/v5 references in this document are retained as design history, not as the current journal specification.
 **Scope:** Linux ext4 loop-backed benchmark workspace on the existing PR #13 branch. Windows backend, macOS, and production workspace quota enablement are outside this change.
 
 ## 1. Purpose and safety boundary
@@ -92,6 +92,24 @@ Inventory policy is deliberately conservative:
 - Recovery inspection must hold this ownership lock for the entire inventory and observation critical section. This prevents a concurrent initial journal from claiming the same paths while inspection is in progress. It must then acquire the requested run's lifecycle lock, preserving the global-before-per-run lock order.
 
 The ownership lock is a reservation/inventory primitive, not a substitute for kernel mountinfo, loop-device, systemd, cgroup, or pinned-inode observations. It does not authorize remount or cleanup by itself.
+
+### 4.2 Read-only schema-v8 recovery inspection actor
+
+`scripts/recovery_inspection.py::inspect_recovery_workspace()` implements the first recovery actor. It accepts only a schema-v8 journal at `recovery_required` or a retryable `recovery_inspection_intent` boundary. It acquires the state-directory-wide ownership lock first and the requested run's lifecycle lock second, retaining both across the complete observation window.
+
+The actor performs no mount, unmount, loop allocation/configuration/detach, systemd stop/start, candidate termination, workspace write, snapshot, or restore. It independently verifies:
+
+- the schema-v8 workspace parent and underlying target device/inode identity, with the target unmounted;
+- the backing image device/inode/size and its recorded parent identity;
+- the exact already-attached loop device through a read-only reopen and kernel/sysfs identity check;
+- absence of the previous mount target in the recorded mount namespace;
+- exact watchdog timer/service post-exit quiescence and no pending jobs;
+- candidate scope inactivity and empty cgroup, when a candidate identity is recorded;
+- no other non-complete journal reserving the same workspace or image path, directory entry, or observed inode identity. Malformed inventory fails closed.
+
+After all observations pass, it durably advances only the journal from `recovery_inspection_intent` to `recovery_inspected`. The return value explicitly sets `remount_authorized=false`: inspection is evidence for the next actor, not a capability or permission to mount. The eventual remount actor must repeat all live checks while holding the same global-before-per-run lock order immediately before its fd-pinned mount operation. A failed observation leaves the journal in the non-success inspection-intent state for safe retry; it never reports inspection success.
+
+Unit coverage includes successful inspection, active candidate rejection, mount-conflict rejection, and durable non-success state on failure. The ownership inventory also has a regression test for two different pathnames that are hard links to the same backing-image inode.
 
 ## 5. Crash reconciliation rules
 
