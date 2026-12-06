@@ -121,6 +121,15 @@ def _open_workspace_target(target: Path, workspace_identity: dict) -> tuple[int,
         target_stat = os.fstat(target_fd)
         if not stat.S_ISDIR(target_stat.st_mode):
             raise ValueError("mount target is not a directory")
+        has_target_device = "target_device" in workspace_identity
+        has_target_inode = "target_inode" in workspace_identity
+        if has_target_device != has_target_inode:
+            raise ValueError("workspace target identity is incomplete")
+        if has_target_device and (
+            (target_stat.st_dev, target_stat.st_ino)
+            != (workspace_identity["target_device"], workspace_identity["target_inode"])
+        ):
+            raise ValueError("workspace target directory identity changed")
         if os.geteuid() == 0 and (
             target_stat.st_uid != 0 or stat.S_IMODE(target_stat.st_mode) & 0o022
         ):
@@ -134,6 +143,65 @@ def _open_workspace_target(target: Path, workspace_identity: dict) -> tuple[int,
             os.close(target_fd)
         os.close(parent_fd)
         raise
+
+
+def capture_workspace_identity(target: Path) -> dict:
+    """Capture the underlying workspace mountpoint identity before first mount."""
+    target = Path(target)
+    if (
+        not target.is_absolute()
+        or str(target) != os.path.abspath(os.fspath(target))
+        or target.name in {"", ".", ".."}
+    ):
+        raise ValueError("workspace target must be a canonical absolute directory")
+    parent_fd = _open_directory_path(target.parent)
+    try:
+        parent_stat = os.fstat(parent_fd)
+        base = {
+            "path": str(target),
+            "parent_device": parent_stat.st_dev,
+            "parent_inode": parent_stat.st_ino,
+        }
+    finally:
+        os.close(parent_fd)
+    pinned_parent_fd, target_fd, target_identity = _open_workspace_target(target, base)
+    try:
+        parent_stat = os.fstat(pinned_parent_fd)
+        return {
+            **base,
+            "parent_device": parent_stat.st_dev,
+            "parent_inode": parent_stat.st_ino,
+            "target_device": target_identity[0],
+            "target_inode": target_identity[1],
+        }
+    finally:
+        os.close(target_fd)
+        os.close(pinned_parent_fd)
+
+
+def verify_workspace_identity(target: Path, expected: dict) -> dict:
+    """Reopen the original workspace target without symlinks and verify its inode."""
+    required = {
+        "path", "parent_device", "parent_inode", "target_device", "target_inode"
+    }
+    if not isinstance(expected, dict) or set(expected) != required:
+        raise ValueError("complete schema-v8 workspace target identity is required")
+    parent_fd, target_fd, target_identity = _open_workspace_target(target, expected)
+    try:
+        parent_stat = os.fstat(parent_fd)
+        observed = {
+            "path": str(Path(target)),
+            "parent_device": parent_stat.st_dev,
+            "parent_inode": parent_stat.st_ino,
+            "target_device": target_identity[0],
+            "target_inode": target_identity[1],
+        }
+        if observed != expected:
+            raise ValueError("workspace target directory identity changed")
+        return observed
+    finally:
+        os.close(target_fd)
+        os.close(parent_fd)
 
 
 def _umount_pinned_fd(parent_fd: int, target_name: str, umount_fn=None) -> None:
@@ -342,6 +410,13 @@ _V7_TO_V5_STATE = {
     **_V6_TO_V5_STATE,
     "lease_arm_intent": "lease_armed",
 }
+# Schema v8 adds immutable identity for the underlying workspace mountpoint.
+# Its lifecycle graph and all other identity invariants are exactly v7.
+_STATES_V8_SET = set(_STATES_V7_SET)
+_STATE_TRANSITIONS_V8 = {
+    state: set(targets) for state, targets in _STATE_TRANSITIONS_V7.items()
+}
+_V8_TO_V5_STATE = dict(_V7_TO_V5_STATE)
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 
 
@@ -668,6 +743,40 @@ def _validate_journal_v7(state: dict) -> None:
     _validate_candidate_identity(state["identity"]["candidate"], state)
 
 
+def _validate_journal_v8(state: dict) -> None:
+    keys = {"schema_version", "run_id", "run_token", "created_at", "state", "revision", "identity"}
+    _require_exact_keys(state, keys, "journal")
+    if type(state["schema_version"]) is not int or state["schema_version"] != 8:
+        raise ValueError("unsupported journal schema")
+    if not isinstance(state["identity"], dict):
+        raise ValueError("invalid journal identity")
+    identity_keys = {
+        "workspace", "image", "loop", "mount_history", "current_mount",
+        "lease", "snapshot", "displaced", "candidate",
+    }
+    _require_exact_keys(state["identity"], identity_keys, "journal identity")
+    workspace = state["identity"]["workspace"]
+    _require_exact_keys(
+        workspace,
+        {"path", "parent_device", "parent_inode", "target_device", "target_inode"},
+        "workspace identity",
+    )
+    if not _is_int(workspace["target_device"]) or not _is_int(workspace["target_inode"]):
+        raise ValueError("invalid workspace target identity")
+
+    # Reuse the complete v7 validator without weakening its exact schemas.
+    # Only the two v8-only workspace identity fields are projected out.
+    legacy = dict(state)
+    legacy["schema_version"] = 7
+    legacy_identity = dict(state["identity"])
+    legacy_workspace = dict(workspace)
+    legacy_workspace.pop("target_device")
+    legacy_workspace.pop("target_inode")
+    legacy_identity["workspace"] = legacy_workspace
+    legacy["identity"] = legacy_identity
+    _validate_journal_v7(legacy)
+
+
 def _validate_journal(state: dict) -> None:
     if not isinstance(state, dict):
         raise ValueError("invalid journal fields")
@@ -680,6 +789,8 @@ def _validate_journal(state: dict) -> None:
         _validate_journal_v6(state)
     elif version == 7:
         _validate_journal_v7(state)
+    elif version == 8:
+        _validate_journal_v8(state)
     else:
         raise ValueError("unsupported journal schema")
 
@@ -808,12 +919,12 @@ def _write_journal_locked(dir_fd: int, run_id: str, state: dict, initial: bool =
 
 
 def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
-    """Create an explicit schema-v5, schema-v6, or schema-v7 journal under the shared run lock."""
+    """Create an explicit schema-v5 through schema-v8 journal under the shared run lock."""
     journal_path(state_dir, run_id)
     if (
         not isinstance(state, dict)
         or state.get("run_id") != run_id
-        or state.get("schema_version") not in {5, 6, 7}
+        or state.get("schema_version") not in {5, 6, 7, 8}
         or state.get("state") != "image_create_intent"
         or state.get("revision") != 0
     ):
@@ -946,7 +1057,8 @@ def _transition_journal_at(
     current = _read_journal_at(dir_fd, run_id)
     is_v6 = current["schema_version"] == 6
     is_v7 = current["schema_version"] == 7
-    supports_candidate = is_v6 or is_v7
+    is_v8 = current["schema_version"] == 8
+    supports_candidate = is_v6 or is_v7 or is_v8
     if not supports_candidate and (expected_state in _CANDIDATE_STATES or new_state in _CANDIDATE_STATES):
         raise ValueError("candidate lifecycle requires schema v6 or v7")
     if current["state"] != expected_state:
@@ -968,14 +1080,15 @@ def _transition_journal_at(
         if new_state == "watchdog_candidate_stop_intent" and not has_candidate:
             raise ValueError("watchdog candidate stop requires candidate identity")
     transitions = (
-        _STATE_TRANSITIONS_V7 if is_v7
+        _STATE_TRANSITIONS_V8 if is_v8
+        else _STATE_TRANSITIONS_V7 if is_v7
         else _STATE_TRANSITIONS_V6 if is_v6
         else _STATE_TRANSITIONS
     )
     if new_state != "blocked" and new_state not in transitions[expected_state]:
         raise ValueError("invalid lifecycle transition")
-    if is_v7 and identity_updates is not None and "lease" in identity_updates and new_state != "lease_arm_intent":
-        raise ValueError("schema-v7 lease identity must be persisted at lease_arm_intent")
+    if (is_v7 or is_v8) and identity_updates is not None and "lease" in identity_updates and new_state != "lease_arm_intent":
+        raise ValueError("schema-v7/v8 lease identity must be persisted at lease_arm_intent")
     updated = dict(current)
     updated["state"] = new_state
     updated["revision"] = current["revision"] + 1
