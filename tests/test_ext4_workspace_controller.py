@@ -235,6 +235,18 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.assertNotIn("loop_attach_intent", self.h.calls)
         self.assertTrue(self.h.attachment.closed)
 
+    def test_existing_loop_attached_state_revalidates_instead_of_allocating_again(self):
+        self.h.state = "loop_attached"
+        self.h.identity["image"] = {
+            "device": 8, "inode": 99, "size": 64 * 1024 * 1024,
+        }
+        self.h.identity["loop"] = self.h.attachment.journal_identity()
+        result = self.prepare()
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls[:5], ["recover_loop", "verify_loop", "mount_intent", "mount", "arm_lease"])
+        self.assertNotIn("attach_loop", self.h.calls)
+        self.assertTrue(self.h.attachment.closed)
+
     def test_ambiguous_loop_attach_intent_fails_closed_without_mount_or_new_attachment(self):
         self.h.state = "loop_attach_intent"
         self.h.identity["image"] = {
