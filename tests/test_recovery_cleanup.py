@@ -12,6 +12,7 @@ from scripts import (
     recovery_cleanup as actor,
     recovery_freeze_snapshot,
     recovery_restore_publish,
+    mount_namespace_witness,
     systemd_lease,
     workspace_snapshot,
 )
@@ -93,7 +94,8 @@ class RecoveryCleanupTests(unittest.TestCase):
         )
         self.journal = {
             "schema_version": 8, "run_id": self.run_id,
-            "run_token": self.token, "state": "workspace_restored",
+            "run_token": self.token, "created_at": "2026-12-07T00:00:00+00:00",
+            "state": "workspace_restored",
             "revision": 80,
             "identity": {
                 "workspace": {
@@ -109,6 +111,7 @@ class RecoveryCleanupTests(unittest.TestCase):
                     "parent_inode": image_parent.st_ino,
                     "device": image_info.st_dev, "inode": image_info.st_ino,
                     "size": image_info.st_size,
+                    "byte_limit": image_info.st_size, "inode_limit": 1024,
                 },
                 "loop": self.loop,
                 "mount_history": [{
@@ -130,6 +133,25 @@ class RecoveryCleanupTests(unittest.TestCase):
                 "candidate": None,
             },
         }
+        # Publish the original pre-mount witness for generation one. Its
+        # journal boundary is revision 29; generation one is observed at 30.
+        pre_mount = dict(self.journal)
+        pre_mount["state"] = "loop_attached"
+        pre_mount["revision"] = 28
+        pre_identity = dict(self.journal["identity"])
+        pre_identity.update({
+            "mount_history": [], "current_mount": None, "lease": None,
+            "snapshot": None, "displaced": None,
+        })
+        pre_mount["identity"] = pre_identity
+        state_fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            mount_namespace_witness.publish_witness_at(
+                state_fd, pre_mount, {"device": 10, "inode": 20}
+            )
+        finally:
+            os.close(state_fd)
+        self.witness_path = self.state_dir / mount_namespace_witness.witness_name(self.run_id)
         self.session = FakeSession(self.journal)
 
     def tearDown(self):
@@ -183,6 +205,64 @@ class RecoveryCleanupTests(unittest.TestCase):
         self.assertFalse(
             (self.state_dir / recovery_freeze_snapshot._manifest_name(self.run_id)).exists()
         )
+        self.assertFalse(self.witness_path.exists())
+
+    def test_generation_one_witness_is_validated_and_removed_after_manifest(self):
+        history = self.session.journal["identity"]["mount_history"]
+        history.append({
+            **history[0],
+            "generation": 2,
+            "mount_id": "223",
+            "mount_namespace_device": 11,
+            "mount_namespace_inode": 21,
+            "observed_revision": 40,
+        })
+        absence = mock.Mock(return_value={})
+        unlink_order = []
+        manifest_name = recovery_freeze_snapshot._manifest_name(self.run_id)
+        witness_name = mount_namespace_witness.witness_name(self.run_id)
+
+        def unlink(name, *, dir_fd):
+            if name == witness_name:
+                self.assertFalse((self.state_dir / manifest_name).exists())
+            unlink_order.append(name)
+            os.unlink(name, dir_fd=dir_fd)
+
+        result = self.run_actor(
+            mount_absence_verifier=absence,
+            unlink_fn=unlink,
+        )
+
+        self.assertEqual(result["state"], "complete")
+        absence.assert_called_once_with(self.workspace, 11, 21)
+        self.assertEqual(unlink_order[-1], witness_name)
+        self.assertFalse(self.witness_path.exists())
+
+    def test_generation_one_witness_mismatch_blocks_cleanup_before_intent(self):
+        self.session.journal["identity"]["mount_history"][0]["mount_namespace_inode"] = 99
+        with self.assertRaisesRegex(ValueError, "witness|namespace"):
+            self.run_actor()
+        self.assertEqual(self.session.journal["state"], "workspace_restored")
+        self.assertTrue(self.displaced.is_dir())
+        self.assertTrue(self.image.is_file())
+        self.assertTrue(self.witness_path.is_file())
+
+    def test_missing_witness_blocks_cleanup_before_intent(self):
+        self.witness_path.unlink()
+        with self.assertRaisesRegex(ValueError, "witness"):
+            self.run_actor()
+        self.assertEqual(self.session.journal["state"], "workspace_restored")
+        self.assertTrue(self.displaced.is_dir())
+        self.assertTrue(self.image.is_file())
+
+    def test_missing_witness_with_remaining_cleanup_artifacts_fails_closed(self):
+        self.session.journal["state"] = "cleanup_intent"
+        self.witness_path.unlink()
+        with self.assertRaisesRegex(ValueError, "witness"):
+            self.run_actor()
+        self.assertEqual(self.session.journal["state"], "cleanup_intent")
+        self.assertTrue(self.displaced.is_dir())
+        self.assertTrue(self.image.is_file())
 
     def test_cleanup_intent_is_durable_before_first_removal(self):
         def stop_before_rmdir(name, *, dir_fd):
