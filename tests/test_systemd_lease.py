@@ -58,8 +58,12 @@ class FakeSystemctl:
                 if self.timer_unloaded:
                     output = "\n".join((
                         f"Id={TIMER_UNIT}",
+                        "LoadState=not-found",
                         "ActiveState=inactive",
                         "SubState=dead",
+                        "Triggers=",
+                        "FragmentPath=",
+                        "LastTriggerUSecMonotonic=0",
                     ))
                     return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
                 output = "\n".join((
@@ -90,7 +94,7 @@ class FakeSystemctl:
                     "LoadState=loaded",
                     f"ActiveState={self.service_state}",
                     "SubState=running" if self.service_state == "active" else "SubState=dead",
-                    f"TriggeredBy={TIMER_UNIT}",
+                    f"TriggeredBy={'' if self.timer_unloaded else TIMER_UNIT}",
                     f"ExecStart={exec_start}",
                     "User=",
                     "Group=",
@@ -515,7 +519,10 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
     def inspect(self, runner, **kwargs):
         return systemd_lease.inspect_fired_watchdog_invocation(
             LEASE, RUN_ID, EXECUTABLE, ARGV,
-            pid=os.getpid(), invocation_id="d" * 32, runner=runner, **kwargs,
+            pid=os.getpid(), invocation_id="d" * 32,
+            timer_trigger_unit=TIMER_UNIT,
+            timer_trigger_monotonic_usec=str(runner.last_trigger_monotonic),
+            runner=runner, **kwargs,
         )
 
     def test_requires_timer_fire_and_exact_current_service_invocation(self):
@@ -526,13 +533,26 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
         self.assertEqual(evidence["service"]["main_pid"], os.getpid())
         self.assertEqual(evidence["service"]["invocation_id"], "d" * 32)
 
-    def test_rejects_missing_zero_or_malformed_timer_trigger(self):
+    def test_accepts_timer_garbage_collection_after_exact_trigger(self):
+        runner = FakeSystemctl()
+        runner.service_state = "active"
+        runner.timer_unloaded = True
+        evidence = self.inspect(runner)
+        self.assertEqual(evidence["timer"]["load_state"], "not-found")
+        self.assertEqual(evidence["timer"]["active_state"], "unloaded")
+        self.assertEqual(evidence["timer"]["last_trigger_monotonic_usec"], 123456789)
+
+    def test_rejects_missing_zero_or_malformed_timer_trigger_metadata(self):
         for value in ("", "0", "not-a-timestamp"):
             with self.subTest(value=value):
                 runner = FakeSystemctl()
-                runner.last_trigger_monotonic = value
-                with self.assertRaisesRegex(ValueError, "last-trigger"):
-                    self.inspect(runner)
+                with self.assertRaisesRegex(ValueError, "trigger monotonic timestamp"):
+                    self.inspect(runner, timer_trigger_monotonic_usec=value)
+
+    def test_rejects_wrong_trigger_unit(self):
+        runner = FakeSystemctl()
+        with self.assertRaisesRegex(ValueError, "trigger unit"):
+            self.inspect(runner, timer_trigger_unit="other.timer")
 
     def test_rejects_wrong_main_pid_or_invocation_id(self):
         runner = FakeSystemctl()
