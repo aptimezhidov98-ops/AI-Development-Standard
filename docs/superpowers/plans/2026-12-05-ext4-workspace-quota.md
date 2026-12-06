@@ -522,3 +522,30 @@ Not yet implemented:
 - Live end-to-end recovery. Workspace quota remains disabled.
 
 **Next step:** design and implement the remount actor as a separate, tightly bounded operation. It must reacquire ownership lock then per-run lock, require `recovery_inspected`, repeat all live checks (not trust prior inspection output), persist `recovery_mount_intent`, mount only the recorded loop device using the fd-pinned target, verify the fresh mount generation, and durably record `recovery_mounted`. Any uncertainty must block without allocating or detaching devices.
+
+
+### Schema-v8 recovery remount actor checkpoint — 2026-12-06
+
+**Verified code HEAD:** `17e757e18a54e2f54e85310ce7f89b924ea0f0fb`. On this exact HEAD, Validate standard run #47633917273 and Linux sandbox probe run #47633917280 completed SUCCESS. The repository unit suite ran 386 tests successfully; documentation validation, Windows finalization-lock checks, and the full Ubuntu 24.04 privileged sandbox probe passed.
+
+Implemented:
+
+- `scripts/recovery_remount.py::remount_recovery_workspace()` accepts only `recovery_inspected` or retryable `recovery_mount_intent`.
+- Acquires the global ownership lock before the per-run lifecycle lock and repeats all live prerequisite observations; it does not trust a previous inspection result.
+- Revalidates workspace target/parent, image/parent, exact loop attachment, previous mount absence, watchdog pair quiescence, candidate scope emptiness, and cross-run ownership.
+- Opens and pins the schema-v8 target directory and compares its device/inode to the immutable journal identity.
+- Persists `recovery_mount_intent`, mounts only the recorded loop path through the existing fd-pinned `fsopen/fsconfig/fsmount/move_mount` implementation, observes the exact new mount, rechecks loop identity, and records the next append-only mount generation through the held LifecycleSession.
+- Failure after the kernel mount side effect never triggers rollback or a second mount. It leaves the durable intent and requires a later fresh observation/reconciliation. Descriptors are closed on every exit path.
+- Added four tests: successful generation-two recording; conflict rejection before opening the loop device; candidate-scope rejection; and post-mount observation failure with no rollback.
+- Total repository unit tests: 386 passed.
+
+Important limitation: the recovery remount actor has unit coverage, but **has not yet been exercised by a privileged live end-to-end recovery-remount integration test**. Existing Linux live probes validate lower-level ext4 mount, loop, systemd, and watchdog primitives separately. Do not describe that as live recovery validation.
+
+Not yet implemented:
+
+- Production runner wiring that captures and persists schema-v8 workspace identity before first mount.
+- Privileged live end-to-end recovery inspection/remount integration and crash-injection at remount/journal boundaries.
+- Freeze/snapshot/restore orchestration and generic runner prepare/finalize integration.
+- Full crash-injection matrix across all durable/kernel boundaries. Workspace quota remains disabled.
+
+**Next step:** trace the existing generic runner prepare path and its ext4 workspace creation/mount call sites, then wire `capture_workspace_identity()` into the production schema-v8 journal constructor before the first mount. Keep the existing runner contract stable, preserve strict v5/v6/v7 compatibility, and add tests proving no schema-v8 mount can start without the persisted target identity. After that, add the privileged live recovery-remount probe; do not enable workspace quota yet.
