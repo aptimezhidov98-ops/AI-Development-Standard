@@ -115,6 +115,25 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
                 )
             self.assertEqual(session.read()["state"], "recovery_required")
 
+    def test_displaced_directory_identity_is_persisted_at_restore_intent(self):
+        record = {
+            "image": {},
+            "displaced": None,
+        }
+        displaced = {
+            "path": "/var/lib/benchmark/.workspace.recovery-displaced.run-1",
+            "device": 8,
+            "inode": 200,
+        }
+        merged = helper._merge_identity(
+            record, {"displaced": displaced}, "restore_displace_intent"
+        )
+        self.assertEqual(merged["displaced"], displaced)
+        with self.assertRaisesRegex(ValueError, "only be recorded"):
+            helper._merge_identity(
+                record, {"displaced": displaced}, "workspace_displaced"
+            )
+
     def test_schema_v8_journal_preserves_workspace_target_identity_across_transitions(self):
         record = self.initial_v8_record()
         helper.write_journal(self.state_dir, record["run_id"], record)
