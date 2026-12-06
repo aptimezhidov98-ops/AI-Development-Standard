@@ -22,7 +22,6 @@ _COMMAND_TIMEOUT_SECONDS = 10
 _TIMER_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "Triggers", "FragmentPath",
 )
-_V7_TIMER_PROPERTIES = _TIMER_PROPERTIES + ("RemainAfterElapse",)
 _SERVICE_PROPERTIES = (
     "Id", "LoadState", "ActiveState", "SubState", "TriggeredBy",
     "ExecStart", "User", "Group", "ControlGroup", "FragmentPath", "RefuseManualStart",
@@ -185,9 +184,7 @@ def inspect_systemd_lease(
     timer_unit, service_unit, _run_token = _validate_request(
         lease, run_id, expected_executable, expected_argv
     )
-    timer_properties = (
-        _V7_TIMER_PROPERTIES if require_timer_only_start else _TIMER_PROPERTIES
-    )
+    timer_properties = _TIMER_PROPERTIES
     timer_output = _invoke_systemctl(
         [
             "show", "--no-pager", "--property=" + ",".join(timer_properties),
@@ -230,8 +227,6 @@ def inspect_systemd_lease(
         raise ValueError("watchdog service is not configured to run as root")
     if require_timer_only_start and service["RefuseManualStart"].lower() != "yes":
         raise ValueError("watchdog service permits manual start outside its timer trigger")
-    if require_timer_only_start and timer["RemainAfterElapse"].lower() != "yes":
-        raise ValueError("watchdog timer is not retained after elapse for independent firing proof")
 
     actual_executable, actual_argv = _parse_exec_start(service["ExecStart"])
     if actual_executable != expected_executable or actual_argv != " ".join(expected_argv):
@@ -249,7 +244,6 @@ def inspect_systemd_lease(
             "sub_state": timer["SubState"],
             "triggers": timer["Triggers"],
             "fragment_path": timer["FragmentPath"],
-            "remain_after_elapse": timer.get("RemainAfterElapse", "not-inspected").lower(),
         },
         "service": {
             "unit": service_unit,
@@ -755,7 +749,6 @@ def _invoke_systemd_run(
         "--quiet",
         f"--unit={base}",
         f"--timer-property=OnActiveSec={delay_seconds}s",
-        "--timer-property=RemainAfterElapse=yes",
         "--property=User=root",
         "--property=Group=root",
         "--property=RefuseManualStart=yes",
@@ -823,8 +816,9 @@ def reconcile_systemd_lease_arm(
     else:
         raise ValueError("watchdog lease is only partially present; leaving durable arm intent")
 
-    # RemainAfterElapse is set atomically with transient timer creation above;
-    # readback below proves the manager accepted the timer property.
+    # systemd-run deliberately sets RemainAfterElapse=no for transient timers.
+    # The watchdog proves firing while its triggered service is still active,
+    # using LastTriggerUSecMonotonic plus the exact service InvocationID/MainPID.
     observation = inspect_systemd_lease(
         lease, run_id, executable, argv,
         runner=runner, require_timer_only_start=True,
