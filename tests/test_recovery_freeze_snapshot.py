@@ -307,5 +307,106 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
         self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
 
 
+    def test_syncfs_failure_does_not_create_freeze_intent_or_freeze(self):
+        dependencies = self.dependencies()
+        dependencies["syncfs_fn"] = mock.Mock(side_effect=OSError("syncfs failed"))
+
+        with self.assertRaisesRegex(OSError, "syncfs failed"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+
+        self.assertEqual(self.session.journal["state"], "recovery_mounted")
+        self.assertFalse(any(isinstance(event, str) and event == "freeze" for event in self.events))
+        self.assertFalse((self.state_dir / actor._manifest_name(self.run_id)).exists())
+
+    def test_freeze_ioctl_failure_preserves_durable_intent(self):
+        dependencies = self.dependencies()
+
+        def fail_freeze(fd, request):
+            if request == actor._FIFREEZE:
+                raise OSError("freeze ioctl failed")
+            self.events.append("thaw")
+
+        dependencies["ioctl_fn"] = fail_freeze
+        with self.assertRaisesRegex(OSError, "freeze ioctl failed"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+
+        self.assertEqual(self.session.journal["state"], "recovery_freeze_intent")
+        self.assertNotIn("thaw", self.events)
+        self.assertFalse((self.state_dir / actor._manifest_name(self.run_id)).exists())
+
+    def test_manifest_publication_failure_thaws_and_keeps_frozen_boundary(self):
+        dependencies = self.dependencies()
+        with mock.patch.object(
+            actor, "_publish_manifest", side_effect=OSError("manifest fsync failed")
+        ):
+            with self.assertRaisesRegex(OSError, "manifest fsync failed"):
+                actor.freeze_and_snapshot_recovery_workspace(
+                    self.state_dir, self.run_id, **dependencies
+                )
+
+        self.assertEqual(self.session.journal["state"], "recovery_frozen")
+        self.assertLess(self.events.index("freeze"), self.events.index("thaw"))
+        self.assertFalse((self.state_dir / actor._manifest_name(self.run_id)).exists())
+
+    def test_source_change_after_snapshot_copy_is_not_marked_verified(self):
+        dependencies = self.dependencies()
+        real_creator = actor.workspace_snapshot.create_verified_snapshot
+
+        def create_then_mutate(source, destination):
+            real_creator(source, destination)
+            (self.workspace / "result.txt").write_text("changed after copy", encoding="utf-8")
+
+        dependencies["snapshot_creator"] = create_then_mutate
+        with self.assertRaisesRegex(ValueError, "changed during recovery snapshot"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
+        self.assertEqual((self.workspace / "result.txt").read_text(encoding="utf-8"), "changed after copy")
+        self.assertLess(self.events.index("freeze"), self.events.index("thaw"))
+        self.assertNotIn("snapshot", self.session.journal["identity"])
+
+    def test_ambiguous_thaw_failure_never_records_snapshot_verified(self):
+        dependencies = self.dependencies()
+        attempts = []
+
+        def fail_thaw(fd, request):
+            if request == actor._FIFREEZE:
+                self.events.append("freeze")
+                return
+            attempts.append(request)
+            raise OSError("thaw result is ambiguous")
+
+        dependencies["ioctl_fn"] = fail_thaw
+        with self.assertRaisesRegex(RuntimeError, "failed to release the recovery filesystem freeze"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
+        self.assertIsNone(self.session.journal["identity"]["snapshot"])
+
+    def test_mount_generation_mismatch_fails_before_sync_or_freeze(self):
+        dependencies = self.dependencies()
+        dependencies["syncfs_fn"] = mock.Mock()
+        with mock.patch.object(
+            actor, "_verify_live_mount", side_effect=ValueError("mount generation changed")
+        ):
+            with self.assertRaisesRegex(ValueError, "mount generation changed"):
+                actor.freeze_and_snapshot_recovery_workspace(
+                    self.state_dir, self.run_id, **dependencies
+                )
+
+        dependencies["syncfs_fn"].assert_not_called()
+        self.assertEqual(self.session.journal["state"], "recovery_mounted")
+        self.assertNotIn("freeze", self.events)
+
+
 if __name__ == "__main__":
     unittest.main()
