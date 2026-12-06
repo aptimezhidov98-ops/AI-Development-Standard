@@ -166,7 +166,7 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
             mock.patch.object(actor.helper, "lifecycle_session", lifecycle_session),
             mock.patch.object(actor.helper, "assert_workspace_unowned"),
             mock.patch.object(actor.helper, "_open_workspace_target", side_effect=target_opener),
-            mock.patch.object(actor.helper, "_verify_live_mount", side_effect=lambda *a, **k: {"mount_id": "92"}),
+            mock.patch.object(actor, "_verify_live_mount", side_effect=lambda *a, **k: {"mount_id": "92"}),
         )
         for patcher in patches:
             patcher.start()
