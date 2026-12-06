@@ -137,6 +137,7 @@ class RecoveryRestorePublishTests(unittest.TestCase):
                 "path": loop["path"], "major": loop["major"],
                 "minor": loop["minor"], "detached": True,
             },
+            "mount_absence_verifier": lambda *args: self.events.append("mount-absent"),
             "lease_verifier": lambda *args, **kwargs: {
                 "stopped": True, "pending_jobs": [],
             },
@@ -246,6 +247,25 @@ class RecoveryRestorePublishTests(unittest.TestCase):
 
         result = self.run_actor()
         self.assertEqual(result["state"], "workspace_restored")
+
+    def test_displaced_path_without_durable_intent_is_not_adopted(self):
+        displaced = actor._displaced_path(str(self.workspace), self.run_id)
+        os.rename(self.workspace, displaced)
+        with self.assertRaisesRegex(ValueError, "ambiguous path arrangement"):
+            self.run_actor()
+        self.assertTrue(displaced.is_dir())
+        self.assertEqual(self.session.journal["state"], "loop_detached")
+
+    def test_mount_presence_blocks_before_any_rename(self):
+        with self.assertRaisesRegex(ValueError, "mount still present"):
+            self.run_actor(
+                mount_absence_verifier=mock.Mock(
+                    side_effect=ValueError("mount still present")
+                )
+            )
+        self.assertTrue(self.workspace.is_dir())
+        self.assertTrue(self.snapshot_path.is_dir())
+        self.assertEqual(self.session.journal["state"], "loop_detached")
 
     def test_existing_displaced_path_blocks_without_overwrite(self):
         displaced = actor._displaced_path(str(self.workspace), self.run_id)
