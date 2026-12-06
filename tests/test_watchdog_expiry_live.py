@@ -144,7 +144,6 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 subprocess.run(
                     command, check=True, text=True, capture_output=True, timeout=15
                 )
-                systemd_lease._retain_elapsed_timer(lease)
 
                 deadline = time.monotonic() + 30
                 observed = None
@@ -157,7 +156,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 if observed["state"] != "watchdog_lease_stop_intent":
                     properties = (
                         "Id,LoadState,ActiveState,SubState,Triggers,TriggeredBy,"
-                        "LastTriggerUSecMonotonic,RemainAfterElapse,Result,MainPID,InvocationID,"
+                        "LastTriggerUSecMonotonic,Result,MainPID,InvocationID,"
                         "RefuseManualStart,User,Group,ControlGroup,FragmentPath"
                     )
                     diagnostics = {}
