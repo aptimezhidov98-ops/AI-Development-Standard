@@ -263,46 +263,69 @@ def restore_and_publish_recovery_workspace(
                 displaced_exists = _exists_at(parent_fd, displaced_path.name)
 
                 if state in {"loop_detached", "restore_displace_intent"}:
-                    if displaced is not None:
-                        raise ValueError("displaced identity exists before workspace displacement is recorded")
-                    if workspace_exists and not displaced_exists:
+                    if state == "loop_detached":
+                        if displaced is not None or not workspace_exists or displaced_exists:
+                            raise ValueError("workspace displacement has an ambiguous path arrangement")
                         original = _directory_at(
                             parent_fd, workspace_path.name,
                             expected_device=parent_stat.st_dev, require_empty=True,
                         )
-                        if snapshot_exists:
-                            snapshot_identity = _directory_at(
-                                parent_fd, snapshot_path.name,
-                                expected_device=snapshot["device"],
-                                expected_inode=snapshot["inode"],
-                            )
-                            snapshot_verifier(entries, snapshot_path)
-                        else:
+                        displaced_record = {
+                            "path": str(displaced_path),
+                            "device": original["device"],
+                            "inode": original["inode"],
+                        }
+                        if not snapshot_exists:
                             raise ValueError("verified recovery snapshot is missing before publication")
-                        if state == "loop_detached":
-                            session.transition("loop_detached", "restore_displace_intent")
-                            intent = session.read()
-                            if intent.get("state") != "restore_displace_intent":
-                                raise RuntimeError("workspace displacement intent was not durable")
+                        _directory_at(
+                            parent_fd, snapshot_path.name,
+                            expected_device=snapshot["device"],
+                            expected_inode=snapshot["inode"],
+                        )
+                        snapshot_verifier(entries, snapshot_path)
+                        intent = session.transition(
+                            "loop_detached", "restore_displace_intent",
+                            {"displaced": displaced_record},
+                        )
+                        persisted_intent = session.read()
+                        if (
+                            persisted_intent.get("state") != "restore_displace_intent"
+                            or persisted_intent["identity"].get("displaced") != displaced_record
+                            or persisted_intent.get("revision") != intent.get("revision")
+                        ):
+                            raise RuntimeError("workspace displacement identity was not durably recorded")
+                        state = "restore_displace_intent"
+                        displaced = displaced_record
+                    elif not isinstance(displaced, dict):
+                        raise ValueError("restore displacement intent lacks its pinned directory identity")
+
+                    if displaced.get("path") != str(displaced_path):
+                        raise ValueError("displaced directory identity is not bound to this run")
+                    if workspace_exists and not displaced_exists:
+                        _directory_at(
+                            parent_fd, workspace_path.name,
+                            expected_device=displaced["device"],
+                            expected_inode=displaced["inode"],
+                            require_empty=True,
+                        )
+                        if not snapshot_exists:
+                            raise ValueError("verified recovery snapshot is missing before publication")
+                        _directory_at(
+                            parent_fd, snapshot_path.name,
+                            expected_device=snapshot["device"],
+                            expected_inode=snapshot["inode"],
+                        )
+                        snapshot_verifier(entries, snapshot_path)
                         rename_noreplace(
                             workspace_path.name, displaced_path.name, parent_fd
                         )
                         fsync_fn(parent_fd)
-                        displaced_identity = _directory_at(
+                    elif not workspace_exists and displaced_exists:
+                        # Reconcile only the exact inode pinned by the durable intent.
+                        _directory_at(
                             parent_fd, displaced_path.name,
-                            expected_device=original["device"],
-                            expected_inode=original["inode"],
-                            require_empty=True,
-                        )
-                    elif (
-                        state == "restore_displace_intent"
-                        and not workspace_exists and displaced_exists
-                    ):
-                        # Reconcile only after the durable intent proves this actor
-                        # may have completed the rename before journal confirmation.
-                        displaced_identity = _directory_at(
-                            parent_fd, displaced_path.name,
-                            expected_device=parent_stat.st_dev,
+                            expected_device=displaced["device"],
+                            expected_inode=displaced["inode"],
                             require_empty=True,
                         )
                         if not snapshot_exists:
@@ -316,14 +339,14 @@ def restore_and_publish_recovery_workspace(
                     else:
                         raise ValueError("workspace displacement has an ambiguous path arrangement")
 
-                    displaced_record = {
-                        "path": str(displaced_path),
-                        "device": displaced_identity["device"],
-                        "inode": displaced_identity["inode"],
-                    }
+                    displaced_identity = _directory_at(
+                        parent_fd, displaced_path.name,
+                        expected_device=displaced["device"],
+                        expected_inode=displaced["inode"],
+                        require_empty=True,
+                    )
                     completed = session.transition(
-                        "restore_displace_intent", "workspace_displaced",
-                        {"displaced": displaced_record},
+                        "restore_displace_intent", "workspace_displaced"
                     )
                     verified = session.read()
                     if (
