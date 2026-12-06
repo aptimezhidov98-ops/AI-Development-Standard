@@ -781,6 +781,28 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "identity changed"):
             helper.verify_image_identity(image, identity)
 
+    def test_image_identity_rejects_parent_replacement_even_when_image_inode_is_preserved(self):
+        parent = self.root / "image-parent"
+        parent.mkdir(mode=0o700)
+        image = parent / "workspace.img"
+        image.write_bytes(b"image")
+        image_identity = helper.image_identity(image)
+        parent_stat = parent.stat()
+        expected = {
+            **image_identity,
+            "parent_device": parent_stat.st_dev,
+            "parent_inode": parent_stat.st_ino,
+        }
+
+        displaced = self.root / "displaced-image-parent"
+        parent.rename(displaced)
+        parent.mkdir(mode=0o700)
+        (displaced / image.name).rename(image)
+
+        self.assertEqual(helper.image_identity(image), image_identity)
+        with self.assertRaisesRegex(ValueError, "image parent directory identity changed"):
+            helper.verify_image_identity(image, expected)
+
     def test_mkfs_uses_the_open_image_inode_not_a_re_resolved_path(self):
         image = self.root / "pinned.img"
         observed = {}
