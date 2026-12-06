@@ -95,6 +95,26 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid workspace identity fields"):
             helper._validate_journal(legacy)
 
+    def test_schema_v7_cannot_enter_recovery_inspection_without_target_identity(self):
+        run_id = "run-v7-no-recovery"
+        lease = self.prepare_v7_mounted_journal(run_id)
+        with helper.lifecycle_session(self.state_dir, run_id) as session:
+            session.transition("mounted", "lease_arm_intent", {"lease": lease})
+            session.transition("lease_arm_intent", "lease_armed")
+            session.transition("lease_armed", "watchdog_expiry_intent")
+            session.transition("watchdog_expiry_intent", "watchdog_unmount_intent")
+            session.record_verified_unmount(
+                "watchdog_unmount_intent", "watchdog_unmounted"
+            )
+            session.transition("watchdog_unmounted", "watchdog_lease_stop_intent")
+            session.transition("watchdog_lease_stop_intent", "watchdog_lease_stopped")
+            session.transition("watchdog_lease_stopped", "recovery_required")
+            with self.assertRaisesRegex(ValueError, "require schema v8"):
+                session.transition(
+                    "recovery_required", "recovery_inspection_intent"
+                )
+            self.assertEqual(session.read()["state"], "recovery_required")
+
     def test_schema_v8_journal_preserves_workspace_target_identity_across_transitions(self):
         record = self.initial_v8_record()
         helper.write_journal(self.state_dir, record["run_id"], record)
