@@ -194,7 +194,7 @@ def publish_witness_at(
         fsync_fn(state_dir_fd)
         return existing
 
-    payload = (json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\\n").encode("utf-8")
+    payload = (json.dumps(expected, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
     temp_name, fd = helper._create_unique_temp(state_dir_fd, f".{name}.tmp-")
     published = False
     try:
