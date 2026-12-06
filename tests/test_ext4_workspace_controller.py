@@ -1,0 +1,173 @@
+"""Unit tests for the dedicated ext4 workspace prepare controller."""
+from contextlib import contextmanager
+from pathlib import Path
+import unittest
+from unittest import mock
+
+from scripts import ext4_workspace_controller as controller
+
+
+class FakeAttachment:
+    def __init__(self):
+        self.closed = False
+
+    def journal_identity(self):
+        return {"path": "/dev/loop7", "major": 7, "minor": 7,
+                "backing_device": 8, "backing_inode": 99,
+                "offset": 0, "size_limit": 64 * 1024 * 1024}
+
+    def close(self):
+        self.closed = True
+
+
+class ControllerHarness:
+    def __init__(self):
+        self.state = None
+        self.identity = {"image": None, "loop": None, "lease": None}
+        self.calls = []
+        self.attachment = FakeAttachment()
+        self.fail_at = None
+        self.lease_call = None
+
+    def journal(self):
+        return {"schema_version": 8, "state": self.state,
+                "identity": dict(self.identity)}
+
+    def create_journal(self, *args, **kwargs):
+        self.calls.append("journal")
+        self.state = "image_create_intent"
+        return self.journal()
+
+    def transition(self, state_dir, run_id, old, new, updates=None):
+        self.calls.append(new)
+        if self.state != old:
+            raise AssertionError(f"expected {old}, found {self.state}")
+        self.state = new
+        if updates:
+            self.identity.update(updates)
+        if self.fail_at == new:
+            raise RuntimeError("injected transition failure")
+        return self.journal()
+
+    def create_image(self, *args):
+        self.calls.append("create_image")
+        if self.fail_at == "create_image":
+            raise RuntimeError("injected image failure")
+        return {"device": 8, "inode": 99, "size": 64 * 1024 * 1024}
+
+    def format_image(self, *args):
+        self.calls.append("format_image")
+        if self.fail_at == "format_image":
+            raise RuntimeError("injected format failure")
+
+    def verify_image(self, *args):
+        self.calls.append("verify_image")
+
+    def attach_loop(self, *args):
+        self.calls.append("attach_loop")
+        return self.attachment
+
+    def verify_loop(self, *args):
+        self.calls.append("verify_loop")
+        if self.fail_at == "verify_loop":
+            raise RuntimeError("injected loop verification failure")
+        return self.attachment.journal_identity()
+
+    def mount(self, *args):
+        self.calls.append("mount")
+        self.state = "mounted"
+        return self.journal()
+
+    @contextmanager
+    def session(self, *args):
+        yield object()
+
+    def arm_lease(self, session, executable, arguments, delay_seconds):
+        self.calls.append("arm_lease")
+        self.lease_call = (executable, tuple(arguments), delay_seconds)
+        self.state = "lease_armed"
+        self.identity["lease"] = {"timer_unit": "timer", "service_unit": "service"}
+        result = {"journal": self.journal(), "observation": {"verified": True}}
+        return result
+
+    def read_journal(self, *args):
+        return self.journal()
+
+
+class Ext4WorkspaceControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.h = ControllerHarness()
+        self.patches = [
+            mock.patch.object(controller, "_preflight_paths"),
+            mock.patch.object(controller.helper, "create_initial_workspace_journal", side_effect=self.h.create_journal),
+            mock.patch.object(controller.helper, "create_sparse_image", side_effect=self.h.create_image),
+            mock.patch.object(controller.helper, "transition_journal", side_effect=self.h.transition),
+            mock.patch.object(controller.helper, "format_image", side_effect=self.h.format_image),
+            mock.patch.object(controller.helper, "verify_formatted_image", side_effect=self.h.verify_image),
+            mock.patch.object(controller.helper, "attach_loop_device", side_effect=self.h.attach_loop),
+            mock.patch.object(controller.helper, "verify_loop_attachment", side_effect=self.h.verify_loop),
+            mock.patch.object(controller.helper, "mount_image_and_record", side_effect=self.h.mount),
+            mock.patch.object(controller.helper, "lifecycle_session", side_effect=self.h.session),
+            mock.patch.object(controller.helper, "read_journal", side_effect=self.h.read_journal),
+            mock.patch.object(controller.systemd_lease, "arm_systemd_lease", side_effect=self.h.arm_lease),
+        ]
+        for patcher in self.patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def prepare(self):
+        return controller.prepare_ext4_workspace(
+            Path("/state"), "run-one", Path("/workspaces/run-one"),
+            Path("/images/run-one.img"), 64 * 1024 * 1024, 1024,
+            watchdog_executable="/usr/bin/python3",
+            watchdog_script=Path(controller.__file__).with_name("watchdog_expiry.py"),
+        )
+
+    def test_completes_prepare_in_intent_first_order_without_launching_agent(self):
+        result = self.prepare()
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(
+            self.h.calls,
+            ["journal", "create_image", "image_created", "filesystem_format_intent",
+             "format_image", "verify_image", "filesystem_formatted",
+             "loop_attach_intent", "attach_loop", "verify_loop", "loop_attached",
+             "mount_intent", "mount", "arm_lease"],
+        )
+        self.assertTrue(self.h.attachment.closed)
+        self.assertEqual(self.h.lease_call, (
+            "/usr/bin/python3",
+            (str(Path(controller.__file__).with_name("watchdog_expiry.py").resolve()), "--state-dir", "/state"),
+            3600,
+        ))
+        self.assertNotIn("launch_agent", self.h.calls)
+
+    def test_invalid_watchdog_path_is_rejected_before_journal_or_storage_side_effects(self):
+        with self.assertRaisesRegex(ValueError, "single-token path"):
+            controller.prepare_ext4_workspace(
+                Path("/state"), "run-one", Path("/workspaces/run-one"),
+                Path("/images/run-one.img"), 64 * 1024 * 1024, 1024,
+                watchdog_executable="/usr/bin/python3",
+                watchdog_script=Path("/scripts/watchdog expiry.py"),
+            )
+        self.assertEqual(self.h.calls, [])
+
+    def test_format_failure_leaves_durable_format_intent_and_never_mounts(self):
+        self.h.fail_at = "format_image"
+        with self.assertRaisesRegex(RuntimeError, "format failure"):
+            self.prepare()
+        self.assertEqual(self.h.state, "filesystem_format_intent")
+        self.assertNotIn("mount", self.h.calls)
+        self.assertNotIn("arm_lease", self.h.calls)
+
+    def test_loop_verification_failure_leaves_attach_intent_and_never_mounts(self):
+        self.h.fail_at = "verify_loop"
+        with self.assertRaisesRegex(RuntimeError, "verification failure"):
+            self.prepare()
+        self.assertEqual(self.h.state, "loop_attach_intent")
+        self.assertTrue(self.h.attachment.closed)
+        self.assertNotIn("mount", self.h.calls)
+        self.assertNotIn("arm_lease", self.h.calls)
+
+
+if __name__ == "__main__":
+    unittest.main()
