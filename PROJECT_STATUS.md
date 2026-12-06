@@ -5,27 +5,25 @@
 
 ## Актуальная проверенная контрольная точка
 
-- PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
-- Последний проверенный **кодовый HEAD:** `43f6d3cfa2ced625ccf54bb31bb706157b0f937f`. На нём Validate standard #47649519426 и Linux sandbox probe #47649519352 завершились SUCCESS.
-- Validate standard: **444 теста успешно, 10 штатных пропусков**. Documentation validation и Windows finalization locking: SUCCESS. Linux privileged workflow: SUCCESS, включая реальные ext4/loop/systemd проверки.
-- Реализованы отдельные schema-v8 actors для recovery inspection, remount, filesystem freeze/verified snapshot, exact-generation unmount/loop detach и atomic workspace restore/publication.
-- Actor `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()` завершает путь до `workspace_restored`: закрепляет исходный mountpoint inode в durable intent, атомарно перемещает пустой mountpoint в run-bound sibling, публикует проверенный snapshot no-replace rename, fsyncs parent и проверяет восстановленное дерево.
-- Четыре POSIX process-crash теста используют реальные schema-v8 journals, файловые блокировки и аварийный `os._exit`: два проверяют оба rename в restore/publication; ещё два — границы unmount и loop-detach с fsync'd side-effect markers. Для последних внешние kernel side effects инъецируются callback-ами, а не выполняются реальными ioctl/unmount; повторный запуск проверяет reconciliation и отсутствие повторного detach.
-- Privileged Ubuntu 24.04 live test отдельно выполняет полный recovery-путь на реальных ext4/loop/systemd: watchdog recovery → inspection → remount → ext4 freeze/snapshot/thaw → exact unmount/detach → atomic restore/publication. Проверяет marker, displaced mountpoint и сохранение backing image.
-- Schema v8 остаётся без изменения формы журнала. Поле `identity.displaced` фиксирует исходный workspace target device/inode на durable `restore_displace_intent`; прежняя запись на `workspace_displaced` сохранена для совместимости.
-- Cross-run ownership: global lock берётся перед per-run lifecycle lock; journal inventory fail-closed; malformed/corrupt journal блокирует работу; служебный recovery manifest не считается journal.
-- **Не завершено:** crash-injection matrix для freeze/snapshot и остальных ещё не покрытых lifecycle boundaries; отдельный безопасный cleanup actor для displaced directory/manifest/image; generic runner prepare/finalize integration и reconciler; production rollout. Workspace quota остаётся выключенной.
-- Не объявлять весь recovery lifecycle production-ready. Не объединять PR #13 и не включать quotas без отдельного разрешения.
+- PR #13 — Draft/open; ветка feat/linux-bwrap-runner-integration; base main. Merge/release/deploy не выполнялись.
+- Последний проверенный HEAD: 8ef219e086d9743f91cabdf5d44205f216e6c1cb (test: cover remaining freeze snapshot crash boundaries).
+- Validate standard #47652181914 — SUCCESS: **457 тестов пройдены, 10 штатно пропущены**; документация и Windows finalization locking прошли.
+- Linux sandbox probe #47652181925 — SUCCESS: все privileged probes прошли, включая watchdog expiry и production ext4 workspace controller с реальным systemd/loop/ext4. Отдельный unit-test шаг в Linux workflow был штатно skipped, поскольку полный набор выполнен в Validate standard.
+- В tests/test_recovery_freeze_snapshot_process_crash.py добавлены пять process-death сценариев: после freeze intent, после snapshot-copy intent, при частичной копии, после проверки snapshot до thaw и после финальной durable journal transition. Все пять прошли в полном CI.
+- Process-crash unit tests используют реальные POSIX fork/os._exit, durable schema-v8 journal и lock/retry; kernel ioctl/copy side effects в этих crash-тестах инъецируются. Отдельный privileged live test прошёл полный recovery path на реальных ext4/loop/systemd: watchdog expiry → inspection → remount → freeze/snapshot/thaw → exact unmount/detach → atomic restore/publication.
+- Реализованы отдельные schema-v8 actors для recovery inspection, remount, freeze/verified snapshot, exact-generation unmount/loop detach и atomic workspace restore/publication. Schema v8 не менялась.
+- **Следующий этап:** отдельный fail-closed cleanup actor для displaced directory, manifest sidecar и backing image. Он должен иметь собственную intent-first/crash-safe матрицу; до её завершения временные артефакты намеренно сохраняются.
+- **Остаётся незавершённым:** полный crash-injection matrix для остальных lifecycle boundaries (включая initial prepare, service-exit/reconciliation, loop reuse, mount-generation replacement, disk-full/inode exhaustion и corruption); cleanup actor; controller/agent orchestration и отдельные trust-boundary gates. Generic runner не должен получать прямую ext4 lifecycle wiring.
+- Workspace quota остаётся выключенной; ext4 controller/recovery lifecycle не объявляется production-ready. Не объединять PR #13 и не включать quotas без отдельного разрешения.
 
 ## Источник истины
 
-- Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
-- Ветка: `feat/linux-bwrap-runner-integration`
-- PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
-- Проверенный кодовый HEAD: `43f6d3cfa2ced625ccf54bb31bb706157b0f937f`
-- CI: [Linux sandbox probe #47649519352](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47649519352) — SUCCESS; [Validate standard #47649519426](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47649519426) — SUCCESS.
-- Документированные контрольные точки не заменяют новую проверку: перед следующим этапом сверить фактический HEAD, PR, изменённые файлы и CI.
-- `main` не изменялся.
+- Репозиторий: https://github.com/aptimezhidov98-ops/AI-Development-Standard
+- Ветка: feat/linux-bwrap-runner-integration
+- PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open
+- Проверенный HEAD: 8ef219e086d9743f91cabdf5d44205f216e6c1cb
+- CI: Validate standard #47652181914 — SUCCESS; Linux sandbox probe #47652181925 — SUCCESS.
+- main не изменялась.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
 
@@ -62,19 +60,18 @@
 - Systemd lease inspection/quiescence: `scripts/systemd_lease.py`.
 - Ext4 image, journal, loop/mount primitives: `scripts/ext4_workspace_helper.py`.
 - Candidate scope identity helper: `scripts/candidate_scope.py`; он выводит unit name, `/system.slice/<unit>` cgroup path и Description fingerprint из run ID/token. Raw token не включается в Description.
-- `scripts/workspace_snapshot.py` реализует проверенные inventory/snapshot primitives из первого задания lifecycle plan, но пока не подключён к finalizer/watchdog/recovery. Это не означает, что snapshot/restore lifecycle реализован.
+- `scripts/workspace_snapshot.py` используется recovery freeze/snapshot actor для durable manifest, создания и проверки snapshot; normal runner finalizer wiring и cleanup actor пока отсутствуют.
 - Schema v5, v6 и v7 journal formats валидируются отдельно; schema v7 добавляет durable `lease_arm_intent` и требует записи точной lease identity до systemd side effect. Автоматической миграции нет.
 - Контракты: [candidate execution](docs/benchmark-runs/CANDIDATE-AGENT-EXECUTION-CONTRACT.md), [agent adapter protocol](docs/benchmark-runs/AGENT-ADAPTER-PROTOCOL.md), [schema v6](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V7.md), [ext4 recovery](docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md).
 - Детальный план: [ext4 workspace lifecycle plan](docs/superpowers/plans/2026-12-05-ext4-workspace-quota.md).
 
 ## Открытые задачи — не считать выполненными
 
-1. Реализовать внешний controller/recovery actor после watchdog service exit: независимо подтвердить inactive exact timer/service и отсутствие pending jobs; только затем перевести `watchdog_lease_stop_intent → watchdog_lease_stopped → recovery_required`. Далее сверить exact image/loop/mount identity и восстановление данных; неоднозначные состояния остаются BLOCKED.
-2. Подключить `workspace_snapshot.py` и freeze/snapshot/restore к общему finalizer/recovery lifecycle: write barrier, durable verified snapshot, точные atomic rename/parent fsync и проверка восстановленного дерева.
-3. Добавить полную crash-injection matrix вокруг каждого journal write и systemd/filesystem side effect, включая service-exit/recovery boundary, loop reuse, mount-generation replacement, disk-full, inode exhaustion и snapshot corruption.
-4. Интегрировать lifecycle с generic runner prepare/finalize только после recovery/snapshot проверки. Workspace quota остаётся выключенной в shipped profiles.
-5. Controller-owned CLI launcher, credential broker, egress proxy и tool-process isolation — отдельный будущий этап; они не являются основанием объявлять текущий non-CLI lifecycle завершённым.
-
+1. Реализовать отдельный cleanup actor, принимающий только workspace_restored или безопасно возобновляемый cleanup_intent. Он должен независимо перепроверять restored workspace, displaced inode, manifest, отсутствие mount/loop/watchdog/candidate процессов и безопасно удалять только run-bound артефакты.
+2. Добавить crash-injection для cleanup до/после каждой destructive операции и каждого durable progress marker; неоднозначность должна оставлять артефакты и блокировать завершение.
+3. Закрыть оставшиеся lifecycle crash/race cases: initial prepare, service-exit/reconciliation, loop reuse/duplicate attachment, mount-generation replacement, disk-full/inode exhaustion, snapshot corruption/truncation и concurrent actors.
+4. Не встраивать ext4 lifecycle напрямую в agent_benchmark_generic.py: generic runner и внешний candidate agent — разные trust domains. Отдельный controller/orchestrator и candidate launcher должны иметь собственные контракты и проверки.
+5. Candidate CLI launcher, credential broker, egress proxy и tool-process isolation остаются отдельными будущими задачами. Workspace quota остаётся выключенной до полного прохождения обязательной матрицы и отдельного разрешения владельца.
 
 ## Controller-owned adapter protocol — 2026-12-06
 
