@@ -222,8 +222,11 @@ def recover_loop_attachment_intent(
             del owners  # Parsing every journal is the fail-closed inventory check.
             with helper.lifecycle_session(state_dir, run_id) as session:
                 journal = session.read()
-                if journal["schema_version"] != 8 or journal["state"] != "loop_attach_intent":
-                    raise ValueError("journal is not at the schema-v8 loop_attach_intent boundary")
+                state = journal["state"]
+                if journal["schema_version"] != 8 or state not in {
+                    "loop_attach_intent", "loop_attached"
+                }:
+                    raise ValueError("journal is not at a supported schema-v8 loop attachment boundary")
                 image = journal["identity"]["image"]
                 image_path = Path(image["path"])
                 image_identity = {
@@ -241,11 +244,16 @@ def recover_loop_attachment_intent(
                     attachment, image_identity, sysfs_root,
                     ioctl_fn=ioctl_fn, fstat_fn=fstat_fn,
                 )
-                result = session.transition(
-                    "loop_attach_intent", "loop_attached", {"loop": identity}
-                )
-                if result["state"] != "loop_attached" or result["identity"]["loop"] != identity:
-                    raise RuntimeError("recovered loop identity was not durably recorded")
+                if state == "loop_attach_intent":
+                    result = session.transition(
+                        "loop_attach_intent", "loop_attached", {"loop": identity}
+                    )
+                    if result["state"] != "loop_attached" or result["identity"]["loop"] != identity:
+                        raise RuntimeError("recovered loop identity was not durably recorded")
+                else:
+                    result = journal
+                    if journal.get("identity", {}).get("loop") != identity:
+                        raise RuntimeError("recorded loop identity differs from the live attachment")
                 return attachment, result
     except BaseException:
         if attachment is not None:
