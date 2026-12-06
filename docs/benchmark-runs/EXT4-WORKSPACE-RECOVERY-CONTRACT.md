@@ -440,3 +440,24 @@ The journal writes, lifecycle locks, process death, and sparse-image allocation 
 **Critical recovery boundary:** these tests prove that an interrupted prepare leaves its exact durable state and does not proceed to later operations. They do not provide an automated prepare reconciler. In particular, a crash after sparse-image creation but before the `image_created` transition leaves an image pathname with no journaled file inode. That artifact must not be automatically adopted or deleted. Recovery needs an independent, fail-closed ownership proof or an explicit operator reconciliation path. The same rule applies to ambiguous loop, mount, and systemd effects.
 
 Validate standard #47654255880 — SUCCESS (471 tests, 10 skipped); Linux sandbox probe #47654255789 — SUCCESS. The process-crash matrix passed in the full standard suite.
+
+## 17. Read-only inspection of an unjournaled initial image
+
+`scripts/initial_image_orphan_inspection.py::inspect_unrecorded_initial_image()` is a diagnostic-only actor for the crash window:
+
+`image_create_intent → sparse image created → process exits before image identity is journaled`.
+
+It acquires the global workspace-ownership lock before the per-run lifecycle lock and retains both while it validates the exact schema-v8 journal, immutable workspace/image paths and limits, workspace identity, image-parent identity, and cross-run ownership inventory. It then inspects the image directory entry relative to the pinned parent descriptor without following symlinks. A regular file is opened read-only with no-follow/nonblocking flags and its descriptor identity is compared with before/after directory-entry observations. Symlinks and non-regular objects are described without traversing or modifying them.
+
+The actor returns one of two outcomes:
+
+- `image_absent_retryable`: the exact image name is absent, so the existing intent-first creation path may safely be retried after the actor's checks. No file or journal mutation is performed by inspection.
+- `unrecorded_artifact_requires_operator_review`: an object exists at the intended image path but its device/inode/size were never durably recorded. The actor returns descriptive metadata and `safe_to_retry_creation=false`; it never adopts, deletes, renames, formats, or overwrites the object.
+
+Any changed parent identity, changed object during inspection, invalid request/journal, or unavailable ownership evidence fails closed. This inspection is deliberately separate from `resume_initial_image_creation()`, which already refuses a present unjournaled image. The diagnostic actor does not make that refusal permissive and is not yet wired into the production controller's error/reporting path; callers must invoke it explicitly when operator diagnostics are needed.
+
+**Tests:** `tests/test_initial_image_orphan_inspection.py` covers absent-image retry classification, regular-file metadata, symlink non-following, directory non-traversal, replaced-parent rejection, and durable path/limit mismatch. The tests assert no journal or artifact mutation.
+
+**Validation on code HEAD `c138f1308124f8ed7ffbb922a696b73cc0be7b07`:** Validate standard run #47678586293 — SUCCESS; Linux sandbox probe run #47678586154 — SUCCESS, including the live production ext4 workspace controller, watchdog expiry/recovery, loop/mount, and systemd probes. The Linux workflow's separate full-suite step was skipped; the standard workflow completed its compile, documentation, installer/benchmark, consumer acceptance/unit, and Windows finalization checks. These results validate the current head, not a future documentation or code change.
+
+**Boundary and next step:** unjournaled initial-image inspection is now implemented and unit-tested, but automatic adoption/deletion remains prohibited. Next, expose this read-only report through an explicit controller/operator diagnostic path, preserving the existing fail-closed prepare behavior; add controller-level tests proving the report is surfaced without retrying creation or mutating state. Do not start a broader recovery actor or enable workspace quotas until the remaining crash/race matrix is closed.
