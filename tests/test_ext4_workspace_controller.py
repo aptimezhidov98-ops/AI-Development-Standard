@@ -27,6 +27,7 @@ class ControllerHarness:
         self.calls = []
         self.attachment = FakeAttachment()
         self.fail_at = None
+        self.lease_call = None
 
     def journal(self):
         return {"schema_version": 8, "state": self.state,
@@ -83,6 +84,7 @@ class ControllerHarness:
 
     def arm_lease(self, session, executable, arguments, delay_seconds):
         self.calls.append("arm_lease")
+        self.lease_call = (executable, tuple(arguments), delay_seconds)
         self.state = "lease_armed"
         self.identity["lease"] = {"timer_unit": "timer", "service_unit": "service"}
         result = {"journal": self.journal(), "observation": {"verified": True}}
@@ -132,6 +134,11 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
              "mount_intent", "mount", "arm_lease"],
         )
         self.assertTrue(self.h.attachment.closed)
+        self.assertEqual(self.h.lease_call, (
+            "/usr/bin/python3",
+            ("/scripts/watchdog_expiry.py", "--state-dir", "/state"),
+            3600,
+        ))
         self.assertNotIn("launch_agent", self.h.calls)
 
     def test_format_failure_leaves_durable_format_intent_and_never_mounts(self):
