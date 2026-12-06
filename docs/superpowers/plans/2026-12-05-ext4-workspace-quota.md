@@ -549,3 +549,31 @@ Not yet implemented:
 - Full crash-injection matrix across all durable/kernel boundaries. Workspace quota remains disabled.
 
 **Next step:** trace the existing generic runner prepare path and its ext4 workspace creation/mount call sites, then wire `capture_workspace_identity()` into the production schema-v8 journal constructor before the first mount. Keep the existing runner contract stable, preserve strict v5/v6/v7 compatibility, and add tests proving no schema-v8 mount can start without the persisted target identity. After that, add the privileged live recovery-remount probe; do not enable workspace quota yet.
+
+
+### Schema-v8 initial journal constructor checkpoint — 2026-12-06
+
+**Verified code HEAD:** `1c33a9cea2bb66b63fe87d8e58304799e1a67632`; the subsequent `PROJECT_STATUS.md`-only commit `d8ac8c6b28e2f0b533c562767e809d260bc5f62c` was also covered by successful CI. On d8ac8c6b, Validate standard run #47634520111 and Linux sandbox probe run #47634520233 completed SUCCESS. The repository unit suite ran 391 tests successfully; documentation validation, Windows finalization-lock checks, and the full Ubuntu 24.04 privileged sandbox probe passed.
+
+Implemented:
+
+- `create_initial_workspace_journal()` captures the underlying unmounted workspace target and parent identity before any image, loop, filesystem, or mount creation.
+- It pins and records the backing-image parent identity, rejects an existing image destination and workspace/image path nesting, generates or validates the exact run token, persists a strict schema-v8 `image_create_intent` record through the ownership reservation path, and reads it back to verify exact durable contents.
+- It creates no image, loop device, filesystem, mount, lease, or candidate process.
+- Five tests cover exact identity persistence, pre-existing image rejection, failed capture, path nesting, and invalid bounds/token. Total repository unit tests: 391 passed.
+
+Architecture finding from the runner-path audit:
+
+- `scripts/agent_benchmark_generic.py prepare/finalize` is the baseline/final acceptance harness. Its existing execution scopes are not the external agent's scope and it has no ext4 lifecycle call sites.
+- The candidate-agent contract explicitly keeps the external agent process separate from the generic runner's baseline/final acceptance-test scopes.
+- Therefore, do not wire ext4 lifecycle mutations directly into `agent_benchmark_generic.prepare/finalize`. That would conflate trust domains and alter the established generic runner contract.
+- The schema-v8 constructor is currently a tested primitive, not a production runner integration. A dedicated controller-owned workspace lifecycle orchestrator is still required.
+
+Not yet implemented:
+
+- Dedicated workspace lifecycle orchestrator that owns schema-v8 prepare, image creation/format, loop attach, first mount, lease arm, and safe failure reconciliation.
+- External candidate agent process launcher and vendor adapter; provider credential, tool execution, and network gates remain unresolved and must stay separate.
+- Privileged live end-to-end recovery inspection/remount integration and crash injection at remount/journal boundaries.
+- Freeze/snapshot/restore orchestration and generic runner prepare/finalize integration. Workspace quota remains disabled.
+
+**Next step:** design the dedicated controller-owned workspace lifecycle orchestrator, separate from `agent_benchmark_generic.py`. First implement only the prepare path through schema-v8 journal creation, bounded image creation/format, exact loop attach, fd-pinned mount, and lease arm. Keep each side effect intent-first and independently verified; on ambiguous state preserve the image/journal and block. Do not start an external agent or enable quota in this stage.
