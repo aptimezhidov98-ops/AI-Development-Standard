@@ -70,7 +70,8 @@ def inspect_recovery_workspace(
             # current run is excluded; every other non-complete run remains an
             # owner, including blocked journals.
             ext4_workspace_helper.assert_workspace_unowned(
-                ownership_dir_fd, run_id, workspace["path"], image["path"]
+                ownership_dir_fd, run_id, workspace["path"], image["path"],
+                workspace, image,
             )
 
             expected_lease = systemd_lease.systemd_lease_identity(
