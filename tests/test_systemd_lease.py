@@ -165,21 +165,22 @@ class SystemdLeaseInspectionTests(unittest.TestCase):
                 runner=manual_start_allowed, require_timer_only_start=True,
             )
 
-    def test_watchdog_inspection_requires_timer_retention_after_firing(self):
+    def test_watchdog_inspection_accepts_exact_active_lease_without_retention_property(self):
         runner = FakeSystemctl()
         result = systemd_lease.inspect_systemd_lease(
             LEASE, RUN_ID, EXECUTABLE, ARGV,
             runner=runner, require_timer_only_start=True,
         )
         self.assertEqual(result["timer"]["active_state"], "active")
-        self.assertEqual(result["timer"]["remain_after_elapse"], "yes")
+        self.assertEqual(result["timer"]["last_trigger_monotonic_usec"], "0")
         self.assertEqual(result["service"]["refuse_manual_start"], "yes")
         timer_inspections = [
             command for command in runner.commands
             if "show" in command and command[-1] == TIMER_UNIT
         ]
         self.assertTrue(timer_inspections)
-        self.assertTrue(all("RemainAfterElapse" in command[-2] for command in timer_inspections))
+        self.assertTrue(all("LastTriggerUSecMonotonic" in command[-2] for command in timer_inspections))
+        self.assertTrue(all("RemainAfterElapse" not in command[-2] for command in timer_inspections))
 
     def test_inspection_accepts_empty_control_group_only_for_inactive_service(self):
         runner = FakeSystemctl()
@@ -542,12 +543,25 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
         self.assertEqual(evidence["service"]["main_pid"], os.getpid())
         self.assertEqual(evidence["service"]["invocation_id"], "d" * 32)
 
-    def test_rejects_timer_garbage_collection_before_firing_can_be_proved(self):
+    def test_accepts_timer_garbage_collection_with_exact_service_invocation(self):
         runner = FakeSystemctl()
         runner.service_state = "active"
         runner.timer_unloaded = True
-        with self.assertRaisesRegex(ValueError, "firing observation is ambiguous"):
-            self.inspect(runner)
+        evidence = self.inspect(runner)
+        self.assertEqual(evidence["timer"]["load_state"], "not-found")
+        self.assertEqual(evidence["timer"]["active_state"], "unloaded")
+        self.assertEqual(evidence["timer"]["last_trigger_monotonic_usec"], 123456789)
+
+    def test_accepts_unloaded_timer_when_trigger_environment_is_absent(self):
+        runner = FakeSystemctl()
+        runner.service_state = "active"
+        runner.timer_unloaded = True
+        with mock.patch.dict(os.environ, {}, clear=True):
+            evidence = self.inspect(
+                runner, timer_trigger_unit=None, timer_trigger_monotonic_usec=None
+            )
+        self.assertEqual(evidence["timer"]["load_state"], "not-found")
+        self.assertIsNone(evidence["timer"]["last_trigger_monotonic_usec"])
 
     def test_rejects_empty_zero_or_malformed_timer_trigger_metadata(self):
         for value in ("", "0", "not-a-timestamp"):
@@ -673,7 +687,7 @@ class SystemdLeaseLifecycleTests(unittest.TestCase):
             command = runner.systemd_run_commands[0]
             self.assertIn(f"--unit=benchmark-watchdog-{self.run_id}-{self.run_token}", command)
             self.assertIn("--on-active=3600s", command)
-            self.assertIn("--timer-property=RemainAfterElapse=yes", command)
+            self.assertNotIn("--timer-property=RemainAfterElapse=yes", command)
             self.assertIn("--property=User=root", command)
             self.assertIn("--property=Group=root", command)
             self.assertEqual(inspect.call_count, 1)
@@ -869,7 +883,6 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
                         "--quiet",
                         f"--unit={unit_base}",
                         "--on-active=1h",
-                        "--timer-property=RemainAfterElapse=yes",
                         "--property=RefuseManualStart=yes",
                         *expected_argv,
                     ],
