@@ -285,12 +285,13 @@ def inspect_fired_watchdog_invocation(
 ) -> dict:
     """Prove this process is the exact service invocation triggered by its lease timer.
 
-    systemd-run transient timers are unloaded after firing and service completion
-    begins, so their LastTrigger property may no longer be queryable. systemd
-    supplies TRIGGER_UNIT and TRIGGER_TIMER_MONOTONIC_USEC to timer-activated
-    services; this single-shot lease requires both values and binds them to the
-    journal-derived timer name. The exact active service MainPID/InvocationID,
-    command, root identity, and RefuseManualStart setting are checked separately.
+    The transient timer is configured to remain loaded after firing. Its exact
+    unit identity, trigger relationship, and nonzero LastTrigger timestamp are
+    therefore authoritative even on systemd versions that omit trigger details
+    from the service environment. If systemd does provide either environment
+    value, it is checked as additional corroboration. The exact active service
+    MainPID/InvocationID, command, root identity, and RefuseManualStart setting
+    are checked separately.
     """
     timer_unit, service_unit, _run_token = _validate_request(
         lease, run_id, expected_executable, expected_argv
@@ -399,7 +400,7 @@ def inspect_fired_watchdog_invocation(
     return {
         "timer": {
             "unit": timer_unit,
-            "last_trigger_monotonic_usec": int(trigger_usec),
+            "last_trigger_monotonic_usec": int(observed_trigger),
             "active_state": timer["ActiveState"],
             "load_state": timer["LoadState"],
         },
