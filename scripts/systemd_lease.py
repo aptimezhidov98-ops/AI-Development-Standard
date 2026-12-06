@@ -373,10 +373,6 @@ def inspect_fired_watchdog_invocation(
                 and not timer["FragmentPath"].startswith("/")
             )
             or (
-                observed_trigger not in {"", "0"}
-                and not observed_trigger.isdecimal()
-            )
-            or (
                 observed_trigger.isdecimal()
                 and int(observed_trigger) > 0
                 and trigger_usec is not None
