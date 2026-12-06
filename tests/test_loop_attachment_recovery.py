@@ -44,8 +44,7 @@ class LoopAttachmentDiscoveryTests(unittest.TestCase):
         name = Path(path).name
         if name == "loop-control":
             raise AssertionError("recovery must never allocate a loop device")
-        fd = self._next_fd
-        self._next_fd += 1
+        fd = os.open(os.devnull, os.O_RDONLY)
         self._fd_to_status[fd] = name
         return fd
 
