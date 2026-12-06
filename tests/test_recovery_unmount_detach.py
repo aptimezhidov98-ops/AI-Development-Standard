@@ -133,10 +133,12 @@ class RecoveryUnmountDetachTests(unittest.TestCase):
             finally:
                 self.events.append("lifecycle-exit")
 
+        events = self.events
+
         class Attachment:
             def __init__(self):
                 self.closed = False
-                self.events = self.events
+                self.events = events
 
             def close(self):
                 self.closed = True
