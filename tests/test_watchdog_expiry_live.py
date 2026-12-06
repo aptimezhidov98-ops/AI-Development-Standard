@@ -184,12 +184,12 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 child_pid_file = marker_dir / "child.pid"
                 candidate_unit = candidate_scope_unit(run_id, run_token)
                 candidate_script = (
-                    "import os,subprocess,sys\\n"
+                    "import os,subprocess,sys\n"
                     "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)'], "
-                    "start_new_session=True)\\n"
-                    "with open(sys.argv[1],'w',encoding='ascii') as marker:\\n"
-                    "    marker.write(str(child.pid))\\n"
-                    "os._exit(0)\\n"
+                    "start_new_session=True)\n"
+                    "with open(sys.argv[1],'w',encoding='ascii') as marker:\n"
+                    "    marker.write(str(child.pid))\n"
+                    "os._exit(0)\n"
                 )
                 candidate_argv = [
                     "/usr/sbin/runuser", "-u", "nobody", "--",
@@ -198,7 +198,7 @@ class WatchdogExpiryLiveIntegrationTests(unittest.TestCase):
                 candidate = {
                     "scope_unit": candidate_unit,
                     "argv_sha256": hashlib.sha256(
-                        "\\0".join(candidate_argv).encode("utf-8")
+                        "\0".join(candidate_argv).encode("utf-8")
                     ).hexdigest(),
                     "adapter_id": "test.watchdog-live",
                     "launch_intent_revision": None,
