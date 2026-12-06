@@ -139,10 +139,13 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
             )
 
         class Loop:
+            def __init__(self, events):
+                self.events = events
+
             def close(self):
                 self.events.append("loop-close")
 
-        loop_attachment = Loop()
+        loop_attachment = Loop(self.events)
         values = {
             "workspace_verifier": mock.Mock(),
             "image_verifier": lambda path, expected: None,
