@@ -10,6 +10,7 @@ from scripts import (
     recovery_cleanup as actor,
     recovery_freeze_snapshot,
     recovery_restore_publish,
+    mount_namespace_witness,
     systemd_lease,
     workspace_snapshot,
 )
@@ -83,6 +84,12 @@ class RecoveryCleanupProcessCrashTests(unittest.TestCase):
             "observed_revision": 30, "target": str(self.workspace),
             "filesystem": "ext4", "source": "/dev/loop19",
             "major": 7, "minor": 19,
+        }, {
+            "generation": 2, "mount_id": "223",
+            "mount_namespace_device": 11, "mount_namespace_inode": 21,
+            "observed_revision": 40, "target": str(self.workspace),
+            "filesystem": "ext4", "source": "/dev/loop19",
+            "major": 7, "minor": 19,
         }]
         identity["current_mount"] = None
         identity["lease"] = systemd_lease.systemd_lease_identity(
@@ -100,6 +107,25 @@ class RecoveryCleanupProcessCrashTests(unittest.TestCase):
         journal["state"] = "workspace_restored"
         journal["revision"] = 80
         journal["identity"] = identity
+
+        pre_mount = dict(journal)
+        pre_mount["state"] = "loop_attached"
+        pre_mount["revision"] = 28
+        pre_identity = dict(identity)
+        pre_identity.update({
+            "mount_history": [], "current_mount": None, "lease": None,
+            "snapshot": None, "displaced": None,
+        })
+        pre_mount["identity"] = pre_identity
+        state_fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            mount_namespace_witness.publish_witness_at(
+                state_fd, pre_mount, {"device": 10, "inode": 20}
+            )
+        finally:
+            os.close(state_fd)
+        self.witness_path = self.state_dir / mount_namespace_witness.witness_name(self.run_id)
+
         with helper._locked_state_dir(self.state_dir, self.run_id) as (dir_fd, _):
             helper._write_journal_locked(dir_fd, self.run_id, journal)
 
@@ -135,13 +161,31 @@ class RecoveryCleanupProcessCrashTests(unittest.TestCase):
                         if name == self.image.name:
                             os._exit(93)
                     kwargs["unlink_fn"] = unlink_fn
-                elif point == "after_manifest_unlink":
+                        elif point == "after_manifest_unlink":
                     manifest_name = recovery_freeze_snapshot._manifest_name(self.run_id)
                     def unlink_fn(name, *, dir_fd):
                         os.unlink(name, dir_fd=dir_fd)
                         if name == manifest_name:
                             os._exit(94)
                     kwargs["unlink_fn"] = unlink_fn
+                elif point == "after_witness_unlink":
+                    witness_name = mount_namespace_witness.witness_name(self.run_id)
+                    def unlink_fn(name, *, dir_fd):
+                        os.unlink(name, dir_fd=dir_fd)
+                        if name == witness_name:
+                            os._exit(95)
+                    kwargs["unlink_fn"] = unlink_fn
+                elif point == "after_witness_fsync":
+                    def fsync_fn(dir_fd):
+                        os.fsync(dir_fd)
+                        if (
+                            not self.witness_path.exists()
+                            and not self.displaced.exists()
+                            and not self.image.exists()
+                            and not (self.state_dir / recovery_freeze_snapshot._manifest_name(self.run_id)).exists()
+                        ):
+                            os._exit(96)
+                    kwargs["fsync_fn"] = fsync_fn
                 actor.cleanup_recovery_artifacts(
                     self.state_dir, self.run_id, **kwargs
                 )
@@ -165,6 +209,7 @@ class RecoveryCleanupProcessCrashTests(unittest.TestCase):
         self.assertFalse(
             (self.state_dir / recovery_freeze_snapshot._manifest_name(self.run_id)).exists()
         )
+        self.assertFalse(self.witness_path.exists())
         self.assertEqual(
             (self.workspace / "restored.txt").read_text(encoding="utf-8"),
             "process-crash durable payload",
@@ -182,8 +227,16 @@ class RecoveryCleanupProcessCrashTests(unittest.TestCase):
         self.assertEqual(self._crash_at("after_image_unlink"), 93)
         self._retry_and_verify()
 
-    def test_process_exit_after_manifest_unlink_before_terminal_transition_retries(self):
+    def test_process_exit_after_manifest_unlink_before_witness_removal_retries(self):
         self.assertEqual(self._crash_at("after_manifest_unlink"), 94)
+        self._retry_and_verify()
+
+    def test_process_exit_after_witness_unlink_before_directory_fsync_retries(self):
+        self.assertEqual(self._crash_at("after_witness_unlink"), 95)
+        self._retry_and_verify()
+
+    def test_process_exit_after_witness_fsync_before_terminal_transition_retries(self):
+        self.assertEqual(self._crash_at("after_witness_fsync"), 96)
         self._retry_and_verify()
 
 
