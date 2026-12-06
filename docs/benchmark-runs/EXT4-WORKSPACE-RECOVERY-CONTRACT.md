@@ -523,3 +523,25 @@ Any changed parent identity, changed object during inspection, invalid request/j
 **Tests:** `tests/test_ext4_workspace_controller.py` now asserts the witness is published before `mount_intent` and adds a failure-path test proving a witness publication failure leaves the journal at `loop_attached`, closes the loop descriptor, and never mounts or arms the watchdog.
 
 **Boundary:** this connects the already-tested witness protocol to the normal controller path. It does **not** yet implement resume from an existing `mount_intent`, exact mount adoption/retry, or lease reconciliation after a mount crash. Those remain blocked until the dedicated exact-namespace reconciliation actor and its crash tests are implemented. Legacy `mount_intent` records without a witness remain operator-review-only. The cleanup actor must still validate the sidecar against mount generation 1 and remove it last. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
+
+
+## Exact initial mount-intent reconciliation and watchdog continuation — implementation checkpoint (2026-12-07)
+
+**Implementation:** `scripts/mount_intent_recovery.py` now owns schema-v8 `mount_intent` reconciliation. It acquires the workspace ownership lock before the per-run lifecycle lock, validates the existing durable namespace witness against the exact run/token/revision/workspace/image/loop identities and the current thread's mount namespace, then verifies the immutable image, original workspace parent, and unique exact loop attachment.
+
+The actor reads `/proc/thread-self/mountinfo` only after proving the current namespace matches the witness. It adopts exactly one already-mounted ext4 instance only when target, loop source, major/minor, and independent namespace observation all agree. If the target is vacant, it revalidates the pinned workspace target and vacancy, mounts through the pinned directory descriptor, independently observes the result, and only then journals mount generation 1. Duplicate, missing, malformed, or mismatched evidence fails closed. Legacy schema-v8 `mount_intent` records without a witness remain operator-review-only.
+
+**Watchdog boundary:** `verify_recorded_initial_mount_at()` now performs read-only verification of generation 1 and its original witness before the controller arms, reconciles, or inspects a watchdog lease. Controller resume supports `mounted`, `lease_arm_intent`, and `lease_armed`; lease recovery remains bound to the exact run-specific systemd unit pair, and an already-armed lease is read-only verified as active timer, inactive service, and no pending jobs.
+
+**Crash and adversarial tests:** `tests/test_mount_intent_recovery.py` covers exact existing-mount adoption, vacant-target retry, namespace mismatch, missing witness, changed workspace/image/loop identity, wrong source/filesystem/major/minor, duplicate target mounts, and process death after witness validation, after the mount side effect, after observation but before journalization, and after journalization. The retry path either safely retries a proven-vacant target or adopts the exact existing mount; it never stacks a mount.
+
+**Loop inventory correction:** live verification exposed that an unused loop block node may have an incomplete optional sysfs `loop/` directory. The inventory scanner now asks the kernel `LOOP_GET_STATUS64` first; `ENXIO` means the loop device is unattached and may be skipped. Sysfs identity remains mandatory for an attached device, and mismatches still fail closed.
+
+**Verification on commit `e7db1b8fe302ff8a8e33a07095b5a426d6f5b34e`:**
+- `Validate standard`: 546 tests passed, 10 skipped.
+- Windows finalization locking/fail-closed check: passed.
+- `Probe Linux benchmark sandbox`: passed, including the production ext4 workspace controller with live systemd and loop devices, watchdog expiry, durable ext4 workspace cleanup, and the bounded-tmpfs scope probe.
+
+**Remaining cleanup boundary:** the cleanup actor still needs to validate the durable witness specifically against `mount_history[0]` (generation 1), even when later recovery mount generations exist, and remove the witness only after the displaced directory, backing image, and recovery manifest have been durably removed. The current cleanup actor's latest-generation mount-absence check remains separate from this generation-one witness check. Do not remove the witness in any earlier recovery stage.
+
+Workspace quotas remain disabled. PR #13 remains Draft and unmerged; `main` is unchanged.
