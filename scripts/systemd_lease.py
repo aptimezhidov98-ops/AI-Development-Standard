@@ -272,14 +272,18 @@ def inspect_fired_watchdog_invocation(
     *,
     pid: int | None = None,
     invocation_id: str | None = None,
+    timer_trigger_unit: str | None = None,
+    timer_trigger_monotonic_usec: str | None = None,
     runner=subprocess.run,
 ) -> dict:
-    """Prove the exact lease timer fired and this process is its service invocation.
+    """Prove this process is the exact service invocation triggered by its lease timer.
 
-    This is a read-only, schema-independent runtime proof. Callers must still
-    bind the lease to the immutable journal before invoking it. A nonzero
-    LastTriggerUSecMonotonic, exact MainPID, and systemd InvocationID are all
-    required; service activity or command identity alone is insufficient.
+    systemd-run transient timers are unloaded after firing and service completion
+    begins, so their LastTrigger property may no longer be queryable. systemd
+    supplies TRIGGER_UNIT and TRIGGER_TIMER_MONOTONIC_USEC to timer-activated
+    services; this single-shot lease requires both values and binds them to the
+    journal-derived timer name. The exact active service MainPID/InvocationID,
+    command, root identity, and RefuseManualStart setting are checked separately.
     """
     timer_unit, service_unit, _run_token = _validate_request(
         lease, run_id, expected_executable, expected_argv
@@ -288,6 +292,14 @@ def inspect_fired_watchdog_invocation(
     expected_invocation = (
         os.environ.get("INVOCATION_ID") if invocation_id is None else invocation_id
     )
+    trigger_unit = (
+        os.environ.get("TRIGGER_UNIT")
+        if timer_trigger_unit is None else timer_trigger_unit
+    )
+    trigger_usec = (
+        os.environ.get("TRIGGER_TIMER_MONOTONIC_USEC")
+        if timer_trigger_monotonic_usec is None else timer_trigger_monotonic_usec
+    )
     if type(expected_pid) is not int or expected_pid <= 0:
         raise ValueError("watchdog process PID is invalid")
     if (
@@ -295,13 +307,15 @@ def inspect_fired_watchdog_invocation(
         or not re.fullmatch(r"[0-9a-f]{32}", expected_invocation)
     ):
         raise ValueError("systemd watchdog invocation ID is missing or invalid")
+    if trigger_unit != timer_unit:
+        raise ValueError("systemd timer trigger unit does not match the recorded lease")
+    if (
+        not isinstance(trigger_usec, str)
+        or not trigger_usec.isdecimal()
+        or int(trigger_usec) <= 0
+    ):
+        raise ValueError("systemd timer trigger monotonic timestamp is missing or invalid")
 
-    # Reuse the complete existing ownership validation before requiring the
-    # timer-fire and current-process facts that are specific to the watchdog.
-    inspect_systemd_lease(
-        lease, run_id, expected_executable, expected_argv,
-        runner=runner, require_timer_only_start=True,
-    )
     timer = _parse_properties(
         _invoke_systemctl(
             [
@@ -338,22 +352,31 @@ def inspect_fired_watchdog_invocation(
     )
     pending = [job for job in jobs if job["unit"] in {timer_unit, service_unit}]
 
-    trigger_value = timer["LastTriggerUSecMonotonic"]
-    if not trigger_value.isdecimal() or int(trigger_value) <= 0:
-        raise ValueError("watchdog timer has no valid nonzero last-trigger observation")
-    if (
-        timer["Id"] != timer_unit
-        or timer["LoadState"] != "loaded"
-        or timer["ActiveState"] not in {"active", "inactive"}
-        or timer["Triggers"] != service_unit
-        or not timer["FragmentPath"].startswith("/")
-    ):
-        raise ValueError("watchdog timer identity or runtime state is ambiguous")
+    timer_loaded = timer["LoadState"] == "loaded"
+    if timer_loaded:
+        observed_trigger = timer["LastTriggerUSecMonotonic"]
+        if (
+            timer["Id"] != timer_unit
+            or timer["ActiveState"] not in {"active", "inactive"}
+            or timer["Triggers"] != service_unit
+            or not timer["FragmentPath"].startswith("/")
+            or not observed_trigger.isdecimal()
+            or int(observed_trigger) <= 0
+            or observed_trigger != trigger_usec
+        ):
+            raise ValueError("loaded watchdog timer identity or firing observation is ambiguous")
+    elif timer["LoadState"] == "not-found":
+        if timer["ActiveState"] != "inactive" or timer["SubState"] != "dead":
+            raise ValueError("unloaded watchdog timer has an ambiguous runtime state")
+    else:
+        raise ValueError("watchdog timer load state is unsupported or ambiguous")
+
     if (
         service["Id"] != service_unit
         or service["LoadState"] != "loaded"
         or service["ActiveState"] != "active"
-        or service["TriggeredBy"] != timer_unit
+        or (timer_loaded and service["TriggeredBy"] != timer_unit)
+        or (not timer_loaded and service["TriggeredBy"] not in {"", timer_unit})
         or not service["FragmentPath"].startswith("/")
         or service["User"] not in {"", "root", "0"}
         or service["Group"] not in {"", "root", "0"}
@@ -374,8 +397,9 @@ def inspect_fired_watchdog_invocation(
     return {
         "timer": {
             "unit": timer_unit,
-            "last_trigger_monotonic_usec": int(trigger_value),
-            "active_state": timer["ActiveState"],
+            "last_trigger_monotonic_usec": int(trigger_usec),
+            "active_state": timer["ActiveState"] if timer_loaded else "unloaded",
+            "load_state": timer["LoadState"],
         },
         "service": {
             "unit": service_unit,
