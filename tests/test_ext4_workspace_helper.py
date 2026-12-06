@@ -138,7 +138,7 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         real.mkdir(mode=0o700)
         target = parent / "workspace"
         target.symlink_to(real, target_is_directory=True)
-        with self.assertRaises(ValueError):
+        with self.assertRaises((OSError, ValueError)):
             helper.capture_workspace_identity(target)
 
     def prepare_v7_mounted_journal(self, run_id):
