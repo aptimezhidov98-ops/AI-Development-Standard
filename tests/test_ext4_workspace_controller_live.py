@@ -133,6 +133,8 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             reconciled = watchdog_recovery.reconcile_watchdog_service_exit(session)
             self.assertEqual(session.read()["state"], "recovery_required")
         self.assertTrue(reconciled["recovery_required"])
+        journal = helper.read_journal(state_dir, run_id)
+        self.assertEqual(journal["state"], "recovery_required")
 
         debugfs = shutil.which("debugfs")
         self.assertIsNotNone(debugfs)
