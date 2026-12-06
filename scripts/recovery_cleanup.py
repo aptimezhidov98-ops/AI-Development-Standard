@@ -224,7 +224,7 @@ def cleanup_recovery_artifacts(
                 elif state == "cleanup_intent":
                     # Absence is accepted only in the strict reverse dependency
                     # order established by this actor's durable intent.
-                    if image_exists and not displaced_exists:
+                    if not image_exists and displaced_exists:
                         raise ValueError("backing image disappeared before displaced-directory cleanup")
                     if not manifest_exists and (displaced_exists or image_exists):
                         raise ValueError("manifest disappeared before all earlier cleanup operations")
