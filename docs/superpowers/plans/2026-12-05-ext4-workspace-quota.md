@@ -577,3 +577,25 @@ Not yet implemented:
 - Freeze/snapshot/restore orchestration and generic runner prepare/finalize integration. Workspace quota remains disabled.
 
 **Next step:** design the dedicated controller-owned workspace lifecycle orchestrator, separate from `agent_benchmark_generic.py`. First implement only the prepare path through schema-v8 journal creation, bounded image creation/format, exact loop attach, fd-pinned mount, and lease arm. Keep each side effect intent-first and independently verified; on ambiguous state preserve the image/journal and block. Do not start an external agent or enable quota in this stage.
+
+
+### Intent-first image allocation/formatting checkpoint — 2026-12-06
+
+**Verified code HEAD:** `49398b8b55ac59b32ee56956d41ec54bf0095034`. On this exact HEAD, Validate standard run #47635222698 and Linux sandbox probe run #47635222650 completed SUCCESS. The repository unit suite ran 396 tests successfully; documentation validation, Windows finalization-lock checks, and the full Ubuntu 24.04 privileged sandbox probe passed.
+
+Implemented:
+
+- Added `create_sparse_image()`: creates an exclusive bounded sparse image without formatting, verifies the created regular-file inode, and fsyncs both file and parent directory.
+- Added `format_image()`: formats only the exact expected image inode through a no-follow fd and `/proc/self/fd/<fd>`, checks the recorded parent identity and path stability, and fsyncs image and parent.
+- Formatting failure intentionally preserves the image; the durable `filesystem_format_intent` remains the reconciliation boundary. It does not silently delete a partially formatted image.
+- Existing `create_image()` remains as a combined compatibility helper for older tests/probes. The new controller must use the split primitives to align each side effect with its own durable intent.
+- Added five tests for sparse allocation, exact pinned-inode mkfs invocation, preserved image on format failure, parent identity mismatch, and existing destination refusal. Total repository unit tests: 396 passed.
+
+Not yet implemented:
+
+- Dedicated workspace lifecycle orchestrator.
+- Production orchestration of image create/format, loop attach, first fd-pinned mount, and watchdog lease arm.
+- Reconciliation actor for interrupted initial prepare stages.
+- Privileged live end-to-end recovery-remount integration, freeze/snapshot/restore orchestration, and full crash-injection matrix. Workspace quota remains disabled.
+
+**Next step:** implement the dedicated controller-owned prepare orchestrator. It must compose the existing constructor, split image primitives, loop attach, journal transitions, `mount_image_and_record()`, and `arm_systemd_lease()` with the correct intent-first ordering. Keep the global ownership lock across the full preparation, but do not nest a second per-run lock around helpers that acquire their own `LifecycleSession`. The orchestrator must not launch an external agent; it returns only after exact lease verification. Any ambiguous post-side-effect failure preserves the journal/image/mount and returns blocked for reconciliation.
