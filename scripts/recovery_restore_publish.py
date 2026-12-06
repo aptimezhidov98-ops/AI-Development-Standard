@@ -441,7 +441,8 @@ def restore_and_publish_recovery_workspace(
                     if not isinstance(displaced, dict):
                         raise ValueError("restored workspace lacks its displaced identity")
                     _verify_displaced(
-                        parent_fd, displaced_path, displaced, run_id, str(workspace_path)
+                        parent_fd, displaced_path, displaced, run_id,
+                        str(workspace_path), workspace,
                     )
                     if _exists_at(parent_fd, snapshot_path.name):
                         raise ValueError("snapshot path unexpectedly exists after publication")
