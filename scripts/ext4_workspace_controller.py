@@ -135,7 +135,10 @@ def prepare_ext4_workspace(
     except FileNotFoundError:
         existing = None
 
+    recovered_attachment = None
+
     def resume_known_journal(record):
+        nonlocal recovered_attachment
         state = record.get("state")
         if state == "image_create_intent":
             return helper.resume_initial_image_creation(
@@ -147,6 +150,13 @@ def prepare_ext4_workspace(
             return helper.resume_initial_formatting(
                 state_dir, run_id, workspace, image, byte_limit, inode_limit
             )
+        if state == "loop_attach_intent":
+            recovered_attachment, recovered_journal = (
+                loop_attachment_recovery.recover_loop_attachment_intent(
+                    state_dir, run_id
+                )
+            )
+            return recovered_journal
         raise ValueError("existing journal is not at a supported initial preparation recovery boundary")
 
     if existing is None:
@@ -176,7 +186,7 @@ def prepare_ext4_workspace(
         )
         if journal.get("state") != "image_created":
             raise RuntimeError("image-created journal transition was not verified")
-    elif initial.get("state") in {"image_created", "filesystem_formatted"}:
+    elif initial.get("state") in {"image_created", "filesystem_formatted", "loop_attached"}:
         journal = initial
     else:
         raise ValueError("existing journal is not at a supported initial preparation boundary")
@@ -196,28 +206,36 @@ def prepare_ext4_workspace(
         )
         if journal.get("state") != "filesystem_formatted":
             raise RuntimeError("formatted-filesystem journal transition was not verified")
-    elif journal.get("state") != "filesystem_formatted":
+    elif journal.get("state") not in {"filesystem_formatted", "loop_attached"}:
         raise ValueError("filesystem-format recovery did not reach a verified state")
 
     # Recovered format-intent journals skip the formatting branch above.
     # Reload the immutable image identity from the durable journal in both paths.
     image_record = journal["identity"]["image"]
 
-    journal = helper.transition_journal(
-        state_dir, run_id, "filesystem_formatted", "loop_attach_intent"
-    )
-    if journal.get("state") != "loop_attach_intent":
-        raise RuntimeError("loop-attach intent was not persisted")
+    if journal.get("state") == "filesystem_formatted":
+        journal = helper.transition_journal(
+            state_dir, run_id, "filesystem_formatted", "loop_attach_intent"
+        )
+        if journal.get("state") != "loop_attach_intent":
+            raise RuntimeError("loop-attach intent was not persisted")
+        attachment = helper.attach_loop_device(image, image_record)
+    elif journal.get("state") == "loop_attached" and recovered_attachment is not None:
+        attachment = recovered_attachment
+    else:
+        raise ValueError("loop attachment recovery did not provide a verified open descriptor")
 
-    attachment = helper.attach_loop_device(image, image_record)
     try:
         loop_identity = helper.verify_loop_attachment(attachment, image_record)
-        journal = helper.transition_journal(
-            state_dir, run_id, "loop_attach_intent", "loop_attached",
-            {"loop": loop_identity},
-        )
-        if journal.get("state") != "loop_attached":
-            raise RuntimeError("loop attachment journal transition was not verified")
+        if journal.get("state") == "loop_attach_intent":
+            journal = helper.transition_journal(
+                state_dir, run_id, "loop_attach_intent", "loop_attached",
+                {"loop": loop_identity},
+            )
+            if journal.get("state") != "loop_attached":
+                raise RuntimeError("loop attachment journal transition was not verified")
+        elif journal.get("identity", {}).get("loop") != loop_identity:
+            raise RuntimeError("recovered loop identity differs from the durable journal")
 
         journal = helper.transition_journal(
             state_dir, run_id, "loop_attached", "mount_intent"
