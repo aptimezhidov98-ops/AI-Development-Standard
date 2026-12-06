@@ -121,6 +121,7 @@ def restore_and_publish_recovery_workspace(
     cgroup_root: Path = Path("/sys/fs/cgroup"),
     image_verifier: Callable = helper.verify_image_identity,
     detached_verifier: Callable = recovery_unmount_detach._verify_recorded_loop_detached,
+    mount_absence_verifier: Callable = helper.verify_mount_absent_in_namespace,
     lease_verifier: Callable = systemd_lease.verify_watchdog_lease_stopped,
     candidate_inspector: Callable = candidate_process_scope.inspect_candidate_scope,
     snapshot_verifier: Callable = workspace_snapshot.verify_snapshot,
@@ -165,6 +166,16 @@ def restore_and_publish_recovery_workspace(
                 raise ValueError("recovery workspace still records an attached mount")
             if not isinstance(identity.get("mount_history"), list) or not identity["mount_history"]:
                 raise ValueError("recovery publication requires append-only mount history")
+            generation = identity["mount_history"][-1]
+            if (
+                generation.get("generation") != len(identity["mount_history"])
+                or generation.get("target") != workspace["path"]
+                or generation.get("filesystem") != "ext4"
+                or generation.get("source") != loop.get("path")
+                or generation.get("major") != loop.get("major")
+                or generation.get("minor") != loop.get("minor")
+            ):
+                raise ValueError("latest recovery mount generation differs from immutable resource identity")
 
             workspace_path = Path(workspace["path"])
             snapshot_path = recovery_freeze_snapshot._snapshot_path(str(workspace_path), run_id)
@@ -203,6 +214,11 @@ def restore_and_publish_recovery_workspace(
                 os.close(state_fd)
 
             image_verifier(Path(image["path"]), image)
+            mount_absence_verifier(
+                workspace_path,
+                generation["mount_namespace_device"],
+                generation["mount_namespace_inode"],
+            )
             detached = detached_verifier(loop)
             if detached.get("detached") is not True:
                 raise ValueError("journal-bound recovery loop is not proven detached")
@@ -278,8 +294,12 @@ def restore_and_publish_recovery_workspace(
                             expected_inode=original["inode"],
                             require_empty=True,
                         )
-                    elif not workspace_exists and displaced_exists:
-                        # Reconcile a rename completed before its journal confirmation.
+                    elif (
+                        state == "restore_displace_intent"
+                        and not workspace_exists and displaced_exists
+                    ):
+                        # Reconcile only after the durable intent proves this actor
+                        # may have completed the rename before journal confirmation.
                         displaced_identity = _directory_at(
                             parent_fd, displaced_path.name,
                             expected_device=parent_stat.st_dev,
