@@ -852,6 +852,90 @@ def _open_run_lock(dir_fd: int, run_id: str) -> int:
 
 
 @contextmanager
+def _open_workspace_ownership_lock(dir_fd: int) -> int:
+    """Open the stable state-directory-wide lock used for workspace reservations."""
+    name = ".workspace-ownership.lock"
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(name, flags | os.O_EXCL, 0o600, dir_fd=dir_fd)
+    except FileExistsError:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    else:
+        os.fsync(dir_fd)
+    info = os.fstat(fd)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_nlink != 1
+        or stat.S_IMODE(info.st_mode) & 0o077
+        or (os.geteuid() == 0 and info.st_uid != 0)
+    ):
+        os.close(fd)
+        raise ValueError("workspace ownership lock must be a private root-owned regular file")
+    return fd
+
+
+@contextmanager
+def workspace_ownership_lock(state_dir: Path, blocking: bool = False):
+    """Serialize journal inventory and initial workspace/image reservations.
+
+    Lock order is always ownership lock, then per-run lifecycle lock. Existing
+    journal identity paths are immutable, so initial journal creation is the
+    only operation that can introduce a new workspace/image owner.
+    """
+    dir_fd = _open_state_dir(state_dir)
+    lock_fd = None
+    try:
+        lock_fd = _open_workspace_ownership_lock(dir_fd)
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        yield dir_fd
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+        os.close(dir_fd)
+
+
+def workspace_owners_at(dir_fd: int, exclude_run_id: str | None = None) -> list[dict]:
+    """Return all non-complete journal owners; malformed inventory fails closed."""
+    owners = []
+    for name in sorted(os.listdir(dir_fd)):
+        if not name.endswith(".json"):
+            continue
+        run_id = name[:-5]
+        if not _RUN_ID.fullmatch(run_id) or run_id in {".", ".."}:
+            raise ValueError("workspace ownership inventory contains an invalid journal name")
+        journal = _read_journal_at(dir_fd, run_id)
+        if run_id == exclude_run_id or journal["state"] == "complete":
+            continue
+        identity = journal["identity"]
+        workspace = identity["workspace"]["path"]
+        image = identity["image"]["path"]
+        if not isinstance(workspace, str) or not isinstance(image, str):
+            raise ValueError("workspace ownership inventory has incomplete paths")
+        owners.append({
+            "run_id": run_id,
+            "state": journal["state"],
+            "workspace": workspace,
+            "image": image,
+        })
+    return owners
+
+
+def assert_workspace_unowned(
+    dir_fd: int, run_id: str, workspace_path: str, image_path: str
+) -> None:
+    """Reject any active journal reserving either requested filesystem path."""
+    if not isinstance(workspace_path, str) or not isinstance(image_path, str):
+        raise ValueError("workspace and image paths are required for ownership reservation")
+    for owner in workspace_owners_at(dir_fd, exclude_run_id=run_id):
+        if (
+            workspace_path in {owner["workspace"], owner["image"]}
+            or image_path in {owner["workspace"], owner["image"]}
+        ):
+            raise ValueError(
+                "workspace or backing image path is already reserved by another run"
+            )
+
+
 def _locked_state_dir(state_dir: Path, run_id: str, blocking: bool = False):
     """Pin the protected state directory and acquire its stable per-run lock."""
     journal_path(state_dir, run_id)
@@ -954,8 +1038,15 @@ def write_journal(state_dir: Path, run_id: str, state: dict) -> Path:
     ):
         raise ValueError("initial journal must start at image_create_intent with revision zero")
     _validate_journal(state)
-    with _locked_state_dir(state_dir, run_id) as (dir_fd, _):
-        _write_journal_locked(dir_fd, run_id, state, initial=True)
+    with workspace_ownership_lock(state_dir) as ownership_dir_fd:
+        assert_workspace_unowned(
+            ownership_dir_fd,
+            run_id,
+            state["identity"]["workspace"]["path"],
+            state["identity"]["image"]["path"],
+        )
+        with _locked_state_dir(state_dir, run_id) as (dir_fd, _):
+            _write_journal_locked(dir_fd, run_id, state, initial=True)
     return journal_path(state_dir, run_id)
 
 
