@@ -44,8 +44,8 @@ def reconcile_watchdog_service_exit(
         raise TypeError("an already-held LifecycleSession is required")
 
     journal = session.read()
-    if journal.get("schema_version") != 7:
-        raise ValueError("watchdog post-exit reconciliation requires journal schema v7")
+    if journal.get("schema_version") not in {7, 8}:
+        raise ValueError("watchdog post-exit reconciliation requires journal schema v7/v8")
     run_id = journal.get("run_id")
     run_token = journal.get("run_token")
     identity = journal.get("identity")
