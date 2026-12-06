@@ -578,6 +578,52 @@ class FiredWatchdogInvocationTests(unittest.TestCase):
         self.assertEqual(evidence["timer"]["load_state"], "not-found")
         self.assertIsNone(evidence["timer"]["last_trigger_monotonic_usec"])
 
+    def test_accepts_loaded_transient_timer_when_systemd_omits_relationship_metadata(self):
+        runner = FakeSystemctl()
+        runner.service_state = "active"
+        original = runner.__call__
+
+        def omit_transient_metadata(command, **kwargs):
+            result = original(command, **kwargs)
+            if "show" in command and command[-1] == TIMER_UNIT:
+                result.stdout = result.stdout.replace(
+                    f"Triggers={SERVICE_UNIT}", "Triggers="
+                ).replace(
+                    f"FragmentPath=/run/systemd/transient/{TIMER_UNIT}",
+                    "FragmentPath=",
+                )
+            elif "show" in command and command[-1] == SERVICE_UNIT:
+                result.stdout = result.stdout.replace(
+                    f"TriggeredBy={TIMER_UNIT}", "TriggeredBy="
+                )
+            return result
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            evidence = systemd_lease.inspect_fired_watchdog_invocation(
+                LEASE, RUN_ID, EXECUTABLE, ARGV,
+                pid=os.getpid(), invocation_id="d" * 32,
+                timer_trigger_unit=None, timer_trigger_monotonic_usec=None,
+                runner=omit_transient_metadata,
+            )
+        self.assertEqual(evidence["timer"]["load_state"], "loaded")
+        self.assertEqual(evidence["service"]["main_pid"], os.getpid())
+
+    def test_rejects_nonempty_mismatched_transient_timer_relationship(self):
+        runner = FakeSystemctl()
+        runner.service_state = "active"
+        original = runner.__call__
+
+        def mismatched_relationship(command, **kwargs):
+            result = original(command, **kwargs)
+            if "show" in command and command[-1] == TIMER_UNIT:
+                result.stdout = result.stdout.replace(
+                    f"Triggers={SERVICE_UNIT}", "Triggers=other.service"
+                )
+            return result
+
+        with self.assertRaisesRegex(ValueError, "loaded watchdog timer"):
+            self.inspect(mismatched_relationship)
+
     def test_rejects_empty_zero_or_malformed_timer_trigger_metadata(self):
         for value in ("", "0", "not-a-timestamp"):
             with self.subTest(value=value):
