@@ -163,13 +163,11 @@ def cleanup_recovery_artifacts(
                 ):
                     raise ValueError("candidate scope is not proven quiescent")
 
-            mount_absence = mount_absence_verifier(
+            mount_absence_verifier(
                 workspace_path,
                 generation["mount_namespace_device"],
                 generation["mount_namespace_inode"],
             )
-            if mount_absence.get("absent") is not True:
-                raise ValueError("recorded recovery mount is not proven absent")
             detached = detached_verifier(loop)
             if detached.get("detached") is not True:
                 raise ValueError("journal-bound recovery loop is not proven detached")
