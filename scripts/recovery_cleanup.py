@@ -9,6 +9,7 @@ from typing import Callable
 from scripts import (
     candidate_process_scope,
     ext4_workspace_helper as helper,
+    mount_namespace_witness,
     recovery_freeze_snapshot,
     recovery_restore_publish,
     recovery_unmount_detach,
@@ -198,10 +199,22 @@ def cleanup_recovery_artifacts(
                 displaced_exists = _exists_at(workspace_parent_fd, displaced_path.name)
                 image_exists = _exists_at(image_parent_fd, image_path.name)
                 manifest_exists = _exists_at(ownership_dir_fd, manifest_name)
+                witness_name = mount_namespace_witness.witness_name(run_id)
+                witness_exists = _exists_at(ownership_dir_fd, witness_name)
 
                 if state == "workspace_restored":
-                    if not displaced_exists or not image_exists or not manifest_exists:
-                        raise ValueError("a cleanup artifact is missing before durable cleanup intent")
+                    if (
+                        not displaced_exists or not image_exists or not manifest_exists
+                        or not witness_exists
+                    ):
+                        raise ValueError(
+                            "a cleanup artifact or original mount witness is missing before durable cleanup intent"
+                        )
+                    witness = mount_namespace_witness.read_cleanup_mount_witness_at(
+                        ownership_dir_fd, journal
+                    )
+                    if witness is None:
+                        raise ValueError("original mount namespace witness is missing")
                     recovery_restore_publish._verify_displaced(
                         workspace_parent_fd, displaced_path, displaced, run_id,
                         str(workspace_path), workspace,
@@ -228,6 +241,16 @@ def cleanup_recovery_artifacts(
                         raise ValueError("backing image disappeared before displaced-directory cleanup")
                     if not manifest_exists and (displaced_exists or image_exists):
                         raise ValueError("manifest disappeared before all earlier cleanup operations")
+                    if witness_exists:
+                        witness = mount_namespace_witness.read_cleanup_mount_witness_at(
+                            ownership_dir_fd, journal
+                        )
+                        if witness is None:
+                            raise ValueError("original mount namespace witness is missing")
+                    elif displaced_exists or image_exists or manifest_exists:
+                        raise ValueError(
+                            "original mount namespace witness disappeared before earlier cleanup artifacts"
+                        )
                     if displaced_exists:
                         recovery_restore_publish._verify_displaced(
                             workspace_parent_fd, displaced_path, displaced, run_id,
@@ -243,7 +266,7 @@ def cleanup_recovery_artifacts(
                             raise ValueError("durable recovery source manifest disappeared")
                         snapshot_verifier(entries, workspace_path)
                 else:  # complete is a read-only idempotent terminal state.
-                    if displaced_exists or image_exists or manifest_exists:
+                    if displaced_exists or image_exists or manifest_exists or witness_exists:
                         raise ValueError("completed cleanup has unexpected surviving artifacts")
                     return {
                         "run_id": run_id, "state": "complete",
@@ -284,10 +307,29 @@ def cleanup_recovery_artifacts(
                 else:
                     fsync_fn(ownership_dir_fd)
 
+                # The namespace witness is the final removable artifact. Re-read
+                # it against generation one immediately before unlinking, even
+                # when later recovery mounts used different namespaces.
+                if witness_exists:
+                    current_journal = session.read()
+                    witness = mount_namespace_witness.read_cleanup_mount_witness_at(
+                        ownership_dir_fd, current_journal
+                    )
+                    if witness is None:
+                        raise ValueError("original mount namespace witness disappeared before final removal")
+                    unlink_fn(witness_name, dir_fd=ownership_dir_fd)
+                    fsync_fn(ownership_dir_fd)
+                    witness_exists = False
+                else:
+                    # A retry may observe the witness unlink after a crash but
+                    # before its directory fsync. Make the absence durable now.
+                    fsync_fn(ownership_dir_fd)
+
                 if (
                     _exists_at(workspace_parent_fd, displaced_path.name)
                     or _exists_at(image_parent_fd, image_path.name)
                     or _exists_at(ownership_dir_fd, manifest_name)
+                    or _exists_at(ownership_dir_fd, witness_name)
                 ):
                     raise RuntimeError("recovery cleanup artifacts remain after removal")
                 final_workspace = recovery_restore_publish._directory_at(
