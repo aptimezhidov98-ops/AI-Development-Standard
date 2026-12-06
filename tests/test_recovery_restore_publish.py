@@ -193,8 +193,12 @@ class RecoveryRestorePublishTests(unittest.TestCase):
 
     def test_retry_reconciles_displacement_completed_before_journal_confirmation(self):
         displaced = actor._displaced_path(str(self.workspace), self.run_id)
-        os.rename(self.workspace, displaced)
+        original = self.workspace.stat()
         self.journal["state"] = "restore_displace_intent"
+        self.journal["identity"]["displaced"] = {
+            "path": str(displaced), "device": original.st_dev, "inode": original.st_ino,
+        }
+        os.rename(self.workspace, displaced)
         result = self.run_actor()
         self.assertEqual(result["state"], "workspace_restored")
         self.assertTrue((self.workspace / "answer.txt").exists())
