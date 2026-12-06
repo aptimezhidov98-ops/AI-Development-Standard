@@ -720,3 +720,12 @@ Covered points include sparse-image creation before identity journaling; image-c
 **Important integration finding:** the production controller already refuses to retry when an unjournaled image exists (`resume_initial_image_creation()` fails closed), and the new inspector is currently a separate diagnostic actor. It is not yet called or surfaced by the controller. Do not weaken the existing refusal or silently auto-adopt the artifact.
 
 **Next step:** add an explicit operator-facing diagnostic/report path that invokes the read-only inspector only for the matching `image_create_intent` failure, and test that the controller surfaces the classification while preserving the original exception/fail-closed outcome and leaving both journal and artifact unchanged. Then rerun the focused tests and full CI on the new HEAD. The loop-attachment recovery actor already exists and is integrated into the controller; do not reimplement it. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
+
+
+### Controller orphan-image diagnostics — completed checkpoint (2026-12-06)
+
+**Verified code HEAD before documentation update:** `40edfcbcc8ca5964bec637e94bcfbd483d6c4bb6`. Both CI workflows passed on that exact HEAD: Validate standard #47690084882 and Linux sandbox probe #47690084872. Validate standard executed the complete repository unittest suite (**508 tests passed**); the two controller integration regressions and six inspector tests are confirmed in the job log. Windows finalization-lock checks passed. The Linux probe's standalone full-suite step is intentionally skipped for pull-request events and enabled only for manual dispatch; all Linux live probes completed successfully.
+
+**Completed implementation:** controller resume from `image_create_intent` now surfaces the separate read-only inspector's report on the original fail-closed resume exception. A diagnostic exception cannot replace the original failure. The controller does not retry or mutate the artifact/journal. Tests prove report propagation, single resume attempt, unchanged journal/image identity, and preservation of the original error when inspection fails.
+
+**Next stage:** select the next uncovered crash/recovery boundary from the current implementation and tests. Do not revisit the completed loop-attachment recovery actor or this diagnostic integration without a newly identified defect. Keep workspace quotas disabled; do not merge PR #13 or modify `main` without explicit authorization.
