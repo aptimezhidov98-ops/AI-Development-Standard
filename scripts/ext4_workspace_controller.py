@@ -149,67 +149,77 @@ def prepare_ext4_workspace(
     def finish_watchdog_lease(record):
         """Arm, reconcile, or read-only inspect the exact run-bound watchdog lease."""
         state = record.get("state")
-        with helper.lifecycle_session(state_dir, run_id) as session:
-            current = session.read()
-            if (
-                current.get("schema_version") != 8
-                or current.get("run_id") != run_id
-                or current.get("run_token") != record.get("run_token")
-                or current.get("state") != state
-                or current.get("revision") != record.get("revision")
-                or current.get("identity") != record.get("identity")
-            ):
-                raise RuntimeError("workspace journal changed before watchdog lease continuation")
-
-            if state == "mounted":
-                if current.get("identity", {}).get("lease") is not None:
-                    raise ValueError("mounted journal unexpectedly already contains a watchdog lease")
-                lease_result = systemd_lease.arm_systemd_lease(
-                    session,
-                    executable,
-                    watchdog_arguments,
-                    delay_seconds=watchdog_delay_seconds,
-                )
-            elif state == "lease_arm_intent":
-                expected_lease = systemd_lease.systemd_lease_identity(
-                    run_id, current["run_token"]
-                )
-                if current.get("identity", {}).get("lease") != expected_lease:
-                    raise ValueError("lease-arm intent does not contain this run's exact unit pair")
-                lease_result = systemd_lease.reconcile_systemd_lease_arm(
-                    session,
-                    executable,
-                    watchdog_arguments,
-                    delay_seconds=watchdog_delay_seconds,
-                )
-            elif state == "lease_armed":
-                lease = current.get("identity", {}).get("lease")
-                expected_lease = systemd_lease.systemd_lease_identity(
-                    run_id, current["run_token"]
-                )
-                if lease != expected_lease:
-                    raise ValueError("armed watchdog lease does not match this run's exact unit pair")
-                expected_executable, expected_argv = systemd_lease._watchdog_command(
-                    executable, watchdog_arguments, run_id, current["run_token"]
-                )
-                observation = systemd_lease.inspect_systemd_lease(
-                    lease,
-                    run_id,
-                    expected_executable,
-                    expected_argv,
-                    require_timer_only_start=True,
-                )
+        with helper.workspace_ownership_lock(state_dir) as ownership_dir_fd:
+            with helper.lifecycle_session(state_dir, run_id) as session:
+                current = session.read()
                 if (
-                    observation.get("timer", {}).get("active_state") != "active"
-                    or observation.get("service", {}).get("active_state") != "inactive"
-                    or observation.get("pending_jobs") != []
+                    current.get("schema_version") != 8
+                    or current.get("run_id") != run_id
+                    or current.get("run_token") != record.get("run_token")
+                    or current.get("state") != state
+                    or current.get("revision") != record.get("revision")
+                    or current.get("identity") != record.get("identity")
                 ):
-                    raise RuntimeError("recorded watchdog lease is not in the exact armed state")
-                if session.read() != current:
-                    raise RuntimeError("watchdog journal changed during read-only lease inspection")
-                lease_result = {"journal": current, "observation": observation}
-            else:
-                raise ValueError("journal is not at a supported watchdog lease continuation boundary")
+                    raise RuntimeError("workspace journal changed before watchdog lease continuation")
+    
+                mount_verification = mount_intent_recovery.verify_recorded_initial_mount_at(
+                    ownership_dir_fd,
+                    session,
+                    workspace,
+                    image,
+                    byte_limit,
+                    inode_limit,
+                )
+
+                if state == "mounted":
+                    if current.get("identity", {}).get("lease") is not None:
+                        raise ValueError("mounted journal unexpectedly already contains a watchdog lease")
+                    lease_result = systemd_lease.arm_systemd_lease(
+                        session,
+                        executable,
+                        watchdog_arguments,
+                        delay_seconds=watchdog_delay_seconds,
+                    )
+                elif state == "lease_arm_intent":
+                    expected_lease = systemd_lease.systemd_lease_identity(
+                        run_id, current["run_token"]
+                    )
+                    if current.get("identity", {}).get("lease") != expected_lease:
+                        raise ValueError("lease-arm intent does not contain this run's exact unit pair")
+                    lease_result = systemd_lease.reconcile_systemd_lease_arm(
+                        session,
+                        executable,
+                        watchdog_arguments,
+                        delay_seconds=watchdog_delay_seconds,
+                    )
+                elif state == "lease_armed":
+                    lease = current.get("identity", {}).get("lease")
+                    expected_lease = systemd_lease.systemd_lease_identity(
+                        run_id, current["run_token"]
+                    )
+                    if lease != expected_lease:
+                        raise ValueError("armed watchdog lease does not match this run's exact unit pair")
+                    expected_executable, expected_argv = systemd_lease._watchdog_command(
+                        executable, watchdog_arguments, run_id, current["run_token"]
+                    )
+                    observation = systemd_lease.inspect_systemd_lease(
+                        lease,
+                        run_id,
+                        expected_executable,
+                        expected_argv,
+                        require_timer_only_start=True,
+                    )
+                    if (
+                        observation.get("timer", {}).get("active_state") != "active"
+                        or observation.get("service", {}).get("active_state") != "inactive"
+                        or observation.get("pending_jobs") != []
+                    ):
+                        raise RuntimeError("recorded watchdog lease is not in the exact armed state")
+                    if session.read() != current:
+                        raise RuntimeError("watchdog journal changed during read-only lease inspection")
+                    lease_result = {"journal": current, "observation": observation}
+                else:
+                    raise ValueError("journal is not at a supported watchdog lease continuation boundary")
 
         final_journal = helper.read_journal(state_dir, run_id)
         if (
@@ -226,6 +236,7 @@ def prepare_ext4_workspace(
             "state": "lease_armed",
             "journal": final_journal,
             "lease_observation": lease_result["observation"],
+            "mount_observation": mount_verification["mount"],
         }
 
     def resume_known_journal(record):
