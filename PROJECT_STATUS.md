@@ -1,34 +1,31 @@
 # PROJECT STATUS — актуальная контрольная точка
 
 **Дата:** 2026-12-06  
-**Назначение:** короткая рабочая сводка для ИИ и владельца. Исторические записи сохранены без сокращения в [архиве](docs/archive/PROJECT_STATUS_HISTORY.md). Не загружайте архив при каждом продолжении — открывайте только при необходимости проверить старое решение.
+**Назначение:** короткая рабочая сводка для ИИ и владельца. Исторические записи сохранены ниже; архив открывать только при необходимости.
 
 ## Актуальная проверенная контрольная точка
 
-- Точный PR HEAD: `b6cfb310ed1a83f18066d9e32151d604597029eb`; ветка `feat/linux-bwrap-runner-integration`; PR #13 остаётся Draft/open. `main` не менялся, merge/release/deploy не выполнялись.
-- На точном HEAD обе обязательные проверки SUCCESS: Linux sandbox probe run #47628830389 и Validate standard run #47628830386. Оба workflow завершены; Windows finalization-lock job и documentation validation также SUCCESS.
-- Live Ubuntu 24.04 watchdog expiry подтверждён ранее: реальный systemd timer/service, остановка только точного timer, candidate scope quiescence, точный ext4 unmount, нормальный выход watchdog service и независимая post-exit проверка; сохранность backing image подтверждена.
-- `watchdog_recovery.reconcile_watchdog_service_exit()` переводит `watchdog_lease_stop_intent → watchdog_lease_stopped → recovery_required` только после повторной проверки неактивных exact timer/service и отсутствия pending jobs. Это только post-exit reconciliation, не полноценное восстановление workspace.
-- `workspace_snapshot.py` содержит проверенные inventory/copy primitives, но freeze/snapshot/restore не подключены к journal lifecycle. Generic runner `prepare/finalize` не интегрирован с ext4 workspace lifecycle. Workspace quota остаётся выключенной.
-- **Новый блокер перед recovery actor:** schema v7 хранит `workspace.path` и идентификатор родительской папки, но не сохраняет `st_dev/st_ino` самой исходной точки монтирования. После watchdog unmount нельзя доказать, что каталог по тому же пути — тот же первоначальный mountpoint. Контракт восстановления требует такой проверки. Нельзя переводить журнал в `recovery_inspected` или монтировать loop image, пока это не исправлено.
-- Следующий этап: спроектировать schema v8, добавить неизменяемые `workspace.target_device/target_inode`, сохранить строгие readers v5/v6/v7 без миграции на месте, затем покрыть новую схему тестами и обновить все потребители journal. После этого — read-only recovery inspection, recovery mount generation, freeze/snapshot/restore и crash-injection matrix.
+- Точный PR HEAD: `7986f4f9f2ad5c98452e9cde7ed6dbfb330190d7`; ветка `feat/linux-bwrap-runner-integration`; PR #13 — Draft/open. `main` и base SHA остаются `be1a64777b1b85d1520908ff04589e49f7b5df49`; merge/release/deploy не выполнялись.
+- На точном HEAD обе обязательные проверки SUCCESS: Linux sandbox probe run #47630596206 и Validate standard run #47630596201. Windows finalization-lock job и documentation validation также SUCCESS.
+- Полный Validate standard выполнил 374 unit-теста: SUCCESS. Documentation validation: SUCCESS (24 обязательных файла, раздела и локальные Markdown-ссылки).
+- Linux sandbox probe на Ubuntu 24.04 завершился SUCCESS, включая реальный systemd watchdog expiry с ext4, cleanup durable ext4 workspace image и проверку bounded tmpfs systemd scope. Проверки реального loop allocation/mount, watchdog cleanup и post-exit выполнялись в этом run.
+- Реальный watchdog expiry и точная остановка transient timer/service остаются подтверждёнными. `watchdog_recovery.reconcile_watchdog_service_exit()` подтверждает завершение watchdog lease и переводит журнал в `recovery_required`; это не полноценное восстановление workspace.
+- **Schema v8 частично реализована и прошла CI:** добавлены обязательные `workspace.target_device/target_inode`, строгая валидация v8 с сохранением старых readers, захват/проверка исходной точки монтирования без symlink-following, проверка, что target не смонтирован во время захвата/проверки, и проверка parent identity backing image. `_open_workspace_target()` сравнивает исходный inode при v8 mount.
+- Schema-v5/v6/v7 validators остаются строгими. Schema v7 продолжает поддерживать прежнюю watchdog cleanup/post-exit ветку до `recovery_required`, но теперь fail-closed блокирует переходы в recovery inspection/remount без target identity. Schema v8 допускает эти recovery transitions. Описано в [schema v8](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V8.md).
+- **Следующий этап:** read-only recovery inspection actor для v8. Он должен подтвердить exact watchdog pair quiescence, candidate scope quiescence, отсутствие прежнего mount в исходном namespace, точную идентичность workspace/image/parent/loop и отсутствие конкурирующего владельца тех же путей. Перед remount понадобится общий ownership lock, чтобы исключить гонку между проверкой и монтированием.
+- Ещё не завершены: production journal/runner wiring для capture helper, recovery inspection actor, recovery mount generation, freeze/snapshot/restore integration и crash-injection matrix. `workspace_snapshot.py` пока содержит только отдельные inventory/copy primitives. Workspace quota остаётся выключенной.
 - Не объявлять recovery или workspace quota production-ready до завершения перечисленных этапов и полного CI на одном HEAD.
-
-Перед каждым новым этапом заново проверяйте branch, PR, HEAD, изменённые файлы и CI. Этот блок — актуальная контрольная точка; нижележащие исторические checkpoints не заменяют её.
 
 ## Источник истины
 
 - Репозиторий: [AI-Development-Standard](https://github.com/aptimezhidov98-ops/AI-Development-Standard)
-- Рабочая ветка: `feat/linux-bwrap-runner-integration`
-- PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13), base: `main`.
-- Текущий PR HEAD: `a5bca5e65bc171bad0bb8fd98fbd845cbf9df8a1`; последние изменения после code HEAD `45d2770d6fb58248632643453e39d7190a8534d1` — только документация/контрольная сводка.
-- На точном PR HEAD `a5bca5e65bc171bad0bb8fd98fbd845cbf9df8a1` обе проверки SUCCESS: [Linux sandbox probe #47627844884](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47627844884) и [Validate standard #47627844898](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47627844898). Windows finalization lock — SUCCESS.
-- Последний проверенный code HEAD: `45d2770d6fb58248632643453e39d7190a8534d1`; на нём отдельно прошли Linux sandbox probe #47627586169 и Validate standard #47627586163.
-- Live Ubuntu 24.04 watchdog expiry integration прошла с реальным transient systemd timer/service, ext4 loop mount и candidate scope с отсоединённым потомком: timer-only stop, независимая проверка пустой cgroup, unmount точной mount generation, нормальный выход watchdog service и сохранность backing image подтверждены.
-- В systemd 255 transient timer может выгружаться после срабатывания, а `LastTriggerUSecMonotonic` и trigger environment могут отсутствовать. Код использует эти сведения как best-effort corroboration; обязательная проверка привязана к точному service ID/ExecStart, root identity, `RefuseManualStart=yes`, MainPID, InvocationID, cgroup и отсутствию pending jobs.
-- Текущий `main`: `be1a64777b1b85d1520908ff04589e49f7b5df49`; PR-работа его не меняла. Merge/release/deploy не выполнялись.
+- Ветка: `feat/linux-bwrap-runner-integration`
+- PR: [#13 — Draft, open](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13)
+- Проверенный HEAD: `7986f4f9f2ad5c98452e9cde7ed6dbfb330190d7`
+- CI: [Linux sandbox probe #47630596206](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47630596206) — SUCCESS; [Validate standard #47630596201](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47630596201) — SUCCESS.
+- `main`: `be1a64777b1b85d1520908ff04589e49f7b5df49` (не изменён).
 
-Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Эти SHA и статусы — контрольная точка, а не замена новой проверке.
+Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
 
 ## Цель и неизменяемые ограничения
 
