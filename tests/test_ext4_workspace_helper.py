@@ -1272,6 +1272,46 @@ class Ext4WorkspaceJournalTests(unittest.TestCase):
         finally:
             attachment.close()
 
+    def test_open_workspace_target_can_pin_mounted_root_without_comparing_hidden_inode(self):
+        parent = self.root / "mounted-workspace-parent"
+        parent.mkdir(mode=0o700)
+        target = parent / "workspace"
+        target.mkdir(mode=0o700)
+        parent_stat = parent.stat()
+        target_stat = target.stat()
+        parent_fd = target_fd = None
+        try:
+            parent_fd, target_fd, observed = helper._open_workspace_target(
+                target,
+                {
+                    "path": str(target),
+                    "parent_device": parent_stat.st_dev,
+                    "parent_inode": parent_stat.st_ino,
+                    "target_device": target_stat.st_dev + 1,
+                    "target_inode": target_stat.st_ino + 1,
+                },
+                verify_target_identity=False,
+            )
+            self.assertEqual(observed, (target_stat.st_dev, target_stat.st_ino))
+        finally:
+            if target_fd is not None:
+                os.close(target_fd)
+            if parent_fd is not None:
+                os.close(parent_fd)
+
+        with self.assertRaisesRegex(ValueError, "parent directory identity changed"):
+            helper._open_workspace_target(
+                target,
+                {
+                    "path": str(target),
+                    "parent_device": parent_stat.st_dev + 1,
+                    "parent_inode": parent_stat.st_ino,
+                    "target_device": target_stat.st_dev + 1,
+                    "target_inode": target_stat.st_ino + 1,
+                },
+                verify_target_identity=False,
+            )
+
     def test_open_workspace_target_stays_pinned_after_parent_path_replacement(self):
         parent = self.root / "workspace-parent"
         parent.mkdir(mode=0o700)
