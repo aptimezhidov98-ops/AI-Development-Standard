@@ -6,20 +6,74 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   validate-docs:
     name: Validate required documentation
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Bubblewrap and the Ubuntu AppArmor profile package
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes bubblewrap apparmor-profiles
+      - name: Enable the narrow Bubblewrap AppArmor profile when required
+        shell: bash
+        run: |
+          set -euo pipefail
+          profile_source=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          profile_target=/etc/apparmor.d/bwrap-userns-restrict
+
+          probe() {
+            bwrap \
+              --unshare-all \
+              --die-with-parent \
+              --new-session \
+              --ro-bind /usr /usr \
+              --ro-bind /lib /lib \
+              --ro-bind /lib64 /lib64 \
+              --proc /proc \
+              --dev /dev \
+              --tmpfs /tmp \
+              -- /usr/bin/true
+          }
+
+          if ! probe; then
+            if [[ ! -f "$profile_source" ]]; then
+              echo "::error::Bubblewrap failed and Ubuntu's bwrap-userns-restrict profile is unavailable."
+              exit 1
+            fi
+            sudo install -D -m 0644 "$profile_source" "$profile_target"
+            sudo apparmor_parser -r "$profile_target"
+          fi
+
+          probe
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            value=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)
+            echo "kernel.apparmor_restrict_unprivileged_userns=$value"
+            if [[ "$value" != "1" ]]; then
+              echo "::error::The workflow must not disable Ubuntu's global user-namespace restriction."
+              exit 1
+            fi
+          fi
+      - name: Compile Python sources
+        run: python3 -m compileall -q scripts tests
       - name: Validate documentation structure
         run: python3 scripts/validate_docs.py
       - name: Test standard installer and benchmark assets
         run: python3 -m unittest discover -s tests -v
+      - name: Verify robustness benchmark baseline and reference solution
+        run: python3 scripts/run_robustness_benchmark.py
       - name: Run consumer-project benchmark acceptance tests
         working-directory: tests/fixtures/consumer-project
         env:
@@ -30,3 +84,17 @@ jobs:
         env:
           PYTHONPATH: src
         run: python3 -m unittest discover -s tests -v
+
+  windows-finalization-lock:
+    name: Verify finalization locking on Windows
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test cross-platform finalization locking
+        run: python -m unittest discover -s tests -p test_finalization_lock.py -v
+      - name: Verify Windows finalization fails before evidence mutation
+        run: python -m unittest discover -s tests -p test_agent_benchmark_generic.py -k windows_finalize_fails_closed -v
