@@ -199,6 +199,10 @@ def prepare_ext4_workspace(
     elif journal.get("state") != "filesystem_formatted":
         raise ValueError("filesystem-format recovery did not reach a verified state")
 
+    # Recovered format-intent journals skip the formatting branch above.
+    # Reload the immutable image identity from the durable journal in both paths.
+    image_record = journal["identity"]["image"]
+
     journal = helper.transition_journal(
         state_dir, run_id, "filesystem_formatted", "loop_attach_intent"
     )
