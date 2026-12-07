@@ -3,30 +3,15 @@
 **Дата:** 2026-12-07  
 **Назначение:** краткая проверяемая сводка текущего состояния проекта.
 
-## Актуальная проверенная контрольная точка
+## Актуальное состояние GitHub
 
-- PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
-- Последний проверенный HEAD: `106b23453e7c5d2b40410e432d261f023b8b09e4`.
-- Предыдущий production fix на этом HEAD: `904cef0604b32b7284f21efdc88daa6d5b543b01` — восстановление из `filesystem_formatted` продолжает подготовку с loop attach и не повторяет mkfs.
-- Validate standard #47755339961 — SUCCESS: **564 теста пройдены, 10 штатно пропущены**; документация, consumer-project проверки и Windows finalization locking прошли.
-- Linux sandbox probe #47755340087 — SUCCESS. Привилегированная live-проверка прошла с реальными ext4, loop и systemd; production controller выполнил watchdog expiry, recovery snapshot, unmount/detach, restore/publication и cleanup.
-- Новая live-регрессия в `tests/test_ext4_workspace_controller_live.py` исчерпывает inode-таблицу 64 MiB ext4-образа при наличии свободных data blocks, затем проверяет восстановление и сохранность всех созданных файлов. Проверка прошла в Linux CI.
-- Тестовый commit изменил только `tests/test_ext4_workspace_controller_live.py`; стандартная и Linux проверки завершились SUCCESS на точном HEAD `106b234...`.
-- Подтверждённые recovery actors покрывают initial prepare, watchdog expiry/reconciliation, freeze/snapshot, unmount/detach, atomic restore/publication и cleanup. Отдельные crash/retry матрицы уже существуют; повторно не реализовывать их без конкретного нового дефекта.
-- **Открытая граница:** полный lifecycle crash/race matrix ещё не закрыт; controller/orchestrator для полного prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup и generic runner integration не завершены. Production readiness не заявляется.
-- Candidate launch-intent/start/stop actors now accept schema v8 as well as v6/v7; schema-v8 real LifecycleSession transition coverage is included. This closes the version mismatch between ext4 workspace preparation and candidate lifecycle control.
-- Workspace quota остаётся выключенной. PR #13 не объединять, `main` не изменять.
-
-## Источник истины
-
-- Репозиторий: https://github.com/aptimezhidov98-ops/AI-Development-Standard
-- Ветка: `feat/linux-bwrap-runner-integration`
-- PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open.
-- HEAD: `106b23453e7c5d2b40410e432d261f023b8b09e4`.
-- Последние полные CI: Validate standard #47755339961 — SUCCESS; Linux sandbox probe #47755340087 — SUCCESS.
-- `main` не изменялась.
-
-Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
+- Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
+- PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`.
+- Проверенный HEAD: `9d229e967b13d08d8d91569245e9478dbc2bf2ce`.
+- Последний commit на этом HEAD изменил только path filters Linux sandbox workflow, чтобы recovery actors и crash tests запускали privileged integration.
+- Validate standard run #1247 (`47807979157`): **SUCCESS**; полный набор — 614 тестов пройдено, 10 штатно пропущено; документация, consumer-project проверки и Windows finalization checks прошли.
+- Linux sandbox probe run #1172 (`47807979221`): **SUCCESS**; все 20 шагов завершены успешно, включая production ext4 workspace controller, live systemd/loop integration и watchdog cleanup.
+- Эти результаты относятся к точному HEAD выше. PR не объединён; release/deploy не выполнялись; `main` не изменялась.
 
 ## Цель и неизменяемые ограничения
 
@@ -36,31 +21,41 @@
 - Не удалять исторические доказательства и решения без подтверждённой причины.
 - Не выполнять merge, release, deploy и изменения `main` без отдельного разрешения владельца.
 - Не объявлять компонент готовым на основании документации или unit-тестов, если live integration и соответствующая проверка не выполнены.
-- Workspace quota и production readiness не считать реализованными; полный lifecycle crash/race matrix и generic runner integration остаются открытыми.
+- Workspace quota остаётся выключенной; production readiness не заявляется.
 
-## Подтверждённая реализация
+## Подтверждённая реализация на текущем HEAD
 
-- Универсальный runner: `scripts/agent_benchmark_generic.py`.
-- `scripts/agent_benchmark_generic.py` содержит действующий Linux Bubblewrap launcher; `scripts/sandbox_backend.py` пока только типизированный контракт и fake для тестов, не production backend.
-- `scripts/process_scope.py` — read-only cgroup-v2 observer с общим hardened reader для exact systemd scope paths; candidate call path использует те же descriptor-relative/no-follow primitives.
-- `scripts/candidate_process_scope.py` — отдельные candidate-scope availability preflight, read-only observer и quiescer. Quiescer требует schema-v6/v7 LifecycleSession с durable stop intent; вызывающий actor обязан держать общий per-run lifecycle lock.
-- Systemd lease inspection/quiescence: `scripts/systemd_lease.py`.
-- Ext4 image, journal, loop/mount primitives: `scripts/ext4_workspace_helper.py`.
-- Initial mount namespace witness и exact mount-intent reconciliation: `scripts/mount_namespace_witness.py`, `scripts/mount_intent_recovery.py`.
-- Watchdog expiry/post-exit reconciliation: `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
-- Recovery inspection/remount/freeze/snapshot/unmount/detach/restore/publication/cleanup реализованы отдельными actors; cleanup удаляет namespace witness последним.
-- Normal runner finalizer wiring и generic runner integration пока отсутствуют.
-- Schema v5, v6, v7 и v8 journal formats валидируются отдельно; автоматической миграции нет.
-- Контракты: [candidate execution](docs/benchmark-runs/CANDIDATE-AGENT-EXECUTION-CONTRACT.md), [agent adapter protocol](docs/benchmark-runs/AGENT-ADAPTER-PROTOCOL.md), [schema v6](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](docs/benchmark-runs/CANDIDATE-JOURNAL-SCHEMA-V7.md), [ext4 recovery](docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md).
-- Детальный план: [ext4 workspace lifecycle plan](docs/superpowers/plans/2026-12-05-ext4-workspace-quota.md).
+- Generic benchmark runner с Linux Bubblewrap isolation: `scripts/agent_benchmark_generic.py`.
+- Candidate immutable launch specification и journal-first launch/start/stop actors: `scripts/candidate_adapter.py`, `scripts/candidate_lifecycle.py`. Они пока не запускают внешний CLI.
+- Exact candidate-scope inspection/quiescence и systemd lease/watchdog actors: `scripts/candidate_process_scope.py`, `scripts/systemd_lease.py`, `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
+- Ext4 image, journal, loop/mount primitives и initial prepare recovery: `scripts/ext4_workspace_helper.py`, `scripts/ext4_workspace_controller.py`, `scripts/initial_image_orphan_inspection.py`, `scripts/loop_attachment_recovery.py`.
+- Initial mount namespace witness и exact mount-intent recovery: `scripts/mount_namespace_witness.py`, `scripts/mount_intent_recovery.py`.
+- Recovery actors для inspection, remount, freeze/verified snapshot, unmount/detach, atomic restore/publication и cleanup: `scripts/recovery_*.py`.
+- Recovery orchestrator и process-death/re-entry coverage: `scripts/recovery_orchestrator.py`, `tests/test_recovery_orchestrator_process_crash.py`.
+- Mount-intent plan checkpoint подтверждает завершение initial mount recovery и cleanup witness lifecycle; соответствующие тесты и privileged Linux integration прошли на текущем HEAD.
+- Workspace quota не включена. `scripts/sandbox_backend.py` остаётся типизированным контрактом/fake, а не самостоятельным production backend.
 
 ## Открытые задачи — не считать выполненными
 
-1. Закрыть оставшиеся lifecycle crash/race cases: service-exit/reconciliation edge cases, loop reuse/duplicate attachment, mount-generation replacement, disk-full/inode exhaustion, snapshot corruption/truncation и concurrent actors.
-2. Завершить process-death/failure matrix для freeze/snapshot/manifest/copy/thaw и связанных cleanup transitions; проверять recovery на точном state и не повторять необратимые side effects.
-3. Реализовать отдельный controller/orchestrator, координирующий prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохраняя trust boundaries и intent-first ordering.
-4. Реальный candidate CLI launcher, process supervision, credential broker, egress proxy и tool-process isolation остаются отдельными задачами. Не передавать секреты через argv/environment и не обходить Bubblewrap isolation.
-5. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Generic runner не должен получать прямую ext4 lifecycle wiring. Workspace quota остаётся выключенной до полного прохождения обязательной матрицы и отдельного разрешения владельца.
+1. Продолжить закрытие cross-actor lifecycle crash/race matrix: прежде всего service-exit/reconciliation races и конкурентные переходы между candidate, watchdog, recovery и finalization. Уже покрытые actor-level cases не дублировать без найденного пробела.
+2. Завершить generic runner lifecycle integration: связать prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохранив раздельные trust boundaries и intent-first ordering.
+3. Реализовать внешний candidate CLI launcher и process supervision только после выбора CLI и подтверждения его non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation остаются отдельными security gates; секреты нельзя передавать через argv/environment.
+4. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Не считать Bubblewrap namespaces заменой этим мерам.
+5. Workspace quota остаётся выключенной до полного прохождения обязательной матрицы и отдельного разрешения владельца.
+
+## Следующий шаг
+
+Проверить оставшиеся cross-actor service-exit/reconciliation race cases по фактическим тестам и контрактам, выбрать один конкретный непокрытый переход и закрыть его через RED → GREEN → exact-HEAD CI. Не начинать vendor-specific CLI launcher без зафиксированного выбора и security review.
+
+## Источник истины
+
+- PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13
+- Branch: `feat/linux-bwrap-runner-integration`
+- HEAD контрольной точки: `9d229e967b13d08d8d91569245e9478dbc2bf2ce`
+- Validate standard: run `47807979157` — SUCCESS.
+- Linux sandbox probe: run `47807979221` — SUCCESS.
+
+Перед каждым новым этапом заново сверяйте branch, PR, HEAD, changed files и CI. Нижележащая историческая часть документа — журнал решений, а не актуальная контрольная точка.
 
 ## Candidate adapter foundation — 2026-12-06
 
