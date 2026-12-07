@@ -54,9 +54,10 @@ class RecoveryOrchestratorProcessCrashTests(unittest.TestCase):
                     os.fsync(stream.fileno())
 
                 journal = json.loads(journal_path.read_text(encoding="utf-8"))
-                journal["state"] = _NEXT[name]
-                journal["revision"] += 1
-                self._write_journal(journal_path, journal)
+                if not (name == "cleanup" and journal["state"] == "complete"):
+                    journal["state"] = _NEXT[name]
+                    journal["revision"] += 1
+                    self._write_journal(journal_path, journal)
 
                 # The durable transition has happened, but the actor has not
                 # returned to the orchestrator. This models abrupt process death
@@ -113,7 +114,7 @@ class RecoveryOrchestratorProcessCrashTests(unittest.TestCase):
                     result = orchestrator.recover_workspace_to_completion(
                         root, "run-crash", **self._actors(root, None)
                     )
-                    calls = calls_path = (root / "calls.log").read_text(
+                    calls = (root / "calls.log").read_text(
                         encoding="utf-8"
                     ).splitlines()
                     expected = list(_NEXT)
