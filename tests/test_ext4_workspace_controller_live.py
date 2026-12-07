@@ -4,6 +4,7 @@ Runs the production controller against a real ext4 image, loop device, mount,
 and systemd watchdog lease. The watchdog must unmount the exact recorded mount
 while preserving the backing image and its contents.
 """
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -85,6 +86,29 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         marker_text = "controller-created data survives watchdog expiry\n"
         marker = workspace / "controller-live-marker.txt"
         marker.write_text(marker_text, encoding="utf-8")
+
+        # Exhaust the image's inode table while leaving data blocks available.
+        # Recovery must still snapshot, restore, and preserve the workspace.
+        inode_dir = workspace / "inode-pressure"
+        inode_dir.mkdir()
+        inode_files = []
+        exhausted_name = None
+        for index in range(2048):
+            candidate = inode_dir / f"entry-{index:04d}"
+            try:
+                candidate.touch()
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                exhausted_name = candidate
+                break
+            inode_files.append(candidate)
+        self.assertTrue(inode_files, "the ext4 image did not allocate any test inodes")
+        self.assertIsNotNone(exhausted_name, "the configured inode ceiling was not reached")
+        self.assertFalse(exhausted_name.exists())
+        inode_stats = os.statvfs(inode_dir)
+        self.assertEqual(inode_stats.f_favail, 0)
+        self.assertGreater(inode_stats.f_bavail, 0)
 
         lease = journal["identity"]["lease"]
         token = journal["run_token"]
@@ -205,6 +229,9 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             (workspace / "controller-live-marker.txt").read_text(encoding="utf-8"),
             marker_text,
         )
+        restored_inode_files = list((workspace / "inode-pressure").iterdir())
+        self.assertEqual(len(restored_inode_files), len(inode_files))
+        self.assertTrue(all(path.is_file() for path in restored_inode_files))
         displaced = recovery_restore_publish._displaced_path(str(workspace), run_id)
         self.assertTrue(displaced.is_dir())
         self.assertEqual(list(displaced.iterdir()), [])
