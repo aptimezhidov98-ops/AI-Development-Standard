@@ -49,7 +49,7 @@ class RecoveryOrchestratorProcessCrashTests(unittest.TestCase):
             def invoke(state_dir, run_id):
                 self.assertEqual(run_id, "run-crash")
                 with calls_path.open("a", encoding="utf-8") as stream:
-                    stream.write(name + "\\n")
+                    stream.write(name + "\n")
                     stream.flush()
                     os.fsync(stream.fileno())
 
