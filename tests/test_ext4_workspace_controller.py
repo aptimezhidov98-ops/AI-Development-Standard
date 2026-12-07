@@ -592,6 +592,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             "deferred": True,
             "service_active": True,
             "workspace_ready": False,
+            "recovery_required": False,
         }
         with mock.patch.object(
             controller, "recover_interrupted_watchdog_expiry",
@@ -749,6 +750,8 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
             "state": "recovery_required",
             "recovery_required": True,
             "workspace_ready": False,
+            "remount_authorized": False,
+            "inspection_skipped": "schema_v8_required",
         }
 
         with (
