@@ -323,6 +323,109 @@ class RecoveryRemountTests(unittest.TestCase):
             "recovery_mount_intent",
         )
 
+    @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX fork semantics")
+    def test_process_exit_after_mount_observation_before_journalization_blocks_retry(self):
+        marker = self.root / "observed-live-recovery-mount"
+        dependencies, _, _, _, _ = self.dependencies()
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                child_dependencies = dict(dependencies)
+                child_dependencies["mount_operation"] = (
+                    lambda source, target_fd: marker.write_text(source, encoding="utf-8")
+                )
+                loop_checks = {"count": 0}
+                original_loop_verifier = child_dependencies["loop_verifier"]
+
+                def verify_loop_then_die(attachment, expected):
+                    loop_checks["count"] += 1
+                    observed = original_loop_verifier(attachment, expected)
+                    if loop_checks["count"] == 2:
+                        os._exit(97)
+                    return observed
+
+                child_dependencies["loop_verifier"] = verify_loop_then_die
+                recovery_remount.remount_recovery_workspace(
+                    self.state_dir, self.run_id, **child_dependencies
+                )
+            except BaseException:
+                os._exit(98)
+            os._exit(99)
+
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), 97)
+        self.assertEqual(marker.read_text(encoding="utf-8"), self.loop_identity["path"])
+        self.assertEqual(
+            helper.read_journal(self.state_dir, self.run_id)["state"],
+            "recovery_mount_intent",
+        )
+
+        loop_opener = mock.Mock(
+            side_effect=AssertionError("loop must not be opened while the target is occupied")
+        )
+
+        def observe_existing_target(path, device, inode):
+            if marker.exists():
+                raise ValueError("unexpected mount at workspace target")
+            return {"mount_namespace_device": device, "mount_namespace_inode": inode}
+
+        retry, _, mount_calls, _, _ = self.dependencies(
+            loop_opener=loop_opener,
+            mount_absence_verifier=observe_existing_target,
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected mount"):
+            recovery_remount.remount_recovery_workspace(
+                self.state_dir, self.run_id, **retry
+            )
+        loop_opener.assert_not_called()
+        self.assertEqual(mount_calls, [])
+        self.assertEqual(
+            helper.read_journal(self.state_dir, self.run_id)["state"],
+            "recovery_mount_intent",
+        )
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX fork semantics")
+    def test_process_exit_after_generation_journalization_keeps_verified_mounted_state(self):
+        dependencies, _, _, _, _ = self.dependencies()
+        original_record = helper.LifecycleSession.record_recovery_mount
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                def record_then_die(session, observation):
+                    result = original_record(session, observation)
+                    os._exit(100)
+                    return result
+
+                with mock.patch.object(
+                    helper.LifecycleSession,
+                    "record_recovery_mount",
+                    new=record_then_die,
+                ):
+                    recovery_remount.remount_recovery_workspace(
+                        self.state_dir, self.run_id, **dependencies
+                    )
+            except BaseException:
+                os._exit(101)
+            os._exit(102)
+
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), 100)
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "recovery_mounted")
+        self.assertEqual(journal["identity"]["current_mount"], 2)
+        self.assertEqual(len(journal["identity"]["mount_history"]), 2)
+
+        retry, _, mount_calls, _, _ = self.dependencies()
+        with self.assertRaisesRegex(ValueError, "not at a retryable recovery remount boundary"):
+            recovery_remount.remount_recovery_workspace(
+                self.state_dir, self.run_id, **retry
+            )
+        self.assertEqual(mount_calls, [])
+
     def test_active_candidate_scope_prevents_mount(self):
         candidate = {
             "scope_unit": "unused",
