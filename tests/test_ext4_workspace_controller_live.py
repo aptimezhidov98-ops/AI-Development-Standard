@@ -68,17 +68,65 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         image = image_parent / f"{run_id}.img"
         workspace.mkdir(mode=0o700)
 
-        prepared = ext4_workspace_controller.prepare_ext4_workspace(
-            state_dir,
-            run_id,
-            workspace,
-            image,
-            64 * 1024 * 1024,
-            1024,
-            watchdog_delay_seconds=60,
-            watchdog_executable="/usr/bin/python3",
-            watchdog_script=script,
+        # Crash a real controller process after the kernel mount and its
+        # independent namespace observation, but before generation one is
+        # durably appended to the journal. The retry below must adopt that
+        # exact mount rather than stack another mount or allocate a new loop.
+        crash_exit = 86
+        pid = os.fork()
+        if pid == 0:
+            try:
+                def die_before_mount_journalization(session, observation):
+                    os._exit(crash_exit)
+
+                helper.LifecycleSession.record_initial_mount = (
+                    die_before_mount_journalization
+                )
+                ext4_workspace_controller.prepare_ext4_workspace(
+                    state_dir,
+                    run_id,
+                    workspace,
+                    image,
+                    64 * 1024 * 1024,
+                    1024,
+                    watchdog_delay_seconds=60,
+                    watchdog_executable="/usr/bin/python3",
+                    watchdog_script=script,
+                )
+            except BaseException:
+                os._exit(99)
+            os._exit(0)
+
+        _, child_status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(child_status))
+        self.assertEqual(os.WEXITSTATUS(child_status), crash_exit)
+        interrupted = helper.read_journal(state_dir, run_id)
+        self.assertEqual(interrupted["state"], "mount_intent")
+        self.assertEqual(interrupted["identity"]["current_mount"], None)
+        self.assertEqual(interrupted["identity"]["mount_history"], [])
+
+        original_reconciler = (
+            ext4_workspace_controller.mount_intent_recovery
+            .reconcile_initial_mount_intent
         )
+        with mock.patch.object(
+            ext4_workspace_controller.mount_intent_recovery,
+            "reconcile_initial_mount_intent",
+            wraps=original_reconciler,
+        ) as mount_recovery:
+            prepared = ext4_workspace_controller.prepare_ext4_workspace(
+                state_dir,
+                run_id,
+                workspace,
+                image,
+                64 * 1024 * 1024,
+                1024,
+                watchdog_delay_seconds=60,
+                watchdog_executable="/usr/bin/python3",
+                watchdog_script=script,
+            )
+        mount_recovery.assert_called_once()
+        self.assertTrue(mount_recovery.return_value["adopted_existing_mount"])
         self.assertEqual(prepared["state"], "lease_armed")
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["schema_version"], 8)
