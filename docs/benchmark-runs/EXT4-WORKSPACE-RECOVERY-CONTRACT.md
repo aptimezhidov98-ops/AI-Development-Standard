@@ -1,6 +1,6 @@
 # Generation-aware ext4 workspace recovery contract
 
-**Status:** staged implementation; not a production-readiness claim. Schema v8, initial mount-intent recovery, watchdog expiry, external watchdog-expiry reconciliation, timer-only quiescence, controller recovery routing, and cleanup-witness lifecycle are implemented and covered by unit/live CI. Recovery inspection/remount, freeze/snapshot/restore integration, and the complete lifecycle crash-injection matrix remain unfinished.
+**Status:** staged implementation; not a production-readiness claim. Schema v8, initial mount-intent recovery, watchdog expiry, external watchdog-expiry reconciliation, timer-only quiescence, controller recovery routing, schema-v8 recovery inspection, and cleanup-witness lifecycle are implemented and covered by unit/live CI. Recovery remount is still a staged component; freeze/snapshot/restore integration and the complete lifecycle crash-injection matrix remain unfinished.
 **Current journal contracts:** [schema v6](CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](CANDIDATE-JOURNAL-SCHEMA-V7.md), and [schema v8](CANDIDATE-JOURNAL-SCHEMA-V8.md). Older v4/v5 references in this document are retained as design history, not as the current journal specification.
 **Scope:** Linux ext4 loop-backed benchmark workspace on the existing PR #13 branch. Windows backend, macOS, and production workspace quota enablement are outside this change.
 
@@ -549,9 +549,9 @@ The actor reads `/proc/thread-self/mountinfo` only after proving the current nam
 Workspace quotas remain disabled. PR #13 remains Draft and unmerged; `main` is unchanged.
 
 
-### External watchdog-expiry reconciliation and controller checkpoint — 2026-12-07
+### External watchdog-expiry, controller routing, and inspection checkpoint — 2026-12-07
 
-**Implementation:** `scripts/watchdog_recovery.py::reconcile_interrupted_watchdog_expiry()` resumes interrupted watchdog cleanup from its durable journal boundary. It validates the exact run-derived systemd lease identity and schema-v7/v8 journal before any cleanup. The controller supplies the exact executable and argv derived from its validated watchdog configuration and journal run token.
+**Implementation:** `scripts/watchdog_recovery.py::reconcile_interrupted_watchdog_expiry()` resumes interrupted watchdog cleanup from its durable journal boundary. It validates the exact run-derived systemd lease identity and schema-v7/v8 journal before cleanup. The controller supplies the exact executable and argv derived from its validated watchdog configuration and journal run token.
 
 `systemd_lease.stop_watchdog_timer_for_external_recovery()` handles the orphaned timer safely:
 - if the exact service is active, it defers without stopping either unit;
@@ -560,15 +560,17 @@ Workspace quotas remain disabled. PR #13 remains Draft and unmerged; `main` is u
 - if systemd has already garbage-collected an inactive pair, it uses read-only post-exit verification;
 - ambiguous unit identity/load state or pending jobs fail closed.
 
-The external reconciler then resumes candidate-scope quiescence, exact-generation unmount, lease-stop intent, and the existing post-exit reconciler. It always ends at `recovery_required`, never at a success or workspace-ready state.
+The external reconciler resumes candidate-scope quiescence, exact-generation unmount, lease-stop intent, and the existing post-exit reconciler. It never treats `recovery_required` as workspace-ready.
 
-The controller entry point `recover_interrupted_watchdog_expiry()` acquires the global workspace-ownership lock before the per-run lifecycle lock and supplies the exact watchdog command identity. `prepare_ext4_workspace()` now detects watchdog lifecycle states and routes them through this recovery entry point. If the service is active, it raises `WorkspaceRecoveryDeferred`; after cleanup reaches `recovery_required`, it raises `WorkspaceRecoveryRequired`. Neither outcome returns a prepared workspace.
+**Controller handoff:** `recover_interrupted_watchdog_expiry()` acquires the global workspace-ownership lock before the per-run lifecycle lock. After the watchdog actor reaches `recovery_required`, it releases both locks before invoking the schema-v8 recovery-inspection actor, which acquires its own locks. Successful inspection records `recovery_inspected` and explicitly leaves `remount_authorized=false`. Schema-v7 journals remain at `recovery_required` because the inspection actor requires schema v8.
+
+`prepare_ext4_workspace()` routes watchdog states through this recovery path. It raises `WorkspaceRecoveryDeferred` while the service is active and `WorkspaceRecoveryRequired` after cleanup/inspection. It also retries `recovery_inspection_intent` after a crash and refuses to treat `recovery_inspected`, `recovery_mount_intent`, or `recovery_mounted` as a prepared workspace. The recovery-remount actor is **not automatically invoked**: remount is held until write-freeze, snapshot, and finalization orchestration can follow it safely.
 
 **Process-crash coverage:** `tests/test_watchdog_interrupted_expiry_crash.py` kills child processes with `os._exit()` while using the real journal and lifecycle lock. It covers the first systemd proof, candidate-stop intent, candidate quiescence side effect, candidate-stopped transition, unmount intent, unmount side effect before journalization, unmount journalization, lease-stop intent, lease-stopped transition, and the final `recovery_required` transition. Retry assertions verify durable state, idempotent continuation, and preservation of the non-success boundary. Systemd/candidate/unmount effects in this matrix are injected; the Linux workflow separately verifies the real successful integration path.
 
-**Verification on exact code HEAD `575d91c57ee9346148353569228f5b951860568d`:**
-- Validate standard [#47793679687](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47793679687) — SUCCESS; **596 tests passed, 10 skipped**.
+**Verification on exact code HEAD `f07475d73be11ae2e0ee469da3f3b1498b9a85c7`:**
+- Validate standard [#47795740001](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47795740001) — SUCCESS; **600 tests passed, 10 skipped**.
 - Windows finalization fail-closed job — SUCCESS.
-- Linux sandbox probe [#47793679891](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47793679891) — SUCCESS, including live systemd, loop-device, ext4 workspace controller, watchdog expiry, and durable workspace cleanup probes.
+- Linux sandbox probe [#47795739892](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47795739892) — SUCCESS, including live systemd, loop-device, ext4 workspace controller, watchdog expiry, and durable workspace cleanup probes.
 
-**Still unfinished:** recovery inspection/remount orchestration after `recovery_required`; write freeze, durable snapshot, restore/publication, and complete cleanup integration; full lifecycle crash matrix. Workspace quotas remain disabled. PR #13 remains Draft/unmerged; `main` is unchanged.
+**Still unfinished:** recovery-remount integration; write freeze, durable snapshot, restore/publication, and complete cleanup integration; full lifecycle crash matrix. Workspace quotas remain disabled. PR #13 remains Draft/unmerged; `main` is unchanged.
