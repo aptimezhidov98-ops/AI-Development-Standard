@@ -375,5 +375,82 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             self.assertEqual(session.read(), before)
 
 
+    def test_external_reconciler_uses_timer_only_stop_when_command_identity_is_supplied(self):
+        self._advance_to_watchdog_expiry_intent()
+        stopped = {
+            "stopped": True, "service_active": False,
+            "timer_stop_performed": True, "pending_jobs": [],
+        }
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with (
+                mock.patch.object(
+                    systemd_lease,
+                    "stop_watchdog_timer_for_external_recovery",
+                    return_value=stopped,
+                ) as stop_timer,
+                mock.patch.object(
+                    systemd_lease,
+                    "verify_watchdog_lease_stopped",
+                    return_value={"stopped": True, "pending_jobs": []},
+                ) as verify_stopped,
+            ):
+                result = watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                    session,
+                    expected_executable=EXECUTABLE,
+                    expected_argv=ARGV,
+                    unmount_actor=self._record_external_unmount,
+                )
+        self.assertEqual(result["state"], "recovery_required")
+        stop_timer.assert_called_once_with(
+            journal.read_journal(self.state_dir, RUN_ID)["identity"]["lease"],
+            RUN_ID,
+            TOKEN,
+            EXECUTABLE,
+            ARGV,
+            runner=subprocess.run,
+        )
+        self.assertEqual(verify_stopped.call_count, 2)
+
+    def test_external_reconciler_defers_without_journal_changes_while_service_is_active(self):
+        self._advance_to_watchdog_expiry_intent()
+        before = journal.read_journal(self.state_dir, RUN_ID)
+        active = {
+            "stopped": False, "service_active": True,
+            "timer_stop_performed": False,
+        }
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with (
+                mock.patch.object(
+                    systemd_lease,
+                    "stop_watchdog_timer_for_external_recovery",
+                    return_value=active,
+                ) as stop_timer,
+                mock.patch.object(
+                    systemd_lease, "verify_watchdog_lease_stopped"
+                ) as verify_stopped,
+            ):
+                result = watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                    session,
+                    expected_executable=EXECUTABLE,
+                    expected_argv=ARGV,
+                    unmount_actor=self._record_external_unmount,
+                )
+            self.assertEqual(session.read(), before)
+        self.assertTrue(result["deferred"])
+        self.assertTrue(result["service_active"])
+        self.assertFalse(result["recovery_required"])
+        stop_timer.assert_called_once()
+        verify_stopped.assert_not_called()
+
+    def test_external_reconciler_requires_expected_executable_and_argv_together(self):
+        self._advance_to_watchdog_expiry_intent()
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with self.assertRaisesRegex(ValueError, "must be provided together"):
+                watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                    session, expected_executable=EXECUTABLE
+                )
+
+
+
 if __name__ == "__main__":
     unittest.main()
