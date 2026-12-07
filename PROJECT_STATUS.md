@@ -7,11 +7,11 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`.
-- Текущий HEAD: `d43de8f739bcb3f2e5bff0ffc3dbfa6e1741a5fe`.
-- Последний коммит: `test: assert process-local recovery completion stages`; изменён только `tests/test_ext4_workspace_controller_live.py`.
-- Validate standard #1251 (run `47813418860`): **SUCCESS**; оба job, включая документационную проверку и Windows finalization fail-closed, завершились успешно.
-- Probe Linux benchmark sandbox #1176 (run `47813418873`): **SUCCESS**; privileged Ubuntu 24.04 live jobs завершились успешно.
-- В live job подтверждён запуск `test_controller_prepares_real_ext4_and_watchdog_preserves_image`; тест проходит production recovery actor chain с process-death/re-entry handoffs, а также завершается проверкой terminal cleanup. Отдельные ext4 loop, systemd lease и candidate-scope probes также прошли.
+- Текущий HEAD: `22bd187d503adbf137c0b01ab873a14dfaac79df`.
+- Последний коммит: `docs: record verified recovery crash re-entry CI`; изменён только `PROJECT_STATUS.md`.
+- На предыдущем кодовом HEAD `d43de8f739bcb3f2e5bff0ffc3dbfa6e1741a5fe` Validate standard #1251 (run `47813418860`) и Linux sandbox probe #1176 (run `47813418873`) завершились **SUCCESS**.
+- В Linux live job прошёл `test_controller_prepares_real_ext4_and_watchdog_preserves_image`: production recovery actor chain, process-death/re-entry handoffs и terminal cleanup. Отдельные ext4 loop, systemd lease и candidate-scope probes также прошли.
+- Для документационного HEAD `22bd187d503adbf137c0b01ab873a14dfaac79df` запущены новые проверки: Validate standard #1252 (run `47824024234`) — QUEUED; Linux sandbox probe #1177 (run `47824024192`) — IN_PROGRESS. Не считать текущий HEAD полностью проверенным до их завершения.
 - Известное ограничение подтверждено повторно: hosted systemd manager отвергает `TemporaryFileSystem` scope property. Это не ошибка workflow; workspace disk quota по-прежнему не реализована и не включена.
 - PR не объединён; release/deploy не выполнялись; `main` не изменялась.
 
@@ -51,9 +51,9 @@
 
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13
 - Branch: `feat/linux-bwrap-runner-integration`
-- HEAD: `d43de8f739bcb3f2e5bff0ffc3dbfa6e1741a5fe`
-- Validate standard: run `47813418860` — SUCCESS.
-- Linux sandbox probe: run `47813418873` — SUCCESS.
+- HEAD: `22bd187d503adbf137c0b01ab873a14dfaac79df`
+- Validate standard: run `47824024234` — QUEUED at checkpoint update.
+- Linux sandbox probe: run `47824024192` — IN_PROGRESS at checkpoint update.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, changed files и CI. Нижележащая историческая часть документа — журнал решений, а не актуальная контрольная точка.
 
