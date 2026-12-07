@@ -304,6 +304,36 @@ class RecoveryUnmountDetachTests(unittest.TestCase):
         self.assertEqual(self.session.journal["state"], "recovery_snapshot_verified")
         self.assertNotIn("exact-unmount", self.events)
 
+    def test_snapshot_content_corruption_blocks_before_unmount_and_detach(self):
+        snapshot_file = self.snapshot_path / "marker.txt"
+        snapshot_file.write_text("tampered recovery payload", encoding="utf-8")
+        dependencies, _ = self.dependencies()
+
+        with self.assertRaisesRegex(ValueError, "snapshot verification failed"):
+            actor.unmount_and_detach_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_verified")
+        self.assertNotIn("exact-unmount", self.events)
+        self.assertNotIn("loop-detach", self.events)
+        self.assertEqual(snapshot_file.read_text(encoding="utf-8"), "tampered recovery payload")
+
+    def test_truncated_snapshot_file_blocks_before_unmount_and_detach(self):
+        snapshot_file = self.snapshot_path / "marker.txt"
+        snapshot_file.write_bytes(b"")
+        dependencies, _ = self.dependencies()
+
+        with self.assertRaisesRegex(ValueError, "snapshot verification failed"):
+            actor.unmount_and_detach_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_verified")
+        self.assertNotIn("exact-unmount", self.events)
+        self.assertNotIn("loop-detach", self.events)
+        self.assertEqual(snapshot_file.read_bytes(), b"")
+
     def test_watchdog_must_be_quiescent_before_unmount(self):
         dependencies, _ = self.dependencies(
             lease_verifier=lambda *args, **kwargs: {
