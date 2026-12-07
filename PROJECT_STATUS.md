@@ -297,3 +297,20 @@
 **Граница этапа:** это recovery только для начальной границы создания образа. Существующий образ без записанной inode identity намеренно остаётся неоднозначным и требует отдельного безопасного решения; автоматическое adoption/deletion запрещено. Повторное продолжение более поздних initial states (`image_created`, `filesystem_format_intent`, `loop_attach_intent`, `mount_intent`, `lease_arm_intent`) ещё не реализовано и должно разбираться отдельно с проверкой соответствующего kernel/systemd side effect.
 
 Следующий шаг: спроектировать и протестировать восстановление из `filesystem_format_intent` и `loop_attach_intent`, особенно поиск и доказательство exact backing-image loop binding после аварии до записи loop identity. Не выделять новый loop device, пока прежний не исключён или не подтверждён.
+
+
+## Initial ext4 filesystem-format recovery boundary — 2026-12-07
+
+На PR code HEAD `7c49c57a8414e70cced92387fed79e0b4e64e999` подтверждён recovery после реального успешного `mkfs.ext4`, когда процесс завершился до durable journal transition.
+
+Подтверждено privileged live-тестами `tests/test_ext4_workspace_controller_live.py`:
+- `test_recovers_real_ext4_format_after_process_death_before_journal_write`: дочерний процесс выполнил реальный `mkfs.ext4` и завершился до записи `filesystem_formatted`; recovery распознал существующую ext4 filesystem, продвинул journal из `filesystem_format_intent` и не вызвал повторное форматирование.
+- `test_invalid_real_ext4_format_intent_fails_closed_without_reformatting`: невалидный/неформатированный образ не был принят; recovery отказал fail-closed, не вызвал `format_image`, сохранил image identity и исходный journal.
+- Весь live-набор production ext4 workspace controller: 5 tests, 63.388 seconds, SUCCESS.
+
+Проверки на точном HEAD:
+- Validate standard run `47835182508` — SUCCESS; документационная валидация, installer/benchmark assets, consumer-project acceptance/unit tests и Windows finalization checks SUCCESS.
+- Linux sandbox probe run `47835182358` — SUCCESS; production ext4 workspace controller live step SUCCESS. Полный общий unit-test suite в Linux workflow штатно пропущен; live-набор контроллера был отдельно выполнен и завершился SUCCESS.
+- PR #13 остаётся open/Draft, base `main`; 152 изменённых файла. Merge не выполнялся.
+
+**Граница этапа:** восстановление после подтверждённого завершения `mkfs.ext4` покрыто. Следующая незавершённая граница — безопасное восстановление после фактического loop attachment до durable journal transition (`loop_attach_intent`); ранее добавленные live-тесты этой границы должны оставаться регрессионной защитой. После неё требуется отдельно проверять mount-intent recovery и последующие initial states. Workspace quota остаётся выключенной.
