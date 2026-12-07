@@ -871,7 +871,11 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
 
         with (
             mock.patch.object(
-                controller.helper, "read_journal", return_value=self.journal
+                controller.helper, "read_journal",
+                side_effect=[self.journal, {
+                    "schema_version": 8, "run_id": self.run_id,
+                    "state": "recovery_inspected",
+                }],
             ),
             mock.patch.object(
                 controller, "recover_interrupted_watchdog_expiry",
