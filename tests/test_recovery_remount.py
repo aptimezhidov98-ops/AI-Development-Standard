@@ -1,5 +1,6 @@
 """Tests for fail-closed schema-v8 recovery remounting."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -232,6 +233,95 @@ class RecoveryRemountTests(unittest.TestCase):
         self.assertEqual(journal["state"], "recovery_mount_intent")
         self.assertIsNone(journal["identity"]["current_mount"])
         self.assertEqual(len(journal["identity"]["mount_history"]), 1)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX fork semantics")
+    def test_process_exit_after_recovery_mount_intent_before_side_effect_retries(self):
+        dependencies, _, _, _, _ = self.dependencies()
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                def intent_then_die(source, target_fd):
+                    os._exit(91)
+
+                child_dependencies = dict(dependencies)
+                child_dependencies["mount_operation"] = intent_then_die
+                recovery_remount.remount_recovery_workspace(
+                    self.state_dir, self.run_id, **child_dependencies
+                )
+            except BaseException:
+                os._exit(92)
+            os._exit(93)
+
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), 91)
+        self.assertEqual(
+            helper.read_journal(self.state_dir, self.run_id)["state"],
+            "recovery_mount_intent",
+        )
+
+        retry, _, mount_calls, _, _ = self.dependencies()
+        result = recovery_remount.remount_recovery_workspace(
+            self.state_dir, self.run_id, **retry
+        )
+        self.assertEqual(result["state"], "recovery_mounted")
+        self.assertEqual(result["generation"], 2)
+        self.assertEqual(mount_calls, [(self.loop_identity["path"], 101)])
+
+    @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX fork semantics")
+    def test_process_exit_after_mount_side_effect_never_stacks_a_second_mount(self):
+        marker = self.root / "simulated-live-recovery-mount"
+        dependencies, _, _, _, _ = self.dependencies()
+
+        pid = os.fork()
+        if pid == 0:
+            try:
+                def mount_then_die(source, target_fd):
+                    marker.write_text(source, encoding="utf-8")
+                    os._exit(94)
+
+                child_dependencies = dict(dependencies)
+                child_dependencies["mount_operation"] = mount_then_die
+                recovery_remount.remount_recovery_workspace(
+                    self.state_dir, self.run_id, **child_dependencies
+                )
+            except BaseException:
+                os._exit(95)
+            os._exit(96)
+
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status))
+        self.assertEqual(os.WEXITSTATUS(status), 94)
+        self.assertEqual(marker.read_text(encoding="utf-8"), self.loop_identity["path"])
+        self.assertEqual(
+            helper.read_journal(self.state_dir, self.run_id)["state"],
+            "recovery_mount_intent",
+        )
+
+        loop_opener = mock.Mock(
+            side_effect=AssertionError("loop must not be opened while the target is occupied")
+        )
+
+        def observe_existing_target(path, device, inode):
+            if marker.exists():
+                raise ValueError("unexpected mount at workspace target")
+            return {"mount_namespace_device": device, "mount_namespace_inode": inode}
+
+        retry, _, mount_calls, _, _ = self.dependencies(
+            loop_opener=loop_opener,
+            mount_absence_verifier=observe_existing_target,
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected mount"):
+            recovery_remount.remount_recovery_workspace(
+                self.state_dir, self.run_id, **retry
+            )
+        loop_opener.assert_not_called()
+        self.assertEqual(mount_calls, [])
+        self.assertEqual(
+            helper.read_journal(self.state_dir, self.run_id)["state"],
+            "recovery_mount_intent",
+        )
 
     def test_active_candidate_scope_prevents_mount(self):
         candidate = {
