@@ -1,6 +1,6 @@
 # Generation-aware ext4 workspace recovery contract
 
-**Status:** staged implementation; not a production-readiness claim. Schema v8, the read-only recovery inspection actor, and the recovery remount actor are implemented and covered by unit CI. Live end-to-end recovery, production runner integration, freeze/snapshot/restore orchestration, and the complete crash-injection matrix remain unfinished.  
+**Status:** staged implementation; not a production-readiness claim. Schema v8, initial mount-intent recovery, watchdog expiry, external watchdog-expiry reconciliation, and cleanup-witness lifecycle are implemented and covered by unit/live CI. Recovery inspection/remount actors remain staged components; full live end-to-end recovery, controller-owned prepare/finalize orchestration, freeze/snapshot/restore integration, and the complete lifecycle crash-injection matrix remain unfinished.  
 **Current journal contracts:** [schema v6](CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](CANDIDATE-JOURNAL-SCHEMA-V7.md), and [schema v8](CANDIDATE-JOURNAL-SCHEMA-V8.md). Older v4/v5 references in this document are retained as design history, not as the current journal specification.
 **Scope:** Linux ext4 loop-backed benchmark workspace on the existing PR #13 branch. Windows backend, macOS, and production workspace quota enablement are outside this change.
 
@@ -547,3 +547,21 @@ The actor reads `/proc/thread-self/mountinfo` only after proving the current nam
 **Remaining cleanup boundary:** the cleanup actor still needs to validate the durable witness specifically against `mount_history[0]` (generation 1), even when later recovery mount generations exist, and remove the witness only after the displaced directory, backing image, and recovery manifest have been durably removed. The current cleanup actor's latest-generation mount-absence check remains separate from this generation-one witness check. Do not remove the witness in any earlier recovery stage.
 
 Workspace quotas remain disabled. PR #13 remains Draft and unmerged; `main` is unchanged.
+
+
+### External watchdog-expiry reconciliation and process-crash checkpoint — 2026-12-07
+
+**Implementation:** `scripts/watchdog_recovery.py::reconcile_interrupted_watchdog_expiry()` now resumes an interrupted watchdog cleanup from its durable journal boundary. It validates the exact run-derived systemd lease identity and schema-v7/v8 journal, requires the timer and service to be inactive/dead with no pending jobs, and then resumes candidate-scope quiescence, exact-generation unmount, lease-stop intent, and the existing post-exit reconciler. It always ends at `recovery_required`, never at a success or workspace-ready state.
+
+The controller exposes `recover_interrupted_watchdog_expiry()`, which acquires the global workspace-ownership lock before the per-run lifecycle lock. This is an explicit recovery entry point; it is **not yet automatically invoked** by `prepare_ext4_workspace()` for watchdog-recovery states.
+
+**Fail-closed boundary:** if the exact watchdog timer or service is still active, or systemd reports a pending job, recovery refuses to advance and leaves the journal unchanged. The external actor does not stop or restart systemd units. In particular, automatic exact-timer stopping when the service is inactive is still a separate implementation task; an active service invocation must never be stopped by this recovery path.
+
+**Process-crash coverage:** `tests/test_watchdog_interrupted_expiry_crash.py` now kills child processes with `os._exit()` while using the real journal and lifecycle lock. It covers the first systemd proof, candidate-stop intent, candidate quiescence side effect, candidate-stopped transition, unmount intent, unmount side effect before journalization, unmount journalization, lease-stop intent, lease-stopped transition, and the final `recovery_required` transition. Retry assertions verify durable state, idempotent continuation, and preservation of the non-success boundary. The injected systemd/candidate/unmount effects are not represented as real kernel/systemd crash tests; the Linux live workflow separately verifies the successful production integration path.
+
+**Verification on exact PR HEAD `2e909fb953ea739cad617f7e30ed1675bfe49f8d`:**
+- Validate standard [#47790454102](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47790454102) — SUCCESS; **581 tests passed, 10 skipped**.
+- Windows finalization fail-closed job — SUCCESS.
+- Linux sandbox probe [#47790454438](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47790454438) — SUCCESS, including live systemd, loop-device, ext4 workspace controller, watchdog expiry, and durable workspace cleanup probes.
+
+**Still unfinished:** automatic invocation from the controller's normal recovery flow; safe exact-timer stopping when the service is independently confirmed inactive; recovery inspection/remount orchestration after `recovery_required`; write freeze, durable snapshot, restore/publication and complete cleanup integration; full lifecycle crash matrix. Workspace quotas remain disabled. PR #13 remains Draft/unmerged; `main` is unchanged.
