@@ -144,11 +144,16 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
                         os._exit(90)
                     return result
 
+                def proof(*args, **kwargs):
+                    if point == "after:first-systemd-proof":
+                        os._exit(94)
+                    return self._stopped_proof(*args, **kwargs)
+
                 with helper.lifecycle_session(self.state_dir, self.run_id) as session:
                     with (
                         mock.patch.object(
                             systemd_lease, "verify_watchdog_lease_stopped",
-                            side_effect=self._stopped_proof,
+                            side_effect=proof,
                         ),
                         mock.patch.object(
                             watchdog_recovery, "_transition_verified",
@@ -177,14 +182,13 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
             os._exit(0)
         _, status = os.waitpid(pid, 0)
         self.assertTrue(os.WIFEXITED(status))
-        self.assertEqual(os.WEXITSTATUS(status), 90 if point.startswith("after:") and point not in {
-            "after:unmount-side-effect", "after:watchdog_unmounted",
-            "after:candidate-quiesce",
-        } else {
+        expected_exit = {
             "after:unmount-side-effect": 92,
             "after:watchdog_unmounted": 93,
             "after:candidate-quiesce": 91,
-        }[point])
+            "after:first-systemd-proof": 94,
+        }.get(point, 90)
+        self.assertEqual(os.WEXITSTATUS(status), expected_exit)
 
     def _resume(self, *, candidate=False):
         with helper.lifecycle_session(self.state_dir, self.run_id) as session:
@@ -207,6 +211,11 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
             self.assertTrue(result["recovery_required"])
             self.assertIsNone(session.read()["identity"]["current_mount"])
             return session.read()
+
+    def test_crash_after_initial_systemd_proof_retries_from_expiry_intent(self):
+        self._crash_child("after:first-systemd-proof")
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "watchdog_expiry_intent")
+        self.assertEqual(self._resume()["state"], "recovery_required")
 
     def test_crash_after_unmount_intent_transition_resumes(self):
         self._crash_child("after:watchdog_unmount_intent")
@@ -240,6 +249,20 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
         self.assertEqual(before["state"], "recovery_required")
         after = self._resume()
         self.assertEqual(after, before)
+
+    def test_crash_after_candidate_stop_intent_transition_resumes(self):
+        (self.state_dir / f"{self.run_id}.json").unlink()
+        self._create_expiry_intent(candidate=True)
+        self._crash_child("after:watchdog_candidate_stop_intent", candidate=True)
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "watchdog_candidate_stop_intent")
+        self.assertEqual(self._resume(candidate=True)["state"], "recovery_required")
+
+    def test_crash_after_candidate_stopped_transition_resumes(self):
+        (self.state_dir / f"{self.run_id}.json").unlink()
+        self._create_expiry_intent(candidate=True)
+        self._crash_child("after:watchdog_candidate_stopped", candidate=True)
+        self.assertEqual(helper.read_journal(self.state_dir, self.run_id)["state"], "watchdog_candidate_stopped")
+        self.assertEqual(self._resume(candidate=True)["state"], "recovery_required")
 
     def test_candidate_quiesce_side_effect_is_retryable_after_process_death(self):
         (self.state_dir / f"{self.run_id}.json").unlink()
