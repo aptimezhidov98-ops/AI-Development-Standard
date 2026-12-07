@@ -264,7 +264,7 @@ def prepare_ext4_workspace(
                         f"{report.get('status', 'inspection completed without a status')}"
                     )
                 raise
-        if state == "image_created":
+        if state in {"image_created", "filesystem_formatted"}:
             return record
         if state == "filesystem_format_intent":
             return helper.resume_initial_formatting(
