@@ -97,13 +97,17 @@ def reconcile_interrupted_watchdog_expiry(
     session, *, cgroup_root: Path = Path("/sys/fs/cgroup"),
     runner=subprocess.run, candidate_quiescer=None,
     candidate_inspector=None, unmount_actor=None,
+    expected_executable: str | None = None,
+    expected_argv: list[str] | None = None,
 ) -> dict:
     """Resume watchdog cleanup externally after its original process exits.
 
-    The exact journal-bound timer and service must already be inactive/dead
-    with no pending jobs. An active timer fails closed; this actor never stops
-    or restarts systemd units. Durable candidate and unmount intents are
-    resumed through the existing idempotent actors.
+    The exact journal-bound timer and service must be quiescent before any
+    candidate or workspace cleanup. When the controller supplies the exact
+    expected watchdog command, an orphaned timer may be stopped only after
+    independently verifying that its service is inactive. An active service
+    is never stopped; recovery is deferred so the in-service actor can finish.
+    Durable candidate and unmount intents are resumed through existing actors.
     """
     if (
         not isinstance(getattr(session, "_run_id", None), str)
@@ -131,12 +135,44 @@ def reconcile_interrupted_watchdog_expiry(
     if state not in states:
         raise ValueError("journal is not at an interrupted watchdog recovery boundary")
 
+    if (expected_executable is None) != (expected_argv is None):
+        raise ValueError("expected executable and argv must be provided together")
+
+    needs_service_quiescence = state not in {
+        "watchdog_lease_stopped", "recovery_required",
+    }
+    if needs_service_quiescence:
+        if expected_executable is not None:
+            quiescence = systemd_lease.stop_watchdog_timer_for_external_recovery(
+                lease,
+                run_id,
+                token,
+                expected_executable,
+                expected_argv,
+                runner=runner,
+            )
+            if quiescence.get("service_active"):
+                return {
+                    "state": state,
+                    "deferred": True,
+                    "service_active": True,
+                    "timer_stop_performed": bool(quiescence.get("timer_stop_performed")),
+                    "recovery_required": False,
+                    "workspace_ready": False,
+                }
+            if not quiescence.get("stopped"):
+                raise RuntimeError("external watchdog timer recovery did not prove quiescence")
+        else:
+            # Compatibility for direct actor callers: without a controller-
+            # supplied command identity, retain the previous read-only proof.
+            systemd_lease.verify_watchdog_lease_stopped(
+                lease, run_id, token, runner=runner
+            )
+
     before_service_exit = states - {
         "watchdog_lease_stop_intent", "watchdog_lease_stopped", "recovery_required"
     }
     if state in before_service_exit:
-        # A stopped service and stopped timer are required before continuing.
-        systemd_lease.verify_watchdog_lease_stopped(lease, run_id, token, runner=runner)
         workspace = identity.get("workspace")
         if not isinstance(workspace, dict) or not isinstance(workspace.get("path"), str):
             raise ValueError("interrupted watchdog workspace identity is missing")
