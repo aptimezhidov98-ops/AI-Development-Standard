@@ -834,7 +834,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
                 controller.helper, "read_journal", return_value=self.journal
             ),
             mock.patch.object(
-                controller, "recovery_orchestrator", create=True
+                controller.recovery_orchestrator, "recover_workspace_to_completion"
             ) as orchestrator,
             mock.patch.object(
                 controller, "recover_interrupted_watchdog_expiry"
@@ -880,9 +880,9 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
             mock.patch.object(
                 controller, "recover_interrupted_watchdog_expiry",
                 side_effect=watchdog_recovery,
-            ),
+            ) as watchdog,
             mock.patch.object(
-                controller, "recovery_orchestrator", create=True
+                controller.recovery_orchestrator, "recover_workspace_to_completion"
             ) as orchestrator,
         ):
             orchestrator.recover_workspace_to_completion.side_effect = orchestrate
@@ -895,7 +895,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
 
         self.assertEqual(result, self.completed)
         self.assertEqual(events, ["watchdog", "orchestrator"])
-        controller.recover_interrupted_watchdog_expiry.assert_called_once_with(
+        watchdog.assert_called_once_with(
             self.state_dir,
             self.run_id,
             watchdog_executable="/usr/bin/python3",
@@ -923,7 +923,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
                 return_value=deferred,
             ),
             mock.patch.object(
-                controller, "recovery_orchestrator", create=True
+                controller.recovery_orchestrator, "recover_workspace_to_completion"
             ) as orchestrator,
         ):
             with self.assertRaises(controller.WorkspaceRecoveryDeferred) as raised:
@@ -949,7 +949,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
                 return_value=blocked,
             ),
             mock.patch.object(
-                controller, "recovery_orchestrator", create=True
+                controller.recovery_orchestrator, "recover_workspace_to_completion"
             ) as orchestrator,
         ):
             with self.assertRaises(controller.WorkspaceRecoveryRequired) as raised:
@@ -965,7 +965,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
                 controller.helper, "read_journal", return_value=self.journal
             ),
             mock.patch.object(
-                controller, "recovery_orchestrator", create=True
+                controller.recovery_orchestrator, "recover_workspace_to_completion"
             ) as orchestrator,
         ):
             with self.assertRaisesRegex(ValueError, "not a recovery boundary"):
