@@ -7,10 +7,12 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`.
-- Проверенная база реализации: `4745526f0db268fab140f70747c542c43b9e6269`.
-- Validate standard run #1248 (`47809089516`): **SUCCESS**; 614 тестов пройдено, 10 штатно пропущено; documentation, benchmark, consumer-project и Windows finalization checks прошли.
-- Linux sandbox probe run #1173 (`47809089395`): **SUCCESS**; все 20 шагов завершены, включая live systemd, loop/ext4, production workspace controller, watchdog и durable-image cleanup.
-- Эти CI результаты относятся к точной базе реализации выше. Последующее изменение этого файла — документационное; его новый HEAD должен получить собственные проверки.
+- Текущий HEAD: `d43de8f739bcb3f2e5bff0ffc3dbfa6e1741a5fe`.
+- Последний коммит: `test: assert process-local recovery completion stages`; изменён только `tests/test_ext4_workspace_controller_live.py`.
+- Validate standard #1251 (run `47813418860`): **SUCCESS**; оба job, включая документационную проверку и Windows finalization fail-closed, завершились успешно.
+- Probe Linux benchmark sandbox #1176 (run `47813418873`): **SUCCESS**; privileged Ubuntu 24.04 live jobs завершились успешно.
+- В live job подтверждён запуск `test_controller_prepares_real_ext4_and_watchdog_preserves_image`; тест проходит production recovery actor chain с process-death/re-entry handoffs, а также завершается проверкой terminal cleanup. Отдельные ext4 loop, systemd lease и candidate-scope probes также прошли.
+- Известное ограничение подтверждено повторно: hosted systemd manager отвергает `TemporaryFileSystem` scope property. Это не ошибка workflow; workspace disk quota по-прежнему не реализована и не включена.
 - PR не объединён; release/deploy не выполнялись; `main` не изменялась.
 
 ## Цель и неизменяемые ограничения
@@ -23,22 +25,19 @@
 - Не объявлять компонент готовым на основании документации или unit-тестов, если live integration и соответствующая проверка не выполнены.
 - Workspace quota остаётся выключенной; production readiness не заявляется.
 
-## Подтверждённая реализация на проверенной базе
+## Подтверждённая реализация на текущем HEAD
 
 - Generic benchmark runner с Linux Bubblewrap isolation: `scripts/agent_benchmark_generic.py`.
 - Candidate immutable launch specification и journal-first launch/start/stop actors: `scripts/candidate_adapter.py`, `scripts/candidate_lifecycle.py`. Они пока не запускают внешний CLI.
 - Exact candidate-scope inspection/quiescence и systemd lease/watchdog actors: `scripts/candidate_process_scope.py`, `scripts/systemd_lease.py`, `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
 - Ext4 image, journal, loop/mount primitives и initial prepare recovery: `scripts/ext4_workspace_helper.py`, `scripts/ext4_workspace_controller.py`, `scripts/initial_image_orphan_inspection.py`, `scripts/loop_attachment_recovery.py`.
-- Initial mount namespace witness и exact mount-intent recovery: `scripts/mount_namespace_witness.py`, `scripts/mount_intent_recovery.py`.
 - Recovery actors для inspection, remount, freeze/verified snapshot, unmount/detach, atomic restore/publication и cleanup: `scripts/recovery_*.py`.
-- Recovery orchestrator и process-death/re-entry coverage: `scripts/recovery_orchestrator.py`, `tests/test_recovery_orchestrator_process_crash.py`.
-- Individual service-exit/watchdog race and crash cases are already covered by `tests/test_systemd_lease.py`, `tests/test_watchdog_expiry.py`, `tests/test_watchdog_interrupted_expiry_crash.py`, and `tests/test_watchdog_recovery_process_crash.py`; do not recreate these matrices without a newly found defect.
-- Mount-intent recovery and cleanup witness lifecycle passed the privileged Linux integration checks on the verified base.
+- Recovery orchestrator и production actor-chain process-death/re-entry test: `scripts/recovery_orchestrator.py`, `tests/test_ext4_workspace_controller_live.py`.
 - Workspace quota не включена. `scripts/sandbox_backend.py` остаётся типизированным контрактом/fake, а не самостоятельным production backend.
 
 ## Открытые задачи — не считать выполненными
 
-1. Complete cross-actor recovery crash/re-entry matrix: the current orchestrator process-crash test uses fake stage actors and a simplified journal; it does not prove process death/re-entry across the production actor chain and controller handoffs.
+1. Продолжить adversarial crash/retry matrix для production recovery actor chain: покрыть дополнительные точки отказа и проверить durable state/side effects после каждого handoff. Уже подтверждённые watchdog/service-exit race cases не дублировать без найденного дефекта.
 2. Завершить generic runner lifecycle integration: связать prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохранив раздельные trust boundaries и intent-first ordering.
 3. Реализовать внешний candidate CLI launcher и process supervision только после выбора CLI и подтверждения его non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation остаются отдельными security gates; секреты нельзя передавать через argv/environment.
 4. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Не считать Bubblewrap namespaces заменой этим мерам.
@@ -46,15 +45,15 @@
 
 ## Следующий шаг
 
-Спроектировать и закрыть через RED → GREEN проверку process-death/re-entry для реальных production recovery actors и controller handoffs, используя уже существующие durable journals и locks. Не переписывать отдельные watchdog/service-exit race cases, которые уже имеют прямые тесты.
+Провести точечный gap-analysis уже существующих production recovery actors и crash/re-entry coverage, затем добавить только недостающие adversarial сценарии. Не повторять уже пройденные watchdog/service-exit проверки и не переходить к CLI launcher до отдельного выбора CLI/security model.
 
 ## Источник истины
 
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13
 - Branch: `feat/linux-bwrap-runner-integration`
-- Проверенная база реализации: `4745526f0db268fab140f70747c542c43b9e6269`
-- Validate standard: run `47809089516` — SUCCESS.
-- Linux sandbox probe: run `47809089395` — SUCCESS.
+- HEAD: `d43de8f739bcb3f2e5bff0ffc3dbfa6e1741a5fe`
+- Validate standard: run `47813418860` — SUCCESS.
+- Linux sandbox probe: run `47813418873` — SUCCESS.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, changed files и CI. Нижележащая историческая часть документа — журнал решений, а не актуальная контрольная точка.
 
@@ -97,7 +96,6 @@
 ## Controller-owned adapter protocol — 2026-12-06
 
 Добавлен `docs/benchmark-runs/AGENT-ADAPTER-PROTOCOL.md`. Документ фиксирует trust domains, vendor-neutral adapter contract, credential broker/proxy gate, раздельную сетевую границу агента и shell/tool processes, workspace isolation, lifecycle ordering и критерии допуска CLI.
-
 Конкретный CLI пока не выбран. Ни один агент не запускается; API credentials, network egress, shell execution boundary, реальный launcher и watchdog/recovery wiring не реализованы. Journal-backed candidate lifecycle actors готовы, но сами по себе не запускают агент. Не обходить эти gates передачей ключа в environment или ослаблением существующего Bubblewrap runner.
 
 ## Schema v7 lease-arm intent and systemd actor — 2026-12-06
@@ -198,7 +196,6 @@
 ## Watchdog timer-fire proof primitives — 2026-12-06
 
 На точном code HEAD `5517cb0782e94352bdb6a28a018fbd364db1b64b` добавлены в `scripts/systemd_lease.py`:
-
 - `inspect_fired_watchdog_invocation()`: отдельная read-only проверка требует ненулевой `LastTriggerUSecMonotonic`, точного `MainPID` текущего процесса и совпадения systemd `InvocationID` с переменной окружения процесса. Дополнительно повторно проверяются точная timer/service pair, trigger relationship, ExecStart argv, root identity, ControlGroup и отсутствие pending jobs.
 - `stop_watchdog_timer_for_current_invocation()`: сначала повторяет всю проверку, останавливает только точный timer, затем независимо подтверждает inactive timer и что та же watchdog service продолжает работать с теми же MainPID/InvocationID. Остановка собственного service не вызывается.
 
