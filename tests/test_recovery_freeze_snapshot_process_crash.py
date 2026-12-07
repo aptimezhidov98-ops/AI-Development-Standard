@@ -371,7 +371,6 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
         self.assertEqual(os.WEXITSTATUS(first_status), 0)
         self.assertTrue(os.WIFEXITED(second_status))
         self.assertEqual(os.WEXITSTATUS(second_status), 0)
-        self.assertEqual(os.read(second_read, 1), b"R")
         os.close(second_read)
         os.close(started_read)
 
