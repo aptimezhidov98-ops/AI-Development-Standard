@@ -17,10 +17,7 @@ from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
 from scripts import recovery_freeze_snapshot
 from scripts import recovery_cleanup
-from scripts import recovery_inspection
-from scripts import recovery_remount
-from scripts import recovery_unmount_detach
-from scripts import recovery_restore_publish
+from scripts import recovery_orchestrator
 from scripts import watchdog_recovery
 from scripts import systemd_lease
 
@@ -195,36 +192,27 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["state"], "recovery_required")
 
-        # Exercise the production recovery path on the exact image preserved
-        # by watchdog expiry: inspect, remount, freeze, snapshot, and thaw.
-        inspected = recovery_inspection.inspect_recovery_workspace(state_dir, run_id)
-        self.assertEqual(inspected["state"], "recovery_inspected")
-        remounted = recovery_remount.remount_recovery_workspace(state_dir, run_id)
-        self.assertEqual(remounted["state"], "recovery_mounted")
-        snapshot = recovery_freeze_snapshot.freeze_and_snapshot_recovery_workspace(
+        # Exercise the production state-driven orchestrator against the exact
+        # image preserved by watchdog expiry. It must resume from the durable
+        # recovery_required state and dispatch every actor exactly once.
+        recovery = recovery_orchestrator.recover_workspace_to_completion(
             state_dir, run_id
         )
-        self.assertEqual(snapshot["state"], "recovery_snapshot_verified")
+        self.assertEqual(recovery["state"], "complete")
+        self.assertTrue(recovery["recovery_complete"])
+        self.assertFalse(recovery["workspace_ready"])
+        self.assertFalse(recovery["quota_enabled"])
+        self.assertEqual(
+            recovery["completed_stages"],
+            ["inspection", "remount", "snapshot", "unmount", "restore", "cleanup"],
+        )
+        journal = helper.read_journal(state_dir, run_id)
+        self.assertEqual(journal["state"], "complete")
+        snapshot = {"snapshot": journal["identity"]["snapshot"]}
         self.assertTrue(snapshot["filesystem_thawed"])
         snapshot_marker = Path(snapshot["snapshot"]["path"]) / "controller-live-marker.txt"
         self.assertEqual(snapshot_marker.read_text(encoding="utf-8"), marker_text)
 
-        # The production recovery actor must unmount the exact generation,
-        # detach only its journal-bound loop device, and leave the image intact.
-        finalized = recovery_unmount_detach.unmount_and_detach_recovery_workspace(
-            state_dir, run_id
-        )
-        self.assertEqual(finalized["state"], "loop_detached")
-        journal = helper.read_journal(state_dir, run_id)
-        self.assertEqual(journal["state"], "loop_detached")
-        self.assertIsNone(journal["identity"]["current_mount"])
-
-        # Exercise the production atomic restore actor against the real
-        # unmounted mountpoint and verified ext4 snapshot.
-        restored = recovery_restore_publish.restore_and_publish_recovery_workspace(
-            state_dir, run_id
-        )
-        self.assertEqual(restored["state"], "workspace_restored")
         self.assertEqual(
             (workspace / "controller-live-marker.txt").read_text(encoding="utf-8"),
             marker_text,
@@ -250,8 +238,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         self.assertIn(marker_text.strip(), recovered.stdout)
         helper.verify_image_identity(image, journal["identity"]["image"])
 
-        cleaned = recovery_cleanup.cleanup_recovery_artifacts(state_dir, run_id)
-        self.assertEqual(cleaned["state"], "complete")
+        self.assertEqual(recovery["state"], "complete")
         self.assertFalse(displaced.exists())
         self.assertFalse(image.exists())
         self.assertFalse(
