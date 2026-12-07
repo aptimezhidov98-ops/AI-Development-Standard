@@ -713,7 +713,7 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
         with (
             mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=ownership_lock),
             mock.patch.object(controller.helper, "lifecycle_session", side_effect=lifecycle_session),
-            *self._command_patches(run_id, token, script, executable, argv),
+            self._command_patches(run_id, token, script, executable, argv),
             mock.patch.object(
                 controller.watchdog_recovery, "reconcile_interrupted_watchdog_expiry",
                 return_value=deferred,
@@ -754,7 +754,7 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
         with (
             mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=ownership_lock),
             mock.patch.object(controller.helper, "lifecycle_session", side_effect=lifecycle_session),
-            *self._command_patches(run_id, token, script, executable, argv),
+            self._command_patches(run_id, token, script, executable, argv),
             mock.patch.object(
                 controller.watchdog_recovery, "reconcile_interrupted_watchdog_expiry",
                 return_value=recovery_required,
