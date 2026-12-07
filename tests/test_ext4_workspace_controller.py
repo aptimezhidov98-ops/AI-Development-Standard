@@ -604,6 +604,42 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.assertEqual(self.h.calls, [])
 
 
+    def test_prepare_retries_interrupted_recovery_inspection_without_remounting(self):
+        self.h.state = "recovery_inspection_intent"
+        inspection = {
+            "state": "recovery_inspected",
+            "remount_authorized": False,
+        }
+        with mock.patch.object(
+            controller.recovery_inspection,
+            "inspect_recovery_workspace",
+            return_value=inspection,
+        ) as inspect:
+            with self.assertRaises(controller.WorkspaceRecoveryRequired) as raised:
+                self.prepare()
+        self.assertEqual(raised.exception.result["state"], "recovery_inspected")
+        self.assertTrue(raised.exception.result["recovery_required"])
+        self.assertFalse(raised.exception.result["workspace_ready"])
+        self.assertFalse(raised.exception.result["remount_authorized"])
+        inspect.assert_called_once_with(Path("/state"), "run-one")
+        self.assertEqual(self.h.calls, [])
+
+    def test_prepare_does_not_repeat_completed_inspection_or_claim_workspace_ready(self):
+        self.h.state = "recovery_inspected"
+        with mock.patch.object(
+            controller.recovery_inspection, "inspect_recovery_workspace"
+        ) as inspect:
+            with self.assertRaises(controller.WorkspaceRecoveryRequired) as raised:
+                self.prepare()
+        self.assertEqual(raised.exception.result["state"], "recovery_inspected")
+        self.assertTrue(raised.exception.result["recovery_required"])
+        self.assertFalse(raised.exception.result["workspace_ready"])
+        self.assertFalse(raised.exception.result["remount_authorized"])
+        inspect.assert_not_called()
+        self.assertEqual(self.h.calls, [])
+
+
+
 class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
     def _lock_contexts(self, events, session):
         @contextmanager
