@@ -555,5 +555,111 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.assertNotIn("arm_lease", self.h.calls)
 
 
+    def test_prepare_hands_watchdog_recovery_to_explicit_non_ready_result(self):
+        self.h.state = "watchdog_expiry_intent"
+        self.h.identity["lease"] = controller.systemd_lease.systemd_lease_identity(
+            "run-one", "a" * 64
+        )
+        self.h.identity["current_mount"] = 1
+        recovery = {
+            "state": "recovery_required",
+            "recovery_required": True,
+            "workspace_ready": False,
+        }
+        script = Path(controller.__file__).with_name("watchdog_expiry.py").resolve()
+        with mock.patch.object(
+            controller, "recover_interrupted_watchdog_expiry",
+            return_value=recovery,
+        ) as recover:
+            with self.assertRaises(controller.WorkspaceRecoveryRequired) as raised:
+                self.prepare()
+        self.assertEqual(raised.exception.result, recovery)
+        recover.assert_called_once_with(
+            Path("/state"), "run-one",
+            watchdog_executable="/usr/bin/python3",
+            watchdog_script=script,
+        )
+        self.assertEqual(self.h.calls, [])
+
+    def test_prepare_defers_without_claiming_ready_when_watchdog_service_is_active(self):
+        self.h.state = "watchdog_expiry_intent"
+        self.h.identity["lease"] = controller.systemd_lease.systemd_lease_identity(
+            "run-one", "a" * 64
+        )
+        self.h.identity["current_mount"] = 1
+        deferred = {
+            "state": "watchdog_expiry_intent",
+            "deferred": True,
+            "service_active": True,
+            "workspace_ready": False,
+        }
+        with mock.patch.object(
+            controller, "recover_interrupted_watchdog_expiry",
+            return_value=deferred,
+        ):
+            with self.assertRaises(controller.WorkspaceRecoveryDeferred) as raised:
+                self.prepare()
+        self.assertEqual(raised.exception.result, deferred)
+        self.assertEqual(self.h.calls, [])
+
+
+class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
+    def test_recovery_passes_exact_command_and_preserves_lock_order(self):
+        events = []
+        session = mock.Mock()
+        run_id = "run-one"
+        token = "a" * 64
+        script = Path("/opt/watchdog_expiry.py")
+        executable = "/usr/bin/python3"
+        argv = [
+            executable, str(script), "--state-dir", "/state",
+            "--run-id", run_id, "--run-token", token,
+        ]
+
+        @contextmanager
+        def ownership_lock(state_dir):
+            events.append("ownership-enter")
+            yield 41
+            events.append("ownership-exit")
+
+        @contextmanager
+        def lifecycle_session(state_dir, requested_run_id):
+            events.append("session-enter")
+            yield session
+            events.append("session-exit")
+
+        with (
+            mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=ownership_lock),
+            mock.patch.object(controller.helper, "lifecycle_session", side_effect=lifecycle_session),
+            mock.patch.object(
+                controller, "_validate_watchdog_command_paths",
+                return_value=(executable, script),
+            ),
+            mock.patch.object(
+                controller.systemd_lease, "_watchdog_command",
+                return_value=(executable, argv),
+            ),
+            mock.patch.object(
+                controller.watchdog_recovery, "reconcile_interrupted_watchdog_expiry",
+                return_value={"state": "recovery_required", "recovery_required": True},
+            ) as reconcile,
+        ):
+            result = controller.recover_interrupted_watchdog_expiry(
+                Path("/state"), run_id
+            )
+
+        self.assertEqual(result["state"], "recovery_required")
+        self.assertEqual(events, [
+            "ownership-enter", "session-enter", "session-exit", "ownership-exit",
+        ])
+        reconcile.assert_called_once_with(
+            session,
+            cgroup_root=Path("/sys/fs/cgroup"),
+            expected_executable=executable,
+            expected_argv=argv,
+        )
+
+
+
 if __name__ == "__main__":
     unittest.main()
