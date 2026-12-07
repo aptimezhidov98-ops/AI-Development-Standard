@@ -339,19 +339,31 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
                     os._exit(0)
                 os.write(second_write, b"S")
                 os._exit(93)
-            except BaseException:
-                os._exit(94)
+            except BaseException as error:
+                # Preserve the unexpected child-side failure for the parent;
+                # otherwise pipe EOF hides the actual reason for the failure.
+                try:
+                    os.write(second_write, b"E" + repr(error).encode("utf-8", errors="replace")[:1023])
+                finally:
+                    os._exit(94)
 
         os.close(second_write)
+        unexpected = None
         try:
             # The first actor deliberately holds both lifecycle locks while
             # the second process attempts the same run. The non-blocking lock
             # must reject the competing actor before it can inspect or mutate
             # the in-progress journal.
-            self.assertEqual(os.read(second_read, 1), b"L")
+            marker = os.read(second_read, 1)
+            if marker != b"L":
+                detail = os.read(second_read, 1024) if marker == b"E" else b""
+                unexpected = f"competing actor did not report lock contention: {marker + detail!r}"
         finally:
             os.write(release_write, b"R")
             os.close(release_write)
+        if unexpected is not None:
+            _, child_status = os.waitpid(second_pid, 0)
+            raise AssertionError(f"{unexpected}; child_status={child_status}")
 
         _, first_status = os.waitpid(first_pid, 0)
         _, second_status = os.waitpid(second_pid, 0)
