@@ -109,10 +109,17 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             ext4_workspace_controller.mount_intent_recovery
             .reconcile_initial_mount_intent
         )
+        mount_recovery_results = []
+
+        def capture_mount_recovery_result(*args, **kwargs):
+            result = original_reconciler(*args, **kwargs)
+            mount_recovery_results.append(result)
+            return result
+
         with mock.patch.object(
             ext4_workspace_controller.mount_intent_recovery,
             "reconcile_initial_mount_intent",
-            wraps=original_reconciler,
+            side_effect=capture_mount_recovery_result,
         ) as mount_recovery:
             prepared = ext4_workspace_controller.prepare_ext4_workspace(
                 state_dir,
@@ -126,7 +133,8 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
                 watchdog_script=script,
             )
         mount_recovery.assert_called_once()
-        self.assertTrue(mount_recovery.return_value["adopted_existing_mount"])
+        self.assertEqual(len(mount_recovery_results), 1)
+        self.assertTrue(mount_recovery_results[0]["adopted_existing_mount"])
         self.assertEqual(prepared["state"], "lease_armed")
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["schema_version"], 8)
