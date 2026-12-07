@@ -1,20 +1,19 @@
 # PROJECT STATUS — актуальная контрольная точка
 
 **Дата:** 2026-12-07  
-**Назначение:** короткая рабочая сводка для ИИ и владельца. Исторические записи ниже сохранены; открывать их только при необходимости.
+**Назначение:** краткая проверяемая сводка текущего состояния проекта.
 
 ## Актуальная проверенная контрольная точка
 
 - PR #13 — Draft/open; ветка `feat/linux-bwrap-runner-integration`; base `main`. Merge/release/deploy не выполнялись.
-- Последний полностью проверенный HEAD: `557588dbf690069aadc3e39ca5a889718c6500f5`.
-- Validate standard #47710337098 — SUCCESS: **555 тестов пройдены, 10 штатно пропущены**; документация, installer/benchmark tests, consumer checks и Windows finalization locking прошли.
-- Linux sandbox probe #47710337103 — SUCCESS: все 21 шага workflow завершены, включая production ext4 workspace controller, watchdog expiry, recovery/cleanup и bounded-tmpfs scope probes.
-- Новые регрессии проверяют пять вариантов межзапускового конфликта (путь, перекрёстное совпадение workspace/image, inode и alias directory entry), отказ при занятом общем lock и реальную гонку двух POSIX-процессов за одно workspace. Ровно один процесс может создать journal; второй получает отказ. Production-код не менялся.
-- Начальная подготовка умеет fail-closed продолжать состояния image creation (только когда образ можно однозначно создать), filesystem formatting, loop attach, mount-intent и systemd lease. Неоднозначный образ, существующий без durable inode identity после аварии, сохраняется и требует operator review.
-- Mount-intent recovery использует durable pre-mount namespace witness: принимает только точный mount в исходном namespace или повторяет mount только при доказанно свободной цели; старые intent без witness не усыновляются автоматически.
-- Recovery cleanup проверяет witness против mount generation 1, сохраняет его до удаления displaced directory, image и manifest, а затем удаляет witness последним. Retry после process death покрыт отдельными тестами.
-- Полный live путь на реальном Linux ext4/loop/systemd подтверждён: watchdog expiry → inspection/remount → freeze/snapshot/thaw → exact unmount/detach → restore/publication → cleanup.
-- **Открытая граница:** полный crash/race matrix ещё не закрыт; демонстрация полного live пути не равна production readiness. Generic runner пока не управляет всем lifecycle автоматически.
+- Последний проверенный HEAD: `106b23453e7c5d2b40410e432d261f023b8b09e4`.
+- Предыдущий production fix на этом HEAD: `904cef0604b32b7284f21efdc88daa6d5b543b01` — восстановление из `filesystem_formatted` продолжает подготовку с loop attach и не повторяет mkfs.
+- Validate standard #47755339961 — SUCCESS: **564 теста пройдены, 10 штатно пропущены**; документация, consumer-project проверки и Windows finalization locking прошли.
+- Linux sandbox probe #47755340087 — SUCCESS. Привилегированная live-проверка прошла с реальными ext4, loop и systemd; production controller выполнил watchdog expiry, recovery snapshot, unmount/detach, restore/publication и cleanup.
+- Новая live-регрессия в `tests/test_ext4_workspace_controller_live.py` исчерпывает inode-таблицу 64 MiB ext4-образа при наличии свободных data blocks, затем проверяет восстановление и сохранность всех созданных файлов. Проверка прошла в Linux CI.
+- Тестовый commit изменил только `tests/test_ext4_workspace_controller_live.py`; стандартная и Linux проверки завершились SUCCESS на точном HEAD `106b234...`.
+- Подтверждённые recovery actors покрывают initial prepare, watchdog expiry/reconciliation, freeze/snapshot, unmount/detach, atomic restore/publication и cleanup. Отдельные crash/retry матрицы уже существуют; повторно не реализовывать их без конкретного нового дефекта.
+- **Открытая граница:** полный lifecycle crash/race matrix ещё не закрыт; controller/orchestrator для полного prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup и generic runner integration не завершены. Production readiness не заявляется.
 - Workspace quota остаётся выключенной. PR #13 не объединять, `main` не изменять.
 
 ## Источник истины
@@ -22,8 +21,8 @@
 - Репозиторий: https://github.com/aptimezhidov98-ops/AI-Development-Standard
 - Ветка: `feat/linux-bwrap-runner-integration`
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13 — Draft, open.
-- Последний полностью проверенный HEAD: `557588dbf690069aadc3e39ca5a889718c6500f5`.
-- Последние полные CI: Validate standard #47710337098 — SUCCESS; Linux sandbox probe #47710337103 — SUCCESS.
+- HEAD: `106b23453e7c5d2b40410e432d261f023b8b09e4`.
+- Последние полные CI: Validate standard #47755339961 — SUCCESS; Linux sandbox probe #47755340087 — SUCCESS.
 - `main` не изменялась.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, изменённые файлы и CI. Нижележащая историческая часть документа не заменяет новую проверку.
