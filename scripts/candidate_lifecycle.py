@@ -99,7 +99,7 @@ def record_candidate_launch_intent(
 
     current = session.read()
     if (
-        current.get("schema_version") not in {6, 7}
+        current.get("schema_version") not in {6, 7, 8}
         or current.get("run_id") != run_id
         or current.get("run_token") != run_token
         or current.get("state") != "lease_armed"
