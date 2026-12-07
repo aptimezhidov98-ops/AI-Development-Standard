@@ -281,10 +281,10 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         self.assertTrue(recovery["recovery_complete"])
         self.assertFalse(recovery["workspace_ready"])
         self.assertFalse(recovery["quota_enabled"])
-        self.assertEqual(
-            recovery["completed_stages"],
-            ["remount", "snapshot", "unmount", "restore", "cleanup"],
-        )
+        # completed_stages is intentionally process-local: prior actors
+        # completed in child processes that were terminated at each hand-off.
+        # This final invocation only performs terminal cleanup verification.
+        self.assertEqual(recovery["completed_stages"], ["cleanup"])
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["state"], "complete")
         self.assertEqual(
