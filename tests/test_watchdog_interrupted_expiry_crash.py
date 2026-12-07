@@ -34,6 +34,11 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
         self.temp.cleanup()
 
     def _create_expiry_intent(self, *, candidate=False):
+        loop_identity = {
+            "path": "/dev/loop37", "major": 7, "minor": 37,
+            "backing_device": 8, "backing_inode": 1234,
+            "offset": 0, "size_limit": 16 * 1024 * 1024,
+        }
         initial = {
             "schema_version": 7,
             "run_id": self.run_id,
@@ -54,11 +59,7 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
                     "device": None, "inode": None, "size": None,
                     "byte_limit": 16 * 1024 * 1024, "inode_limit": 128,
                 },
-                "loop": {
-                    "path": "/dev/loop37", "major": 7, "minor": 37,
-                    "backing_device": 8, "backing_inode": 1234,
-                    "offset": 0, "size_limit": 16 * 1024 * 1024,
-                },
+                "loop": None,
                 "mount_history": [], "current_mount": None,
                 "lease": None, "snapshot": None, "displaced": None,
                 "candidate": None,
@@ -76,7 +77,7 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
             session.transition("filesystem_formatted", "loop_attach_intent")
             session.transition(
                 "loop_attach_intent", "loop_attached",
-                {"loop": initial["identity"]["loop"]},
+                {"loop": loop_identity},
             )
             session.transition("loop_attached", "mount_intent")
             session.record_initial_mount({
