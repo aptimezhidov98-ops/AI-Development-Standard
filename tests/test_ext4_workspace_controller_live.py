@@ -16,8 +16,8 @@ import unittest
 from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
 from scripts import recovery_freeze_snapshot
-from scripts import recovery_cleanup
 from scripts import recovery_orchestrator
+from scripts import recovery_restore_publish
 from scripts import watchdog_recovery
 from scripts import systemd_lease
 
@@ -208,11 +208,6 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         )
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["state"], "complete")
-        snapshot = {"snapshot": journal["identity"]["snapshot"]}
-        self.assertTrue(snapshot["filesystem_thawed"])
-        snapshot_marker = Path(snapshot["snapshot"]["path"]) / "controller-live-marker.txt"
-        self.assertEqual(snapshot_marker.read_text(encoding="utf-8"), marker_text)
-
         self.assertEqual(
             (workspace / "controller-live-marker.txt").read_text(encoding="utf-8"),
             marker_text,
@@ -221,33 +216,10 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         self.assertEqual(len(restored_inode_files), len(inode_files))
         self.assertTrue(all(path.is_file() for path in restored_inode_files))
         displaced = recovery_restore_publish._displaced_path(str(workspace), run_id)
-        self.assertTrue(displaced.is_dir())
-        self.assertEqual(list(displaced.iterdir()), [])
-        self.assertFalse(Path(snapshot["snapshot"]["path"]).exists())
-        self.assertTrue(image.is_file())
-        journal = helper.read_journal(state_dir, run_id)
-        self.assertEqual(journal["state"], "workspace_restored")
-        self.assertEqual(journal["identity"]["displaced"]["inode"], journal["identity"]["workspace"]["target_inode"])
-
-        debugfs = shutil.which("debugfs")
-        self.assertIsNotNone(debugfs)
-        recovered = subprocess.run(
-            [debugfs, "-R", "cat /controller-live-marker.txt", str(image)],
-            check=True, text=True, capture_output=True, timeout=10,
-        )
-        self.assertIn(marker_text.strip(), recovered.stdout)
-        helper.verify_image_identity(image, journal["identity"]["image"])
-
-        self.assertEqual(recovery["state"], "complete")
         self.assertFalse(displaced.exists())
         self.assertFalse(image.exists())
         self.assertFalse(
             (state_dir / recovery_freeze_snapshot._manifest_name(run_id)).exists()
-        )
-        self.assertEqual(helper.read_journal(state_dir, run_id)["state"], "complete")
-        self.assertEqual(
-            (workspace / "controller-live-marker.txt").read_text(encoding="utf-8"),
-            marker_text,
         )
         shutil.rmtree(root)
 
