@@ -307,6 +307,54 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
         self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
 
 
+    def test_enospc_during_snapshot_copy_keeps_intent_partial_data_and_thaws(self):
+        dependencies = self.dependencies()
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+
+        def exhaust_space(source, target):
+            target.mkdir(mode=0o700)
+            (target / "partial.bin").write_bytes(b"partial snapshot data")
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        dependencies["snapshot_creator"] = exhaust_space
+        with self.assertRaises(OSError) as raised:
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+
+        self.assertEqual(raised.exception.errno, errno.ENOSPC)
+        self.assertEqual(
+            (destination / "partial.bin").read_bytes(),
+            b"partial snapshot data",
+        )
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
+        self.assertIsNone(self.session.journal["identity"]["snapshot"])
+        self.assertTrue((self.state_dir / actor._manifest_name(self.run_id)).is_file())
+        self.assertLess(self.events.index("freeze"), self.events.index("thaw"))
+
+        retry = self.dependencies()
+        retry["snapshot_creator"] = mock.Mock(
+            side_effect=AssertionError("partial snapshot must never be overwritten")
+        )
+        retry["snapshot_verifier"] = mock.Mock(
+            side_effect=ValueError("snapshot verification failed")
+        )
+        retry["ioctl_fn"] = lambda fd, request: (
+            (_ for _ in ()).throw(OSError(errno.EINVAL, "already thawed"))
+            if request == actor._FITHAW else self.events.append("freeze")
+        )
+        with self.assertRaisesRegex(ValueError, "snapshot verification failed"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **retry
+            )
+        retry["snapshot_creator"].assert_not_called()
+        self.assertEqual(
+            (destination / "partial.bin").read_bytes(),
+            b"partial snapshot data",
+        )
+        self.assertEqual(self.session.journal["state"], "recovery_snapshot_copying")
+        self.assertIsNone(self.session.journal["identity"]["snapshot"])
+
     def test_syncfs_failure_does_not_create_freeze_intent_or_freeze(self):
         dependencies = self.dependencies()
         dependencies["syncfs_fn"] = mock.Mock(side_effect=OSError("syncfs failed"))
