@@ -30,20 +30,69 @@ except ImportError:  # Support direct execution from the scripts directory.
     import watchdog_recovery
 
 
+
+
+_WATCHDOG_RECOVERY_STATES = frozenset({
+    "watchdog_expiry_intent",
+    "watchdog_candidate_stop_intent",
+    "watchdog_candidate_stopped",
+    "watchdog_unmount_intent",
+    "watchdog_unmounted",
+    "watchdog_lease_stop_intent",
+    "watchdog_lease_stopped",
+    "recovery_required",
+})
+
+
+class WorkspaceRecoveryRequired(RuntimeError):
+    """Preparation found a watchdog-cleaned workspace that is not ready."""
+
+    def __init__(self, result: dict):
+        self.result = result
+        super().__init__("workspace recovery is required; workspace is not ready")
+
+
+class WorkspaceRecoveryDeferred(RuntimeError):
+    """Preparation was deferred because the exact watchdog service is active."""
+
+    def __init__(self, result: dict):
+        self.result = result
+        super().__init__("workspace recovery is deferred until the watchdog service exits")
+
+
 def recover_interrupted_watchdog_expiry(
     state_dir: Path, run_id: str, *,
+    watchdog_executable: str | None = None,
+    watchdog_script: Path | None = None,
     cgroup_root: Path = Path("/sys/fs/cgroup"), runner=None,
 ) -> dict:
-    """Run watchdog recovery with ownership-lock then per-run-lock ordering."""
+    """Run exact watchdog recovery under ownership-lock then per-run-lock order."""
     state_dir = Path(state_dir)
     if not state_dir.is_absolute() or str(state_dir) != os.path.abspath(os.fspath(state_dir)):
         raise ValueError("state directory must be a canonical absolute path")
+    executable, script = _validate_watchdog_command_paths(
+        state_dir, watchdog_executable, watchdog_script
+    )
+    watchdog_arguments = (str(script), "--state-dir", str(state_dir))
     with helper.workspace_ownership_lock(state_dir):
         with helper.lifecycle_session(state_dir, run_id) as session:
-            kwargs = {"cgroup_root": cgroup_root}
+            journal = session.read()
+            expected_executable, expected_argv = systemd_lease._watchdog_command(
+                executable,
+                watchdog_arguments,
+                run_id,
+                journal.get("run_token"),
+            )
+            kwargs = {
+                "cgroup_root": cgroup_root,
+                "expected_executable": expected_executable,
+                "expected_argv": expected_argv,
+            }
             if runner is not None:
                 kwargs["runner"] = runner
-            return watchdog_recovery.reconcile_interrupted_watchdog_expiry(session, **kwargs)
+            return watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                session, **kwargs
+            )
 
 
 def _require_protected_directory(path: Path, label: str) -> None:
@@ -163,6 +212,19 @@ def prepare_ext4_workspace(
 
     recovered_attachment = None
     watchdog_arguments = (str(script), "--state-dir", str(state_dir))
+
+    if existing is not None and existing.get("state") in _WATCHDOG_RECOVERY_STATES:
+        recovery = recover_interrupted_watchdog_expiry(
+            state_dir,
+            run_id,
+            watchdog_executable=executable,
+            watchdog_script=script,
+        )
+        if recovery.get("deferred") or recovery.get("service_active"):
+            raise WorkspaceRecoveryDeferred(recovery)
+        if recovery.get("recovery_required") or recovery.get("state") == "recovery_required":
+            raise WorkspaceRecoveryRequired(recovery)
+        raise RuntimeError("watchdog recovery did not produce an explicit non-ready outcome")
 
     def finish_watchdog_lease(record):
         """Arm, reconcile, or read-only inspect the exact run-bound watchdog lease."""
