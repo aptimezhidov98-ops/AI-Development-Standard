@@ -1,7 +1,7 @@
 # Controller-owned agent adapter protocol
 
 **Status:** the vendor-neutral immutable launch-specification primitive and journal-locked candidate lifecycle actors (launch-intent preparation, start verification, stop/quiescence) are implemented. No external process launcher or vendor CLI adapter is implemented.
-**Applies to:** schema-v6/v7 candidate lifecycle on PR #13.
+**Applies to:** schema-v6/v7/v8 candidate lifecycle on PR #13.
 **Decision:** keep the controller interface vendor-neutral; admit a concrete CLI only after its execution, authentication, and tool-process boundaries pass the gates below.
 
 ## 1. Trust domains
@@ -38,7 +38,7 @@ The controller-facing adapter should expose a narrow interface equivalent to:
 - bounded execution policy (deadline, output ceiling, and cancellation);
 - structured result: started/finished status, exit outcome, bounded stdout/stderr references, and a reason when execution is blocked.
 
-The adapter must not accept arbitrary systemd unit names, cgroup paths, journal paths, PIDs, or cleanup commands from callers. The controller derives scope identity from the schema-v6/v7 journal and remains the only component allowed to create or stop that scope.
+The adapter must not accept arbitrary systemd unit names, cgroup paths, journal paths, PIDs, or cleanup commands from callers. The controller derives scope identity from the schema-v6/v7/v8 journal and remains the only component allowed to create or stop that scope.
 
 ### Implemented foundation: `scripts/candidate_adapter.py`
 
@@ -97,7 +97,7 @@ The controller must use `with lifecycle_session(state_dir, run_id)` and hold the
 
 Required order:
 
-1. Read and validate the schema-v6/v7 journal; require `lease_armed`.
+1. Read and validate the schema-v6/v7/v8 journal; require `lease_armed`.
 2. Derive candidate unit, cgroup path, Description fingerprint, and immutable candidate identity from journal data and trusted adapter configuration.
 3. Run `assert_candidate_scope_available` before recording launch intent.
 4. Persist `candidate_launch_intent` with the canonical argv digest, adapter ID, and exact launch-intent revision.
@@ -140,7 +140,7 @@ A negative or unknown answer to any security-boundary question blocks production
 
 `record_candidate_launch_intent(session, spec)` performs only the pre-launch control-plane step:
 
-- requires an active per-run session interface and a schema-v6/v7 journal in `lease_armed`;
+- requires an active per-run session interface and a schema-v6/v7/v8 journal in `lease_armed`;
 - requires the immutable spec workspace to match the journal's recorded workspace;
 - rebuilds the launch spec, rechecking executable fingerprint, argv digest, paths and bounds;
 - derives the exact scope unit from journal run identity;

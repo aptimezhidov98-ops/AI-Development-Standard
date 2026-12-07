@@ -30,6 +30,7 @@ The ext4 mount operation continues to use the fd-pinned target. It must not infe
 - There is no in-place migration. An existing v5/v6/v7 journal cannot be assigned a target inode by inference.
 - Schema-v7 journals may continue through their existing watchdog expiry and post-exit lease reconciliation paths, but they are not eligible for automatic workspace recovery because the original mountpoint identity is unavailable.
 - Schema-v8 is accepted by the systemd lease, watchdog expiry/reconciliation, and candidate-scope lifecycle gates.
+- The journal-first candidate launch, start-confirmation, and stop/quiescence actors also accept schema v8. They reuse the unchanged v7 candidate identity and transition contract while preserving the additional v8 workspace target identity; v5/v6/v7 validators remain strict and unchanged.
 
 ## Recovery gate
 

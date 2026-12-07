@@ -14,6 +14,7 @@
 - Тестовый commit изменил только `tests/test_ext4_workspace_controller_live.py`; стандартная и Linux проверки завершились SUCCESS на точном HEAD `106b234...`.
 - Подтверждённые recovery actors покрывают initial prepare, watchdog expiry/reconciliation, freeze/snapshot, unmount/detach, atomic restore/publication и cleanup. Отдельные crash/retry матрицы уже существуют; повторно не реализовывать их без конкретного нового дефекта.
 - **Открытая граница:** полный lifecycle crash/race matrix ещё не закрыт; controller/orchestrator для полного prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup и generic runner integration не завершены. Production readiness не заявляется.
+- Candidate launch-intent/start/stop actors now accept schema v8 as well as v6/v7; schema-v8 real LifecycleSession transition coverage is included. This closes the version mismatch between ext4 workspace preparation and candidate lifecycle control.
 - Workspace quota остаётся выключенной. PR #13 не объединять, `main` не изменять.
 
 ## Источник истины

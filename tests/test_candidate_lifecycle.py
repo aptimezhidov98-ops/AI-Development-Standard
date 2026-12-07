@@ -294,6 +294,117 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         self.assertFalse(image_path.exists())
 
 
+    def test_real_lifecycle_session_persists_intent_through_schema_v8_journal(self):
+        from scripts import ext4_workspace_helper as helper
+        from scripts import systemd_lease
+
+        state_dir = self.workspace / "state-v8"
+        workspace = self.workspace / "workspace-v8"
+        image_parent = self.workspace / "images-v8"
+        state_dir.mkdir(mode=0o700)
+        workspace.mkdir(mode=0o700)
+        image_parent.mkdir(mode=0o700)
+        image_path = image_parent / "workspace.img"
+        run_id = "candidate-v8-real-session"
+        token = "d" * 64
+        byte_limit = 64 * 1024 * 1024
+        inode_limit = 1024
+
+        helper.create_initial_workspace_journal(
+            state_dir, run_id, workspace, image_path, byte_limit, inode_limit,
+            run_token=token,
+        )
+        image_fd = os.open(
+            image_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600
+        )
+        try:
+            os.ftruncate(image_fd, byte_limit)
+            image_stat = os.fstat(image_fd)
+        finally:
+            os.close(image_fd)
+
+        helper.transition_journal(
+            state_dir, run_id, "image_create_intent", "image_created",
+            {"image": {
+                "device": image_stat.st_dev,
+                "inode": image_stat.st_ino,
+                "size": image_stat.st_size,
+            }},
+        )
+        helper.transition_journal(
+            state_dir, run_id, "image_created", "filesystem_format_intent"
+        )
+        helper.transition_journal(
+            state_dir, run_id, "filesystem_format_intent", "filesystem_formatted"
+        )
+        helper.transition_journal(
+            state_dir, run_id, "filesystem_formatted", "loop_attach_intent"
+        )
+        helper.transition_journal(
+            state_dir, run_id, "loop_attach_intent", "loop_attached",
+            {"loop": {
+                "path": "/dev/loop7",
+                "major": 7,
+                "minor": 7,
+                "backing_device": image_stat.st_dev,
+                "backing_inode": image_stat.st_ino,
+                "offset": 0,
+                "size_limit": byte_limit,
+            }},
+        )
+        helper.transition_journal(
+            state_dir, run_id, "loop_attached", "mount_intent"
+        )
+        helper.record_initial_mount(state_dir, run_id, {
+            "mount_id": "42",
+            "mount_namespace_device": 1,
+            "mount_namespace_inode": 2,
+            "observed_revision": 7,
+            "target": str(workspace),
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+        })
+        lease = systemd_lease.systemd_lease_identity(run_id, token)
+        helper.transition_journal(
+            state_dir, run_id, "mounted", "lease_arm_intent", {"lease": lease}
+        )
+        helper.transition_journal(
+            state_dir, run_id, "lease_arm_intent", "lease_armed"
+        )
+
+        spec = build_candidate_launch_spec(
+            adapter_id="test-agent",
+            executable=str(self.executable),
+            executable_version="1.0.0",
+            argv=(str(self.executable), "--version"),
+            workspace=workspace,
+            working_directory=workspace,
+            environment_names=("LANG",),
+        )
+        preflight = []
+        with helper.lifecycle_session(state_dir, run_id) as session:
+            result = candidate_lifecycle.record_candidate_launch_intent(
+                session,
+                spec,
+                availability_check=lambda rid, supplied_token: preflight.append(
+                    (rid, supplied_token)
+                ),
+            )
+
+        self.assertEqual(result["schema_version"], 8)
+        self.assertEqual(result["state"], "candidate_launch_intent")
+        self.assertEqual(result["revision"], 10)
+        persisted = helper.read_journal(state_dir, run_id)
+        self.assertEqual(persisted["state"], "candidate_launch_intent")
+        self.assertEqual(
+            persisted["identity"]["candidate"]["argv_sha256"], spec.argv_sha256
+        )
+        self.assertEqual(preflight, [(run_id, token)])
+        self.assertTrue(image_path.is_file())
+
+
     def candidate_state_session(self, state, *, schema_version=6):
         session = FakeSession(
             self.workspace, state=state, revision=9, schema_version=schema_version
