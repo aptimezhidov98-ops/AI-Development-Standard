@@ -331,8 +331,10 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
                     actor.freeze_and_snapshot_recovery_workspace(
                         self.state_dir, self.run_id, **self.dependencies()
                     )
-                except ValueError:
-                    os.write(second_write, b"R")
+                except BlockingIOError:
+                    # Per-run lifecycle locks are deliberately non-blocking:
+                    # a competing actor must fail closed without touching state.
+                    os.write(second_write, b"L")
                     os._exit(0)
                 os.write(second_write, b"S")
                 os._exit(93)
@@ -342,10 +344,10 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
         os.close(second_write)
         try:
             # The first actor deliberately holds both lifecycle locks while
-            # the second process attempts the same run. It must not finish
-            # until the first has durably committed the verified snapshot.
-            ready, _, _ = select.select([second_read], [], [], 0.2)
-            self.assertFalse(ready, "second snapshot actor bypassed the lifecycle lock")
+            # the second process attempts the same run. The non-blocking lock
+            # must reject the competing actor before it can inspect or mutate
+            # the in-progress journal.
+            self.assertEqual(os.read(second_read, 1), b"L")
         finally:
             os.write(release_write, b"R")
             os.close(release_write)
