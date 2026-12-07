@@ -1,6 +1,6 @@
 # Generation-aware ext4 workspace recovery contract
 
-**Status:** staged implementation; not a production-readiness claim. Schema v8, initial mount-intent recovery, watchdog expiry, external watchdog-expiry reconciliation, timer-only quiescence, controller recovery routing, schema-v8 recovery inspection, and cleanup-witness lifecycle are implemented and covered by unit/live CI. Recovery remount is still a staged component; freeze/snapshot/restore integration and the complete lifecycle crash-injection matrix remain unfinished.
+**Status:** staged implementation; not a production-readiness claim. Schema v8, initial mount-intent recovery, watchdog expiry, external watchdog-expiry reconciliation, timer-only quiescence, controller recovery routing, schema-v8 recovery inspection, recovery remount, freeze/snapshot, unmount/detach, restore/publication, cleanup actors, and a standalone state-driven recovery orchestrator are implemented and covered by unit/live CI. Automatic runner integration, privileged end-to-end recovery orchestration, and the complete lifecycle crash-injection matrix remain unfinished.
 **Current journal contracts:** [schema v6](CANDIDATE-JOURNAL-SCHEMA-V6.md), [schema v7](CANDIDATE-JOURNAL-SCHEMA-V7.md), and [schema v8](CANDIDATE-JOURNAL-SCHEMA-V8.md). Older v4/v5 references in this document are retained as design history, not as the current journal specification.
 **Scope:** Linux ext4 loop-backed benchmark workspace on the existing PR #13 branch. Windows backend, macOS, and production workspace quota enablement are outside this change.
 
@@ -574,3 +574,19 @@ The external reconciler resumes candidate-scope quiescence, exact-generation unm
 - Linux sandbox probe [#47795739892](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47795739892) — SUCCESS, including live systemd, loop-device, ext4 workspace controller, watchdog expiry, and durable workspace cleanup probes.
 
 **Still unfinished:** recovery-remount integration; write freeze, durable snapshot, restore/publication, and complete cleanup integration; full lifecycle crash matrix. Workspace quotas remain disabled. PR #13 remains Draft/unmerged; `main` is unchanged.
+
+
+### State-driven recovery orchestration checkpoint — 2026-12-07
+
+**Implementation:** `scripts/recovery_orchestrator.py::recover_workspace_to_completion()` now coordinates the existing schema-v8 recovery actors without taking an outer lifecycle lock. Before every dispatch it reads the durable journal; after the actor returns it requires both the actor result and a fresh journal read to report the exact expected next state. It routes all documented inspection, remount, freeze/snapshot, unmount/detach, restore/publication, and cleanup intent boundaries to their owning actor. The terminal `complete` state invokes cleanup's read-only verification path.
+
+**Failure and resume behavior:** actor exceptions propagate and stop the sequence; mismatched results, missing durable progress, malformed/wrong-run journals, and unknown states fail closed. The orchestrator resumes from the current durable stage rather than replaying earlier actors. It reports recovery completion only at `complete`, explicitly returns `workspace_ready=false` and `quota_enabled=false`, and does not change the generic runner's prepare/finalize path.
+
+**Tests:** `tests/test_recovery_orchestrator.py` adds eight tests covering the complete actor order, resume without repeating completed stages, actor failure propagation, no-progress rejection, wrong actor result, unknown state, invalid schema/run journal, and missing durable journal progress.
+
+**Verification on exact code HEAD `bf8a80faad4a743fb0540c802a8dfb6e8489fbc1`:**
+- Validate standard [#47799483797](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47799483797) — SUCCESS; **608 tests passed, 10 skipped**. Python compilation, documentation validation, installer/benchmark checks, consumer acceptance tests, and consumer-project unit tests passed.
+- Windows finalization locking/fail-closed job — SUCCESS.
+- Linux sandbox probe [#47799483613](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47799483613) — SUCCESS, including live systemd, loop/ext4, watchdog, production controller, durable workspace cleanup, and bounded-tmpfs probes. Its separate full-suite step was skipped by PR configuration; the complete 608-test run is from Validate standard.
+
+**Remaining boundary:** this is an explicit orchestration entry point, not yet wired into `prepare_ext4_workspace()` or the generic benchmark runner. The full privileged recovery sequence and process-crash/re-entry matrix across every actor boundary remain unverified. No workspace quota is enabled; PR #13 remains Draft and unmerged; `main` is unchanged.
