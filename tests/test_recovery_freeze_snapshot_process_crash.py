@@ -288,6 +288,87 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
         self.assertTrue((destination / "marker.txt").is_file())
         self._retry_and_verify()
 
+    @unittest.skipUnless(os.name == "posix" and hasattr(os, "fork"), "requires POSIX fork")
+    def test_concurrent_snapshot_actors_serialize_and_only_one_commits(self):
+        import select
+
+        self._install_mount_verification()
+        started_read, started_write = os.pipe()
+        release_read, release_write = os.pipe()
+        second_read, second_write = os.pipe()
+        real_creator = workspace_snapshot.create_verified_snapshot
+
+        first_pid = os.fork()
+        if first_pid == 0:
+            try:
+                os.close(started_read)
+                os.close(release_write)
+
+                def pause_after_copy(source, destination):
+                    real_creator(source, destination)
+                    os.write(started_write, b"1")
+                    if os.read(release_read, 1) != b"R":
+                        os._exit(91)
+
+                actor.freeze_and_snapshot_recovery_workspace(
+                    self.state_dir,
+                    self.run_id,
+                    **self.dependencies(snapshot_creator=pause_after_copy),
+                )
+                os._exit(0)
+            except BaseException:
+                os._exit(92)
+
+        os.close(started_write)
+        os.close(release_read)
+        self.assertEqual(os.read(started_read, 1), b"1")
+
+        second_pid = os.fork()
+        if second_pid == 0:
+            try:
+                os.close(second_read)
+                try:
+                    actor.freeze_and_snapshot_recovery_workspace(
+                        self.state_dir, self.run_id, **self.dependencies()
+                    )
+                except ValueError:
+                    os.write(second_write, b"R")
+                    os._exit(0)
+                os.write(second_write, b"S")
+                os._exit(93)
+            except BaseException:
+                os._exit(94)
+
+        os.close(second_write)
+        try:
+            # The first actor deliberately holds both lifecycle locks while
+            # the second process attempts the same run. It must not finish
+            # until the first has durably committed the verified snapshot.
+            ready, _, _ = select.select([second_read], [], [], 0.2)
+            self.assertFalse(ready, "second snapshot actor bypassed the lifecycle lock")
+        finally:
+            os.write(release_write, b"R")
+            os.close(release_write)
+
+        _, first_status = os.waitpid(first_pid, 0)
+        _, second_status = os.waitpid(second_pid, 0)
+        self.assertTrue(os.WIFEXITED(first_status))
+        self.assertEqual(os.WEXITSTATUS(first_status), 0)
+        self.assertTrue(os.WIFEXITED(second_status))
+        self.assertEqual(os.WEXITSTATUS(second_status), 0)
+        self.assertEqual(os.read(second_read, 1), b"R")
+        os.close(second_read)
+        os.close(started_read)
+
+        journal = helper.read_journal(self.state_dir, self.run_id)
+        self.assertEqual(journal["state"], "recovery_snapshot_verified")
+        self.assertEqual(journal["identity"]["current_mount"], 2)
+        snapshot = Path(journal["identity"]["snapshot"]["path"])
+        self.assertEqual(
+            (snapshot / "marker.txt").read_text(encoding="utf-8"),
+            "durable recovery payload",
+        )
+
     def test_process_exit_after_verified_journal_transition_leaves_durable_success(self):
         self._install_mount_verification()
         self._crash_child_after_transition("recovery_snapshot_verified", 89)
