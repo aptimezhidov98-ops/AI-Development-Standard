@@ -1174,3 +1174,102 @@ class SystemdLeaseIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExternalWatchdogTimerRecoveryTests(unittest.TestCase):
+    def recover(self, runner):
+        return systemd_lease.stop_watchdog_timer_for_external_recovery(
+            LEASE, RUN_ID, RUN_TOKEN, EXECUTABLE, ARGV, runner=runner
+        )
+
+    def test_stops_only_exact_timer_when_service_is_inactive(self):
+        runner = FakeSystemctl()
+        result = self.recover(runner)
+        stop_targets = [command[-1] for command in runner.commands if "stop" in command]
+        self.assertEqual(stop_targets, [TIMER_UNIT])
+        self.assertTrue(result["stopped"])
+        self.assertFalse(result["service_active"])
+        self.assertTrue(result["timer_stop_performed"])
+
+    def test_defers_without_stopping_timer_or_service_when_service_is_active(self):
+        runner = FakeSystemctl()
+        runner.service_state = "active"
+        result = self.recover(runner)
+        self.assertFalse(result["stopped"])
+        self.assertTrue(result["service_active"])
+        self.assertFalse(result["timer_stop_performed"])
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+    def test_does_not_stop_active_service_if_it_starts_during_timer_stop(self):
+        runner = FakeSystemctl()
+
+        def race_on_timer_stop(command, **kwargs):
+            result = runner(command, **kwargs)
+            if "stop" in command and command[-1] == TIMER_UNIT:
+                runner.service_state = "active"
+            return result
+
+        result = self.recover(race_on_timer_stop)
+        stop_targets = [command[-1] for command in runner.commands if "stop" in command]
+        self.assertEqual(stop_targets, [TIMER_UNIT])
+        self.assertFalse(result["stopped"])
+        self.assertTrue(result["service_active"])
+
+    def test_already_inactive_pair_needs_no_stop(self):
+        runner = FakeSystemctl()
+        runner.timer_state = "inactive"
+        runner.service_state = "inactive"
+        result = self.recover(runner)
+        self.assertTrue(result["stopped"])
+        self.assertFalse(result["timer_stop_performed"])
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+    def test_garbage_collected_inactive_pair_is_accepted_read_only(self):
+        runner = FakeSystemctl()
+        runner.timer_unloaded = True
+        runner.service_unloaded = True
+        result = self.recover(runner)
+        self.assertTrue(result["stopped"])
+        self.assertFalse(result["timer_stop_performed"])
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+    def test_pending_job_prevents_timer_stop(self):
+        runner = FakeSystemctl()
+        runner.pending_jobs = [(41, SERVICE_UNIT, "start", "waiting")]
+        with self.assertRaisesRegex(ValueError, "pending systemd jobs"):
+            self.recover(runner)
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+    def test_timer_stop_failure_never_stops_service(self):
+        runner = FakeSystemctl()
+        runner.fail_stop_for = TIMER_UNIT
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.recover(runner)
+        stop_targets = [command[-1] for command in runner.commands if "stop" in command]
+        self.assertEqual(stop_targets, [TIMER_UNIT])
+
+    def test_wrong_service_command_is_not_mistaken_for_a_garbage_collected_pair(self):
+        runner = FakeSystemctl()
+        original = runner.__call__
+
+        def wrong_command(command, **kwargs):
+            result = original(command, **kwargs)
+            if "show" in command and command[-1] == SERVICE_UNIT:
+                result.stdout = result.stdout.replace(
+                    "--run-token " + RUN_TOKEN, "--run-token " + "b" * 64
+                )
+            return result
+
+        with self.assertRaisesRegex(ValueError, "executable or arguments"):
+            self.recover(wrong_command)
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+    def test_garbage_collected_timer_with_active_service_fails_closed(self):
+        runner = FakeSystemctl()
+        runner.timer_unloaded = True
+        runner.service_state = "active"
+        with self.assertRaisesRegex(ValueError, "inactive/dead"):
+            self.recover(runner)
+        self.assertFalse(any("stop" in command for command in runner.commands))
+
+
