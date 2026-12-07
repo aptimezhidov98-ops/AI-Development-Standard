@@ -305,8 +305,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         shutil.rmtree(root)
 
 
-
-    def _create_real_filesystem_format_intent(self, root, run_id, *, format_image=False):
+    def _create_real_filesystem_format_intent(self, root, run_id):
         state_dir = root / "state"
         workspace_parent = root / "workspaces"
         image_parent = root / "images"
@@ -329,8 +328,6 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             state_dir, run_id, "image_created", "filesystem_format_intent"
         )
         self.assertEqual(journal["state"], "filesystem_format_intent")
-        if format_image:
-            helper.format_image(image, journal["identity"]["image"], 1024)
         return state_dir, workspace, image, journal["identity"]["image"]
 
     def test_recovers_real_ext4_format_after_process_death_before_journal_write(self):
@@ -399,8 +396,10 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
                     )
             format_again.assert_not_called()
             after = image.stat()
-            self.assertEqual((after.st_dev, after.st_ino, after.st_size),
-                             (before.st_dev, before.st_ino, before.st_size))
+            self.assertEqual(
+                (after.st_dev, after.st_ino, after.st_size),
+                (before.st_dev, before.st_ino, before.st_size),
+            )
             self.assertEqual(
                 helper.read_journal(state_dir, run_id), journal_before
             )
