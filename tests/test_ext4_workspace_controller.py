@@ -709,6 +709,7 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
             "deferred": True,
             "service_active": True,
             "workspace_ready": False,
+            "recovery_required": False,
         }
 
         with (
