@@ -34,6 +34,14 @@ except ImportError:  # Support direct execution from the scripts directory.
 
 
 
+_RECOVERY_HANDOFF_STATES = frozenset({
+    "recovery_inspection_intent",
+    "recovery_inspected",
+    "recovery_mount_intent",
+    "recovery_mounted",
+})
+
+
 _WATCHDOG_RECOVERY_STATES = frozenset({
     "watchdog_expiry_intent",
     "watchdog_candidate_stop_intent",
@@ -261,6 +269,24 @@ def prepare_ext4_workspace(
         if recovery.get("recovery_required") or recovery.get("state") == "recovery_required":
             raise WorkspaceRecoveryRequired(recovery)
         raise RuntimeError("watchdog recovery did not produce an explicit non-ready outcome")
+
+    if existing is not None and existing.get("state") == "recovery_inspection_intent":
+        inspection = recovery_inspection.inspect_recovery_workspace(state_dir, run_id)
+        raise WorkspaceRecoveryRequired({
+            "state": inspection["state"],
+            "recovery_required": True,
+            "workspace_ready": False,
+            "remount_authorized": False,
+            "inspection": inspection,
+        })
+
+    if existing is not None and existing.get("state") in _RECOVERY_HANDOFF_STATES:
+        raise WorkspaceRecoveryRequired({
+            "state": existing["state"],
+            "recovery_required": True,
+            "workspace_ready": False,
+            "remount_authorized": False,
+        })
 
     def finish_watchdog_lease(record):
         """Arm, reconcile, or read-only inspect the exact run-bound watchdog lease."""
