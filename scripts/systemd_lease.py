@@ -675,6 +675,92 @@ def verify_watchdog_lease_stopped(
     }
 
 
+
+def stop_watchdog_timer_for_external_recovery(
+    lease: dict,
+    run_id: str,
+    run_token: str,
+    expected_executable: str,
+    expected_argv: list[str],
+    runner=subprocess.run,
+) -> dict:
+    """Stop only the exact timer when its service is independently inactive.
+
+    This external-controller operation never stops the watchdog service. If
+    that service is active, it returns a deferred result so the caller can
+    release the lifecycle lock and let the in-service actor finish. If systemd
+    has garbage-collected the pair, read-only post-exit verification is used;
+    an active or ambiguous service remains fail-closed.
+    """
+    expected = systemd_lease_identity(run_id, run_token)
+    if lease != expected:
+        raise ValueError("watchdog lease identity differs from the exact run-derived pair")
+
+    try:
+        observation = inspect_systemd_lease(
+            lease,
+            run_id,
+            expected_executable,
+            expected_argv,
+            runner=runner,
+            require_timer_only_start=True,
+        )
+    except ValueError as error:
+        # A transient pair may already have been garbage-collected. Only this
+        # exact observation error permits the read-only post-exit verifier;
+        # command, trigger, load-state, or pending-job contradictions do not.
+        if "recorded systemd lease unit is not loaded" not in str(error):
+            raise
+        stopped = verify_watchdog_lease_stopped(
+            lease, run_id, run_token, runner=runner
+        )
+        return {
+            **stopped,
+            "service_active": False,
+            "timer_stop_performed": False,
+        }
+
+    if observation["service"]["active_state"] == "active":
+        return {
+            "stopped": False,
+            "service_active": True,
+            "timer_stop_performed": False,
+            "observation": observation,
+        }
+
+    timer_stop_performed = False
+    if observation["timer"]["active_state"] == "active":
+        _invoke_systemctl(
+            ["--job-mode=fail", "stop", expected["timer_unit"]],
+            runner,
+        )
+        timer_stop_performed = True
+        after_timer_stop = _inspect_quiesced_lease(lease, runner=runner)
+        if after_timer_stop["timer"]["active_state"] != "inactive":
+            raise RuntimeError("recorded watchdog timer did not become inactive")
+        if after_timer_stop["service"]["active_state"] == "active":
+            # The timer stop raced with a service start. Never stop that
+            # invocation; release the caller's lock and retry after it exits.
+            return {
+                "stopped": False,
+                "service_active": True,
+                "timer_stop_performed": True,
+                "observation": after_timer_stop,
+            }
+    elif observation["timer"]["active_state"] != "inactive":
+        raise ValueError("recorded watchdog timer is not in an inactive or active state")
+
+    stopped = verify_watchdog_lease_stopped(
+        lease, run_id, run_token, runner=runner
+    )
+    return {
+        **stopped,
+        "service_active": False,
+        "timer_stop_performed": timer_stop_performed,
+    }
+
+
+
 def quiesce_systemd_lease(
     lease: dict,
     run_id: str,
