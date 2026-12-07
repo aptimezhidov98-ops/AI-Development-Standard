@@ -238,6 +238,7 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
         self.assertEqual(after, before)
 
     def test_candidate_quiesce_side_effect_is_retryable_after_process_death(self):
+        (self.state_dir / f"{self.run_id}.json").unlink()
         self._create_expiry_intent(candidate=True)
         self._crash_child("after:candidate-quiesce", candidate=True)
         self.assertTrue(self.quiesce_marker.exists())
