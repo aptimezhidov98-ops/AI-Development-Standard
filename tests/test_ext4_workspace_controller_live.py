@@ -15,6 +15,7 @@ import unittest
 
 from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
+from scripts import loop_attachment_recovery
 from scripts import recovery_cleanup
 from scripts import recovery_freeze_snapshot
 from scripts import recovery_inspection
@@ -301,6 +302,175 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             (state_dir / recovery_freeze_snapshot._manifest_name(run_id)).exists()
         )
         shutil.rmtree(root)
+
+
+    def _create_real_loop_attach_intent(self, root, run_id):
+        state_dir = root / "state"
+        workspace_parent = root / "workspaces"
+        image_parent = root / "images"
+        for directory in (state_dir, workspace_parent, image_parent):
+            directory.mkdir(mode=0o700)
+        workspace = workspace_parent / run_id
+        workspace.mkdir(mode=0o700)
+        image = image_parent / f"{run_id}.img"
+
+        helper.create_initial_workspace_journal(
+            state_dir, run_id, workspace, image,
+            64 * 1024 * 1024, 1024, run_token=os.urandom(32).hex(),
+        )
+        image_identity = helper.create_sparse_image(image, 64 * 1024 * 1024)
+        journal = helper.transition_journal(
+            state_dir, run_id, "image_create_intent", "image_created",
+            {"image": image_identity},
+        )
+        journal = helper.transition_journal(
+            state_dir, run_id, "image_created", "filesystem_format_intent"
+        )
+        image_record = journal["identity"]["image"]
+        helper.format_image(image, image_record, 1024)
+        helper.verify_formatted_image(image, image_record, 1024)
+        journal = helper.transition_journal(
+            state_dir, run_id, "filesystem_format_intent", "filesystem_formatted"
+        )
+        journal = helper.transition_journal(
+            state_dir, run_id, "filesystem_formatted", "loop_attach_intent"
+        )
+        self.assertEqual(journal["state"], "loop_attach_intent")
+        return state_dir, image, image_record
+
+    def test_recovers_real_loop_attachment_after_process_death_before_journal_write(self):
+        run_id = f"ext4-loop-recovery-live-{os.getpid()}-{os.urandom(4).hex()}"
+        root = Path(tempfile.mkdtemp(prefix="ext4-loop-recovery-live-"))
+        root.chmod(0o700)
+        attachment = None
+        state_dir = root / "state"
+        image = root / "images" / f"{run_id}.img"
+        try:
+            state_dir, image, image_record = self._create_real_loop_attach_intent(root, run_id)
+            read_fd, write_fd = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    os.close(read_fd)
+                    child_attachment = helper.attach_loop_device(
+                        image,
+                        {
+                            "device": image_record["device"],
+                            "inode": image_record["inode"],
+                            "size": image_record["size"],
+                        },
+                    )
+                    os.write(write_fd, child_attachment.path.encode("ascii"))
+                    os._exit(87)
+                except BaseException:
+                    os._exit(99)
+
+            os.close(write_fd)
+            child_loop_path = os.read(read_fd, 256).decode("ascii")
+            os.close(read_fd)
+            _, status = os.waitpid(pid, 0)
+            self.assertTrue(os.WIFEXITED(status))
+            self.assertEqual(os.WEXITSTATUS(status), 87)
+            self.assertTrue(child_loop_path.startswith("/dev/loop"))
+            self.assertEqual(
+                helper.read_journal(state_dir, run_id)["state"],
+                "loop_attach_intent",
+            )
+
+            attachment, recovered = loop_attachment_recovery.recover_loop_attachment_intent(
+                state_dir, run_id
+            )
+            self.assertEqual(recovered["state"], "loop_attached")
+            self.assertEqual(recovered["identity"]["loop"], attachment.journal_identity())
+            self.assertEqual(recovered["identity"]["loop"]["path"], child_loop_path)
+
+            independently_opened = helper.open_recorded_loop_device(recovered)
+            try:
+                self.assertEqual(
+                    helper.verify_loop_attachment(
+                        independently_opened,
+                        {
+                            "device": image_record["device"],
+                            "inode": image_record["inode"],
+                            "size": image_record["size"],
+                        },
+                    ),
+                    recovered["identity"]["loop"],
+                )
+            finally:
+                independently_opened.close()
+        finally:
+            if attachment is not None and attachment.fd is not None:
+                helper.detach_loop_device(
+                    attachment,
+                    {
+                        "device": image_record["device"],
+                        "inode": image_record["inode"],
+                        "size": image_record["size"],
+                    },
+                )
+            elif image.exists():
+                try:
+                    orphan = loop_attachment_recovery.discover_unique_loop_attachment(
+                        image,
+                        {
+                            "device": image_record["device"],
+                            "inode": image_record["inode"],
+                            "size": image_record["size"],
+                        },
+                    )
+                except (RuntimeError, ValueError, OSError):
+                    orphan = None
+                if orphan is not None:
+                    helper.detach_loop_device(
+                        orphan,
+                        {
+                            "device": image_record["device"],
+                            "inode": image_record["inode"],
+                            "size": image_record["size"],
+                        },
+                    )
+            shutil.rmtree(root)
+
+    def test_duplicate_real_loop_attachments_block_recovery_without_detaching_either(self):
+        run_id = f"ext4-loop-duplicate-live-{os.getpid()}-{os.urandom(4).hex()}"
+        root = Path(tempfile.mkdtemp(prefix="ext4-loop-duplicate-live-"))
+        root.chmod(0o700)
+        attachments = []
+        image_record = None
+        try:
+            state_dir, image, image_record = self._create_real_loop_attach_intent(root, run_id)
+            expected_image = {
+                "device": image_record["device"],
+                "inode": image_record["inode"],
+                "size": image_record["size"],
+            }
+            attachments.append(helper.attach_loop_device(image, expected_image))
+            attachments.append(helper.attach_loop_device(image, expected_image))
+            before = [helper.verify_loop_attachment(item, expected_image) for item in attachments]
+            self.assertNotEqual(before[0]["path"], before[1]["path"])
+
+            with self.assertRaisesRegex(RuntimeError, "exactly one matching loop attachment"):
+                loop_attachment_recovery.recover_loop_attachment_intent(state_dir, run_id)
+
+            self.assertEqual(
+                helper.read_journal(state_dir, run_id)["state"],
+                "loop_attach_intent",
+            )
+            after = [helper.verify_loop_attachment(item, expected_image) for item in attachments]
+            self.assertEqual(after, before)
+        finally:
+            if image_record is not None:
+                expected_image = {
+                    "device": image_record["device"],
+                    "inode": image_record["inode"],
+                    "size": image_record["size"],
+                }
+                for item in attachments:
+                    if item.fd is not None:
+                        helper.detach_loop_device(item, expected_image)
+            shutil.rmtree(root)
+
 
 
 if __name__ == "__main__":
