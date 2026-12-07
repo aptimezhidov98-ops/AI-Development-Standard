@@ -51,7 +51,7 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
                     "path": str(self.image),
                     "parent_device": self.image.parent.stat().st_dev,
                     "parent_inode": self.image.parent.stat().st_ino,
-                    "device": 8, "inode": 1234, "size": 16 * 1024 * 1024,
+                    "device": None, "inode": None, "size": None,
                     "byte_limit": 16 * 1024 * 1024, "inode_limit": 128,
                 },
                 "loop": {
@@ -67,7 +67,10 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
         helper.write_journal(self.state_dir, self.run_id, initial)
         lease = systemd_lease.systemd_lease_identity(self.run_id, self.token)
         with helper.lifecycle_session(self.state_dir, self.run_id) as session:
-            session.transition("image_create_intent", "image_created")
+            session.transition(
+                "image_create_intent", "image_created",
+                {"image": {"device": 8, "inode": 1234, "size": 16 * 1024 * 1024}},
+            )
             session.transition("image_created", "filesystem_format_intent")
             session.transition("filesystem_format_intent", "filesystem_formatted")
             session.transition("filesystem_formatted", "loop_attach_intent")
