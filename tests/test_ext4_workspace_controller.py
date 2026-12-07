@@ -684,7 +684,9 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
             expected_executable=executable,
             expected_argv=argv,
         )
-        inspect.assert_called_once_with(Path("/state"), run_id)
+        inspect.assert_called_once_with(
+            Path("/state"), run_id, cgroup_root=Path("/sys/fs/cgroup")
+        )
 
     def test_active_watchdog_service_defers_without_running_recovery_inspection(self):
         events = []
