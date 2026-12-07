@@ -308,5 +308,72 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             self.assertEqual(session.read(), recovered)
 
 
+    def _advance_to_watchdog_expiry_intent(self, *, candidate=False):
+        if candidate:
+            self._add_candidate()
+            source = "candidate_started"
+        else:
+            source = "lease_armed"
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            session.transition(source, "watchdog_expiry_intent")
+
+    def _record_external_unmount(self, session, target):
+        self.assertEqual(session.read()["state"], "watchdog_unmount_intent")
+        self.assertEqual(str(target), WORKSPACE)
+        return session.record_verified_unmount("watchdog_unmount_intent", "watchdog_unmounted")
+
+    def test_external_controller_resumes_interrupted_expiry_without_candidate(self):
+        self._advance_to_watchdog_expiry_intent()
+        proof = {"stopped": True, "pending_jobs": []}
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with mock.patch.object(systemd_lease, "verify_watchdog_lease_stopped", return_value=proof) as verify:
+                result = watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                    session, unmount_actor=self._record_external_unmount
+                )
+            self.assertEqual(result["state"], "recovery_required")
+            self.assertTrue(result["recovery_required"])
+            self.assertEqual(session.read()["state"], "recovery_required")
+            self.assertEqual(verify.call_count, 3)
+
+    def test_external_controller_quiesces_candidate_before_unmount(self):
+        candidate = self._add_candidate()
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            session.transition("candidate_started", "watchdog_expiry_intent")
+        events = []
+        def quiesce(session, **kwargs):
+            events.append("quiesce")
+            self.assertEqual(session.read()["state"], "watchdog_candidate_stop_intent")
+            return {"quiesced": True, "empty": True}
+        def inspect(identity, run_id, token, cgroup_root, runner):
+            events.append("inspect")
+            self.assertEqual(identity, candidate)
+            return {"empty": True, "populated": False}
+        def unmount(session, target):
+            events.append("unmount")
+            return self._record_external_unmount(session, target)
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with mock.patch.object(systemd_lease, "verify_watchdog_lease_stopped", return_value={"stopped": True, "pending_jobs": []}):
+                result = watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                    session, candidate_quiescer=quiesce, candidate_inspector=inspect, unmount_actor=unmount
+                )
+            self.assertEqual(result["state"], "recovery_required")
+            self.assertEqual(events[0], "quiesce")
+            self.assertEqual(events[-1], "unmount")
+            self.assertGreaterEqual(events.count("inspect"), 2)
+
+    def test_external_controller_fails_closed_when_timer_or_service_is_not_stopped(self):
+        self._advance_to_watchdog_expiry_intent()
+        before = journal.read_journal(self.state_dir, RUN_ID)
+        def reject(*args, **kwargs):
+            raise ValueError("watchdog timer is still active")
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with mock.patch.object(systemd_lease, "verify_watchdog_lease_stopped", side_effect=reject):
+                with self.assertRaisesRegex(ValueError, "still active"):
+                    watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                        session, unmount_actor=self._record_external_unmount
+                    )
+            self.assertEqual(session.read(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

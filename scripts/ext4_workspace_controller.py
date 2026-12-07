@@ -19,6 +19,7 @@ try:
     from . import mount_namespace_witness
     from . import mount_intent_recovery
     from . import systemd_lease
+    from . import watchdog_recovery
 except ImportError:  # Support direct execution from the scripts directory.
     import ext4_workspace_helper as helper
     import initial_image_orphan_inspection
@@ -26,6 +27,23 @@ except ImportError:  # Support direct execution from the scripts directory.
     import mount_namespace_witness
     import mount_intent_recovery
     import systemd_lease
+    import watchdog_recovery
+
+
+def recover_interrupted_watchdog_expiry(
+    state_dir: Path, run_id: str, *,
+    cgroup_root: Path = Path("/sys/fs/cgroup"), runner=None,
+) -> dict:
+    """Run watchdog recovery with ownership-lock then per-run-lock ordering."""
+    state_dir = Path(state_dir)
+    if not state_dir.is_absolute() or str(state_dir) != os.path.abspath(os.fspath(state_dir)):
+        raise ValueError("state directory must be a canonical absolute path")
+    with helper.workspace_ownership_lock(state_dir):
+        with helper.lifecycle_session(state_dir, run_id) as session:
+            kwargs = {"cgroup_root": cgroup_root}
+            if runner is not None:
+                kwargs["runner"] = runner
+            return watchdog_recovery.reconcile_interrupted_watchdog_expiry(session, **kwargs)
 
 
 def _require_protected_directory(path: Path, label: str) -> None:

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+from pathlib import Path
 
-from scripts import systemd_lease
+from scripts import candidate_process_scope, ext4_workspace_helper, systemd_lease
 
 
 def _transition_verified(session, expected_state: str, new_state: str) -> dict:
@@ -89,3 +91,100 @@ def reconcile_watchdog_service_exit(
         "lease": observation,
         "recovery_required": journal["state"] == "recovery_required",
     }
+
+
+def reconcile_interrupted_watchdog_expiry(
+    session, *, cgroup_root: Path = Path("/sys/fs/cgroup"),
+    runner=subprocess.run, candidate_quiescer=None,
+    candidate_inspector=None, unmount_actor=None,
+) -> dict:
+    """Resume watchdog cleanup externally after its original process exits.
+
+    The exact journal-bound timer and service must already be inactive/dead
+    with no pending jobs. An active timer fails closed; this actor never stops
+    or restarts systemd units. Durable candidate and unmount intents are
+    resumed through the existing idempotent actors.
+    """
+    if (
+        not isinstance(getattr(session, "_run_id", None), str)
+        or not isinstance(getattr(session, "_dir_fd", None), int)
+        or not callable(getattr(session, "read", None))
+        or not callable(getattr(session, "transition", None))
+    ):
+        raise TypeError("an active per-run LifecycleSession is required")
+    journal = session.read()
+    if journal.get("schema_version") not in {7, 8}:
+        raise ValueError("interrupted watchdog recovery requires journal schema v7/v8")
+    run_id, token, identity = session._run_id, journal.get("run_token"), journal.get("identity")
+    if journal.get("run_id") != run_id or not isinstance(token, str) or not isinstance(identity, dict):
+        raise ValueError("interrupted watchdog journal identity is invalid")
+    lease = systemd_lease.systemd_lease_identity(run_id, token)
+    if identity.get("lease") != lease:
+        raise ValueError("interrupted watchdog lease differs from the exact run identity")
+    states = {
+        "watchdog_expiry_intent", "watchdog_candidate_stop_intent",
+        "watchdog_candidate_stopped", "watchdog_unmount_intent",
+        "watchdog_unmounted", "watchdog_lease_stop_intent",
+        "watchdog_lease_stopped", "recovery_required",
+    }
+    state = journal.get("state")
+    if state not in states:
+        raise ValueError("journal is not at an interrupted watchdog recovery boundary")
+
+    before_service_exit = states - {
+        "watchdog_lease_stop_intent", "watchdog_lease_stopped", "recovery_required"
+    }
+    if state in before_service_exit:
+        # A stopped service and stopped timer are required before continuing.
+        systemd_lease.verify_watchdog_lease_stopped(lease, run_id, token, runner=runner)
+        workspace = identity.get("workspace")
+        if not isinstance(workspace, dict) or not isinstance(workspace.get("path"), str):
+            raise ValueError("interrupted watchdog workspace identity is missing")
+        target = Path(workspace["path"])
+        if not target.is_absolute() or str(target) != os.path.abspath(os.fspath(target)):
+            raise ValueError("interrupted watchdog workspace path is not canonical")
+        candidate = identity.get("candidate")
+        quiesce = candidate_quiescer or candidate_process_scope.quiesce_candidate_scope
+        inspect = candidate_inspector or candidate_process_scope.inspect_candidate_scope
+        unmount = unmount_actor or ext4_workspace_helper._unmount_image_and_record_at
+
+        state = session.read().get("state")
+        if state == "watchdog_expiry_intent":
+            if identity.get("current_mount") is None:
+                raise ValueError("watchdog expiry intent has no current mount generation")
+            next_state = "watchdog_candidate_stop_intent" if candidate is not None else "watchdog_unmount_intent"
+            journal = _transition_verified(session, state, next_state)
+            state = journal["state"]
+
+        if state in {"watchdog_candidate_stop_intent", "watchdog_candidate_stopped"}:
+            if not isinstance(candidate, dict):
+                raise ValueError("watchdog candidate state has no immutable candidate identity")
+            stopped = quiesce(session, cgroup_root=cgroup_root, runner=runner)
+            if not stopped.get("quiesced") or not stopped.get("empty"):
+                raise RuntimeError("candidate scope quiescence was not independently verified")
+            observed = inspect(candidate, run_id, token, cgroup_root, runner)
+            if not observed.get("empty") or observed.get("populated"):
+                raise RuntimeError("candidate scope is not independently confirmed empty")
+            if state == "watchdog_candidate_stop_intent":
+                journal = _transition_verified(session, state, "watchdog_candidate_stopped")
+                state = journal["state"]
+            if state == "watchdog_candidate_stopped":
+                journal = _transition_verified(session, state, "watchdog_unmount_intent")
+                state = journal["state"]
+
+        if state == "watchdog_unmount_intent":
+            if candidate is not None:
+                observed = inspect(candidate, run_id, token, cgroup_root, runner)
+                if not observed.get("empty") or observed.get("populated"):
+                    raise RuntimeError("candidate scope is not empty before workspace unmount")
+            unmount(session, target)
+            journal = session.read()
+            if journal.get("state") != "watchdog_unmounted" or journal.get("identity", {}).get("current_mount") is not None:
+                raise RuntimeError("interrupted watchdog unmount was not durably verified")
+            state = journal["state"]
+
+        if state == "watchdog_unmounted":
+            _transition_verified(session, state, "watchdog_lease_stop_intent")
+
+    # Existing post-exit logic re-proves quiescence twice and is idempotent.
+    return reconcile_watchdog_service_exit(session, runner=runner)
