@@ -446,6 +446,24 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         self.assertNotIn("arm_lease", self.h.calls)
 
 
+    def test_existing_filesystem_formatted_state_resumes_at_loop_attach(self):
+        self.h.state = "filesystem_formatted"
+        self.h.identity["image"] = {
+            "device": 8, "inode": 99, "size": 64 * 1024 * 1024,
+        }
+
+        result = self.prepare()
+
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertEqual(self.h.calls[:4], [
+            "loop_attach_intent", "attach_loop", "verify_loop", "loop_attached",
+        ])
+        self.assertNotIn("resume_format", self.h.calls)
+        self.assertNotIn("format_image", self.h.calls)
+        self.assertNotIn("verify_image", self.h.calls)
+        self.assertNotIn("filesystem_format_intent", self.h.calls)
+        self.assertTrue(self.h.attachment.closed)
+
     def test_existing_format_intent_verifies_without_reformatting(self):
         self.h.state = "filesystem_format_intent"
         self.h.identity["image"] = {
