@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
@@ -302,6 +303,110 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             (state_dir / recovery_freeze_snapshot._manifest_name(run_id)).exists()
         )
         shutil.rmtree(root)
+
+
+
+    def _create_real_filesystem_format_intent(self, root, run_id, *, format_image=False):
+        state_dir = root / "state"
+        workspace_parent = root / "workspaces"
+        image_parent = root / "images"
+        for directory in (state_dir, workspace_parent, image_parent):
+            directory.mkdir(mode=0o700)
+        workspace = workspace_parent / run_id
+        workspace.mkdir(mode=0o700)
+        image = image_parent / f"{run_id}.img"
+
+        helper.create_initial_workspace_journal(
+            state_dir, run_id, workspace, image,
+            64 * 1024 * 1024, 1024, run_token=os.urandom(32).hex(),
+        )
+        image_identity = helper.create_sparse_image(image, 64 * 1024 * 1024)
+        journal = helper.transition_journal(
+            state_dir, run_id, "image_create_intent", "image_created",
+            {"image": image_identity},
+        )
+        journal = helper.transition_journal(
+            state_dir, run_id, "image_created", "filesystem_format_intent"
+        )
+        self.assertEqual(journal["state"], "filesystem_format_intent")
+        if format_image:
+            helper.format_image(image, journal["identity"]["image"], 1024)
+        return state_dir, workspace, image, journal["identity"]["image"]
+
+    def test_recovers_real_ext4_format_after_process_death_before_journal_write(self):
+        run_id = f"ext4-format-recovery-live-{os.getpid()}-{os.urandom(4).hex()}"
+        root = Path(tempfile.mkdtemp(prefix="ext4-format-recovery-live-"))
+        root.chmod(0o700)
+        try:
+            state_dir, workspace, image, image_record = (
+                self._create_real_filesystem_format_intent(root, run_id)
+            )
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    helper.format_image(image, image_record, 1024)
+                except BaseException:
+                    os._exit(99)
+                os._exit(87)
+
+            _, status = os.waitpid(pid, 0)
+            self.assertTrue(os.WIFEXITED(status))
+            self.assertEqual(os.WEXITSTATUS(status), 87)
+            interrupted = helper.read_journal(state_dir, run_id)
+            self.assertEqual(interrupted["state"], "filesystem_format_intent")
+            self.assertEqual(interrupted["identity"]["image"], image_record)
+
+            with mock.patch.object(
+                helper, "format_image",
+                side_effect=AssertionError("recovery must never repeat mkfs.ext4"),
+            ) as format_again:
+                recovered = helper.resume_initial_formatting(
+                    state_dir, run_id, workspace, image, 64 * 1024 * 1024, 1024
+                )
+            format_again.assert_not_called()
+            self.assertEqual(recovered["state"], "filesystem_formatted")
+            self.assertEqual(recovered["identity"]["image"], image_record)
+            verified = helper.verify_formatted_image(image, image_record, 1024)
+            self.assertEqual(verified["filesystem"], "ext4")
+            self.assertEqual(verified["image_bytes"], 64 * 1024 * 1024)
+            self.assertEqual(verified["inode_count"], 1024)
+            self.assertEqual(verified["reserved_blocks"], 0)
+            final_journal = helper.read_journal(state_dir, run_id)
+            self.assertEqual(final_journal["state"], "filesystem_formatted")
+            self.assertEqual(final_journal["identity"]["image"], image_record)
+        finally:
+            shutil.rmtree(root)
+
+    def test_invalid_real_ext4_format_intent_fails_closed_without_reformatting(self):
+        run_id = f"ext4-format-invalid-live-{os.getpid()}-{os.urandom(4).hex()}"
+        root = Path(tempfile.mkdtemp(prefix="ext4-format-invalid-live-"))
+        root.chmod(0o700)
+        try:
+            state_dir, workspace, image, image_record = (
+                self._create_real_filesystem_format_intent(root, run_id)
+            )
+            before = image.stat()
+            journal_before = helper.read_journal(state_dir, run_id)
+            self.assertEqual(journal_before["state"], "filesystem_format_intent")
+
+            with mock.patch.object(
+                helper, "format_image",
+                side_effect=AssertionError("fail-closed recovery must not invoke mkfs.ext4"),
+            ) as format_again:
+                with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                    helper.resume_initial_formatting(
+                        state_dir, run_id, workspace, image, 64 * 1024 * 1024, 1024
+                    )
+            format_again.assert_not_called()
+            after = image.stat()
+            self.assertEqual((after.st_dev, after.st_ino, after.st_size),
+                             (before.st_dev, before.st_ino, before.st_size))
+            self.assertEqual(
+                helper.read_journal(state_dir, run_id), journal_before
+            )
+            self.assertEqual(image_record["inode"], before.st_ino)
+        finally:
+            shutil.rmtree(root)
 
 
     def _create_real_loop_attach_intent(self, root, run_id):
