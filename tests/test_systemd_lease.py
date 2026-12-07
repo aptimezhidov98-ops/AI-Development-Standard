@@ -52,6 +52,18 @@ class FakeSystemctl:
 
     def __call__(self, command, **kwargs):
         self.commands.append(command)
+        if "--property=LoadState" in command:
+            unit = command[-1]
+            unloaded = (
+                self.timer_unloaded if unit == TIMER_UNIT
+                else self.service_unloaded if unit == SERVICE_UNIT
+                else False
+            )
+            return subprocess.CompletedProcess(
+                command, 0,
+                stdout=("not-found" if unloaded else "loaded") + "\\n",
+                stderr="",
+            )
         if "show" in command:
             unit = command[-1]
             if unit == TIMER_UNIT:
