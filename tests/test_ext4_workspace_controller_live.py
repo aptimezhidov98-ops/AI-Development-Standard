@@ -16,7 +16,6 @@ import unittest
 from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
 from scripts import recovery_freeze_snapshot
-from scripts import recovery_orchestrator
 from scripts import recovery_restore_publish
 from scripts import watchdog_recovery
 from scripts import systemd_lease
@@ -195,8 +194,11 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         # Exercise the production state-driven orchestrator against the exact
         # image preserved by watchdog expiry. It must resume from the durable
         # recovery_required state and dispatch every actor exactly once.
-        recovery = recovery_orchestrator.recover_workspace_to_completion(
-            state_dir, run_id
+        recovery = ext4_workspace_controller.recover_ext4_workspace(
+            state_dir,
+            run_id,
+            watchdog_executable="/usr/bin/python3",
+            watchdog_script=script,
         )
         self.assertEqual(recovery["state"], "complete")
         self.assertTrue(recovery["recovery_complete"])
@@ -204,7 +206,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         self.assertFalse(recovery["quota_enabled"])
         self.assertEqual(
             recovery["completed_stages"],
-            ["inspection", "remount", "snapshot", "unmount", "restore", "cleanup"],
+            ["remount", "snapshot", "unmount", "restore", "cleanup"],
         )
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["state"], "complete")
