@@ -18,6 +18,7 @@ try:
     from . import loop_attachment_recovery
     from . import mount_namespace_witness
     from . import mount_intent_recovery
+    from . import recovery_inspection
     from . import systemd_lease
     from . import watchdog_recovery
 except ImportError:  # Support direct execution from the scripts directory.
@@ -26,6 +27,7 @@ except ImportError:  # Support direct execution from the scripts directory.
     import loop_attachment_recovery
     import mount_namespace_witness
     import mount_intent_recovery
+    import recovery_inspection
     import systemd_lease
     import watchdog_recovery
 
@@ -66,7 +68,7 @@ def recover_interrupted_watchdog_expiry(
     watchdog_script: Path | None = None,
     cgroup_root: Path = Path("/sys/fs/cgroup"), runner=None,
 ) -> dict:
-    """Run exact watchdog recovery under ownership-lock then per-run-lock order."""
+    """Reconcile expiry, then inspect schema-v8 resources after releasing locks."""
     state_dir = Path(state_dir)
     if not state_dir.is_absolute() or str(state_dir) != os.path.abspath(os.fspath(state_dir)):
         raise ValueError("state directory must be a canonical absolute path")
@@ -90,9 +92,43 @@ def recover_interrupted_watchdog_expiry(
             }
             if runner is not None:
                 kwargs["runner"] = runner
-            return watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+            result = watchdog_recovery.reconcile_interrupted_watchdog_expiry(
                 session, **kwargs
             )
+
+    # Inspection owns and reacquires both locks itself. Never call it while the
+    # non-reentrant LifecycleSession or the ownership lock is still held.
+    if result.get("deferred") or result.get("service_active"):
+        return {
+            **result,
+            "workspace_ready": False,
+            "recovery_required": False,
+        }
+    if result.get("state") != "recovery_required":
+        return result
+
+    if journal.get("schema_version") != 8:
+        return {
+            **result,
+            "workspace_ready": False,
+            "remount_authorized": False,
+            "inspection_skipped": "schema_v8_required",
+        }
+
+    inspection_kwargs = {"cgroup_root": cgroup_root}
+    if runner is not None:
+        inspection_kwargs["systemd_runner"] = runner
+    inspection = recovery_inspection.inspect_recovery_workspace(
+        state_dir, run_id, **inspection_kwargs
+    )
+    return {
+        **result,
+        "state": inspection["state"],
+        "recovery_required": True,
+        "workspace_ready": False,
+        "remount_authorized": False,
+        "inspection": inspection,
+    }
 
 
 def _require_protected_directory(path: Path, label: str) -> None:
