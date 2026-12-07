@@ -1,6 +1,6 @@
 # Production watchdog expiry actor contract
 
-**Status:** the in-service watchdog expiry actor, external interrupted-expiry reconciler, exact timer-only quiescence, and controller recovery routing are implemented and passed unit/live validation on PR #13 at code HEAD `575d91c57ee9346148353569228f5b951860568d`. The broader ext4 workspace lifecycle is still staged and does not enable workspace quota.
+**Status:** the in-service watchdog expiry actor, external interrupted-expiry reconciler, exact timer-only quiescence, controller recovery routing, and schema-v8 recovery inspection are implemented and passed unit/live validation on PR #13 at code HEAD `f07475d73be11ae2e0ee469da3f3b1498b9a85c7`. Recovery remount and snapshot/finalization remain staged; workspace quota is not enabled.
 
 ## 1. Implemented building blocks
 
@@ -61,27 +61,29 @@ The external controller reconciliation path is implemented:
 - if the service is active, recovery defers and does not stop it;
 - if the timer is active while its service is inactive, recovery stops only that exact timer and rechecks service state and pending jobs;
 - if the service races into active state during timer stop, recovery defers without stopping the service;
-- `ext4_workspace_controller.recover_interrupted_watchdog_expiry()` invokes this under global ownership-lock → per-run-lock order and supplies the exact watchdog command identity;
-- `prepare_ext4_workspace()` automatically routes watchdog-recovery journal states through this path.
+- `ext4_workspace_controller.recover_interrupted_watchdog_expiry()` invokes this under global ownership-lock → per-run-lock order and supplies the exact watchdog command identity.
 
-The preparation API never reports a watchdog-cleaned workspace as ready. It raises `WorkspaceRecoveryDeferred` while the service remains active, or `WorkspaceRecoveryRequired` after the actor reaches `recovery_required`. Ambiguous systemd observations and pending jobs fail closed.
+After watchdog cleanup reaches `recovery_required`, the controller releases both locks before invoking the schema-v8 recovery-inspection actor. Successful inspection records `recovery_inspected` and keeps `remount_authorized=false`. Schema-v7 journals remain at `recovery_required` because the inspection actor requires schema v8.
+
+`prepare_ext4_workspace()` automatically routes watchdog states through recovery. It raises `WorkspaceRecoveryDeferred` while the service is active and `WorkspaceRecoveryRequired` after cleanup/inspection. It retries an interrupted `recovery_inspection_intent` and refuses to treat `recovery_inspected`, `recovery_mount_intent`, or `recovery_mounted` as a prepared workspace. The recovery-remount actor is not automatically invoked until write-freeze, snapshot, and finalization orchestration can follow it safely.
 
 A watchdog-unmounted workspace is not equivalent to a normally finalized workspace: no verified snapshot is implied. Never jump directly to loop detach, workspace restore, `complete`, or `HARNESS_PASS`. Never delete the only backing image or journal during watchdog cleanup.
 
 ## 5. Verification evidence
 
-On exact code HEAD `575d91c57ee9346148353569228f5b951860568d`:
+On exact code HEAD `f07475d73be11ae2e0ee469da3f3b1498b9a85c7`:
 
 - `tests/test_watchdog_expiry.py` covers in-service expiry, external timer-only quiescence handoff, deferred behavior while the service is active, and fail-closed behavior for invalid command identity.
 - `tests/test_systemd_lease.py` covers exact timer-only stop, service-active deferral, service-start race during timer stop, already-inactive and garbage-collected unit pairs, pending jobs, wrong service command, and timer-stop failure.
 - `tests/test_watchdog_interrupted_expiry_crash.py` kills child processes at ten durable/side-effect boundaries and verifies safe retry using the real journal and lifecycle lock.
+- `tests/test_ext4_workspace_controller.py` verifies lock release before recovery inspection, schema-v8 inspection handoff, retry of interrupted inspection, and non-ready behavior for every recovery handoff state.
 - `tests/test_watchdog_expiry_live.py` and the Linux workflow exercise the production watchdog with real transient systemd units, an ext4 loop mount, and candidate-scope cleanup.
-- Validate standard [#47793679687](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47793679687) — SUCCESS; **596 tests passed, 10 skipped**.
+- Validate standard [#47795740001](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47795740001) — SUCCESS; **600 tests passed, 10 skipped**.
 - Windows finalization fail-closed job — SUCCESS.
-- Linux sandbox probe [#47793679891](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47793679891) — SUCCESS, including live systemd/ext4 controller and watchdog cleanup integration.
+- Linux sandbox probe [#47795739892](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/47795739892) — SUCCESS, including live systemd/ext4 controller and watchdog cleanup integration.
 
 ## 6. Completion gate
 
-The in-service watchdog expiry actor, external interrupted-expiry reconciler, timer-only quiescence, automatic controller recovery routing, focused process-crash matrix, and privileged live probes are verified on the stated HEAD. The broader ext4 workspace lifecycle is not complete until recovery inspection/remount, freeze/snapshot/restore orchestration, and the full lifecycle crash matrix pass on the same exact PR HEAD. Shipped workspace quota remains disabled.
+The in-service watchdog expiry actor, external interrupted-expiry reconciler, timer-only quiescence, automatic controller recovery routing, schema-v8 recovery inspection, focused process-crash matrix, and privileged live probes are verified on the stated HEAD. The broader ext4 workspace lifecycle is not complete until recovery remount, write freeze, durable snapshot/restore/publication, and the full lifecycle crash matrix pass on the same exact PR HEAD. Shipped workspace quota remains disabled.
 
 Implementation note: `RefuseManualStart=yes` denies explicit manual activation while allowing indirect activation through a dependency/trigger. See the [systemd.unit documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#RefuseManualStart=).
