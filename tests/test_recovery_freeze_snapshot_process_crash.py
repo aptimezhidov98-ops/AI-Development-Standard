@@ -290,8 +290,6 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix" and hasattr(os, "fork"), "requires POSIX fork")
     def test_concurrent_snapshot_actors_serialize_and_only_one_commits(self):
-        import select
-
         self._install_mount_verification()
         started_read, started_write = os.pipe()
         release_read, release_write = os.pipe()
