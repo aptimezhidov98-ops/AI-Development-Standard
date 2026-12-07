@@ -604,18 +604,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
 
 
 class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
-    def test_recovery_passes_exact_command_and_preserves_lock_order(self):
-        events = []
-        session = mock.Mock()
-        run_id = "run-one"
-        token = "a" * 64
-        script = Path("/opt/watchdog_expiry.py")
-        executable = "/usr/bin/python3"
-        argv = [
-            executable, str(script), "--state-dir", "/state",
-            "--run-id", run_id, "--run-token", token,
-        ]
-
+    def _lock_contexts(self, events, session):
         @contextmanager
         def ownership_lock(state_dir):
             events.append("ownership-enter")
@@ -628,9 +617,10 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
             yield session
             events.append("session-exit")
 
-        with (
-            mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=ownership_lock),
-            mock.patch.object(controller.helper, "lifecycle_session", side_effect=lifecycle_session),
+        return ownership_lock, lifecycle_session
+
+    def _command_patches(self, run_id, token, script, executable, argv):
+        return (
             mock.patch.object(
                 controller, "_validate_watchdog_command_paths",
                 return_value=(executable, script),
@@ -639,26 +629,142 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
                 controller.systemd_lease, "_watchdog_command",
                 return_value=(executable, argv),
             ),
+        )
+
+    def test_recovery_inspects_after_releasing_lifecycle_and_ownership_locks(self):
+        events = []
+        session = mock.Mock()
+        run_id = "run-one"
+        token = "a" * 64
+        session.read.return_value = {"schema_version": 8, "run_token": token}
+        script = Path("/opt/watchdog_expiry.py")
+        executable = "/usr/bin/python3"
+        argv = [
+            executable, str(script), "--state-dir", "/state",
+            "--run-id", run_id, "--run-token", token,
+        ]
+        ownership_lock, lifecycle_session = self._lock_contexts(events, session)
+        inspection = {
+            "state": "recovery_inspected",
+            "remount_authorized": False,
+        }
+
+        def inspect_after_release(state_dir, requested_run_id, **kwargs):
+            events.append("inspection")
+            return inspection
+
+        with (
+            mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=ownership_lock),
+            mock.patch.object(controller.helper, "lifecycle_session", side_effect=lifecycle_session),
+            *self._command_patches(run_id, token, script, executable, argv),
             mock.patch.object(
                 controller.watchdog_recovery, "reconcile_interrupted_watchdog_expiry",
                 return_value={"state": "recovery_required", "recovery_required": True},
             ) as reconcile,
+            mock.patch.object(
+                controller.recovery_inspection, "inspect_recovery_workspace",
+                side_effect=inspect_after_release,
+            ) as inspect,
         ):
             result = controller.recover_interrupted_watchdog_expiry(
                 Path("/state"), run_id
             )
 
-        self.assertEqual(result["state"], "recovery_required")
         self.assertEqual(events, [
-            "ownership-enter", "session-enter", "session-exit", "ownership-exit",
+            "ownership-enter", "session-enter", "session-exit",
+            "ownership-exit", "inspection",
         ])
+        self.assertEqual(result["state"], "recovery_inspected")
+        self.assertTrue(result["recovery_required"])
+        self.assertFalse(result["workspace_ready"])
+        self.assertFalse(result["remount_authorized"])
         reconcile.assert_called_once_with(
             session,
             cgroup_root=Path("/sys/fs/cgroup"),
             expected_executable=executable,
             expected_argv=argv,
         )
+        inspect.assert_called_once_with(Path("/state"), run_id)
 
+    def test_active_watchdog_service_defers_without_running_recovery_inspection(self):
+        events = []
+        session = mock.Mock()
+        run_id = "run-one"
+        token = "a" * 64
+        session.read.return_value = {"schema_version": 8, "run_token": token}
+        script = Path("/opt/watchdog_expiry.py")
+        executable = "/usr/bin/python3"
+        argv = [
+            executable, str(script), "--state-dir", "/state",
+            "--run-id", run_id, "--run-token", token,
+        ]
+        ownership_lock, lifecycle_session = self._lock_contexts(events, session)
+        deferred = {
+            "state": "watchdog_expiry_intent",
+            "deferred": True,
+            "service_active": True,
+            "workspace_ready": False,
+        }
+
+        with (
+            mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=ownership_lock),
+            mock.patch.object(controller.helper, "lifecycle_session", side_effect=lifecycle_session),
+            *self._command_patches(run_id, token, script, executable, argv),
+            mock.patch.object(
+                controller.watchdog_recovery, "reconcile_interrupted_watchdog_expiry",
+                return_value=deferred,
+            ),
+            mock.patch.object(
+                controller.recovery_inspection, "inspect_recovery_workspace"
+            ) as inspect,
+        ):
+            result = controller.recover_interrupted_watchdog_expiry(
+                Path("/state"), run_id
+            )
+
+        self.assertEqual(result, deferred)
+        self.assertEqual(events, [
+            "ownership-enter", "session-enter", "session-exit", "ownership-exit",
+        ])
+        inspect.assert_not_called()
+
+    def test_schema_v7_recovery_stays_recovery_required_without_v8_inspection(self):
+        events = []
+        session = mock.Mock()
+        run_id = "run-one"
+        token = "a" * 64
+        session.read.return_value = {"schema_version": 7, "run_token": token}
+        script = Path("/opt/watchdog_expiry.py")
+        executable = "/usr/bin/python3"
+        argv = [
+            executable, str(script), "--state-dir", "/state",
+            "--run-id", run_id, "--run-token", token,
+        ]
+        ownership_lock, lifecycle_session = self._lock_contexts(events, session)
+        recovery_required = {
+            "state": "recovery_required",
+            "recovery_required": True,
+            "workspace_ready": False,
+        }
+
+        with (
+            mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=ownership_lock),
+            mock.patch.object(controller.helper, "lifecycle_session", side_effect=lifecycle_session),
+            *self._command_patches(run_id, token, script, executable, argv),
+            mock.patch.object(
+                controller.watchdog_recovery, "reconcile_interrupted_watchdog_expiry",
+                return_value=recovery_required,
+            ),
+            mock.patch.object(
+                controller.recovery_inspection, "inspect_recovery_workspace"
+            ) as inspect,
+        ):
+            result = controller.recover_interrupted_watchdog_expiry(
+                Path("/state"), run_id
+            )
+
+        self.assertEqual(result, recovery_required)
+        inspect.assert_not_called()
 
 
 if __name__ == "__main__":
