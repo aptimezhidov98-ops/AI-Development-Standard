@@ -44,6 +44,11 @@ _STAGE_BY_STATE = {
 }
 
 
+def supports_recovery_state(state: str) -> bool:
+    """Return whether a durable journal state is a supported recovery boundary."""
+    return isinstance(state, str) and state in _STAGE_BY_STATE
+
+
 def recover_workspace_to_completion(
     state_dir: Path,
     run_id: str,
