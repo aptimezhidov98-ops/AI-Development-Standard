@@ -840,14 +840,14 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
                 controller, "recover_interrupted_watchdog_expiry"
             ) as watchdog,
         ):
-            orchestrator.recover_workspace_to_completion.return_value = self.completed
+            orchestrator.return_value = self.completed
             result = controller.recover_ext4_workspace(
                 self.state_dir, self.run_id
             )
 
         self.assertEqual(result, self.completed)
         watchdog.assert_not_called()
-        orchestrator.recover_workspace_to_completion.assert_called_once_with(
+        orchestrator.assert_called_once_with(
             self.state_dir, self.run_id
         )
 
@@ -885,7 +885,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
                 controller.recovery_orchestrator, "recover_workspace_to_completion"
             ) as orchestrator,
         ):
-            orchestrator.recover_workspace_to_completion.side_effect = orchestrate
+            orchestrator.side_effect = orchestrate
             result = controller.recover_ext4_workspace(
                 self.state_dir, self.run_id,
                 watchdog_executable="/usr/bin/python3",
@@ -902,7 +902,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
             watchdog_script=Path("/opt/watchdog_expiry.py"),
             cgroup_root=Path("/sys/fs/cgroup/custom"),
         )
-        orchestrator.recover_workspace_to_completion.assert_called_once_with(
+        orchestrator.assert_called_once_with(
             self.state_dir, self.run_id
         )
 
@@ -930,7 +930,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
                 controller.recover_ext4_workspace(self.state_dir, self.run_id)
 
         self.assertEqual(raised.exception.result, deferred)
-        orchestrator.recover_workspace_to_completion.assert_not_called()
+        orchestrator.assert_not_called()
 
     def test_legacy_watchdog_recovery_remains_operator_review_only(self):
         self.journal.update(schema_version=7, state="watchdog_lease_stop_intent")
@@ -956,7 +956,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
                 controller.recover_ext4_workspace(self.state_dir, self.run_id)
 
         self.assertEqual(raised.exception.result, blocked)
-        orchestrator.recover_workspace_to_completion.assert_not_called()
+        orchestrator.assert_not_called()
 
     def test_non_recovery_journal_is_rejected_without_dispatch(self):
         self.journal["state"] = "mounted"
@@ -971,7 +971,7 @@ class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not a recovery boundary"):
                 controller.recover_ext4_workspace(self.state_dir, self.run_id)
 
-        orchestrator.recover_workspace_to_completion.assert_not_called()
+        orchestrator.assert_not_called()
 
 
 
