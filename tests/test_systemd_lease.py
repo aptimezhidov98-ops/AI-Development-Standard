@@ -61,7 +61,7 @@ class FakeSystemctl:
             )
             return subprocess.CompletedProcess(
                 command, 0,
-                stdout=("not-found" if unloaded else "loaded") + "\\n",
+                stdout=("not-found" if unloaded else "loaded") + "\n",
                 stderr="",
             )
         if "show" in command:
