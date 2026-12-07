@@ -343,6 +343,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix="ext4-loop-recovery-live-"))
         root.chmod(0o700)
         attachment = None
+        image_record = None
         state_dir = root / "state"
         image = root / "images" / f"{run_id}.img"
         try:
@@ -409,7 +410,7 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
                         "size": image_record["size"],
                     },
                 )
-            elif image.exists():
+            elif image.exists() and image_record is not None:
                 try:
                     orphan = loop_attachment_recovery.discover_unique_loop_attachment(
                         image,
