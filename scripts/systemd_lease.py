@@ -696,6 +696,21 @@ def stop_watchdog_timer_for_external_recovery(
     if lease != expected:
         raise ValueError("watchdog lease identity differs from the exact run-derived pair")
 
+    timer_load = _unit_load_state(expected["timer_unit"], runner=runner)
+    service_load = _unit_load_state(expected["service_unit"], runner=runner)
+    if timer_load == "not-found" or service_load == "not-found":
+        # A transient pair may be garbage-collected asymmetrically. In that
+        # case no unit may be stopped; the read-only post-exit verifier must
+        # prove both exact IDs inactive/dead and no pending jobs.
+        stopped = verify_watchdog_lease_stopped(
+            lease, run_id, run_token, runner=runner
+        )
+        return {
+            **stopped,
+            "service_active": False,
+            "timer_stop_performed": False,
+        }
+
     try:
         observation = inspect_systemd_lease(
             lease,
