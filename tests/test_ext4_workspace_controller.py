@@ -811,5 +811,165 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
         inspect.assert_not_called()
 
 
+class ExplicitWorkspaceRecoveryEntryTests(unittest.TestCase):
+    def setUp(self):
+        self.state_dir = Path("/state")
+        self.run_id = "run-one"
+        self.journal = {
+            "schema_version": 8,
+            "run_id": self.run_id,
+            "state": "recovery_inspected",
+        }
+        self.completed = {
+            "run_id": self.run_id,
+            "state": "complete",
+            "recovery_complete": True,
+            "workspace_ready": False,
+            "quota_enabled": False,
+        }
+
+    def test_explicit_recovery_resumes_inspected_journal_without_watchdog_replay(self):
+        with (
+            mock.patch.object(
+                controller.helper, "read_journal", return_value=self.journal
+            ),
+            mock.patch.object(
+                controller, "recovery_orchestrator", create=True
+            ) as orchestrator,
+            mock.patch.object(
+                controller, "recover_interrupted_watchdog_expiry"
+            ) as watchdog,
+        ):
+            orchestrator.recover_workspace_to_completion.return_value = self.completed
+            result = controller.recover_ext4_workspace(
+                self.state_dir, self.run_id
+            )
+
+        self.assertEqual(result, self.completed)
+        watchdog.assert_not_called()
+        orchestrator.recover_workspace_to_completion.assert_called_once_with(
+            self.state_dir, self.run_id
+        )
+
+    def test_explicit_recovery_reconciles_watchdog_before_dispatching_actors(self):
+        self.journal["state"] = "watchdog_lease_stop_intent"
+        events = []
+        watchdog_result = {
+            "state": "recovery_inspected",
+            "recovery_required": True,
+            "workspace_ready": False,
+            "remount_authorized": False,
+        }
+
+        def watchdog_recovery(*args, **kwargs):
+            events.append("watchdog")
+            return watchdog_result
+
+        def orchestrate(*args, **kwargs):
+            events.append("orchestrator")
+            return self.completed
+
+        with (
+            mock.patch.object(
+                controller.helper, "read_journal", return_value=self.journal
+            ),
+            mock.patch.object(
+                controller, "recover_interrupted_watchdog_expiry",
+                side_effect=watchdog_recovery,
+            ),
+            mock.patch.object(
+                controller, "recovery_orchestrator", create=True
+            ) as orchestrator,
+        ):
+            orchestrator.recover_workspace_to_completion.side_effect = orchestrate
+            result = controller.recover_ext4_workspace(
+                self.state_dir, self.run_id,
+                watchdog_executable="/usr/bin/python3",
+                watchdog_script=Path("/opt/watchdog_expiry.py"),
+                cgroup_root=Path("/sys/fs/cgroup/custom"),
+            )
+
+        self.assertEqual(result, self.completed)
+        self.assertEqual(events, ["watchdog", "orchestrator"])
+        controller.recover_interrupted_watchdog_expiry.assert_called_once_with(
+            self.state_dir,
+            self.run_id,
+            watchdog_executable="/usr/bin/python3",
+            watchdog_script=Path("/opt/watchdog_expiry.py"),
+            cgroup_root=Path("/sys/fs/cgroup/custom"),
+        )
+        orchestrator.recover_workspace_to_completion.assert_called_once_with(
+            self.state_dir, self.run_id
+        )
+
+    def test_active_watchdog_defers_and_never_starts_destructive_recovery(self):
+        self.journal["state"] = "watchdog_expiry_intent"
+        deferred = {
+            "state": "watchdog_expiry_intent",
+            "deferred": True,
+            "service_active": True,
+            "workspace_ready": False,
+        }
+        with (
+            mock.patch.object(
+                controller.helper, "read_journal", return_value=self.journal
+            ),
+            mock.patch.object(
+                controller, "recover_interrupted_watchdog_expiry",
+                return_value=deferred,
+            ),
+            mock.patch.object(
+                controller, "recovery_orchestrator", create=True
+            ) as orchestrator,
+        ):
+            with self.assertRaises(controller.WorkspaceRecoveryDeferred) as raised:
+                controller.recover_ext4_workspace(self.state_dir, self.run_id)
+
+        self.assertEqual(raised.exception.result, deferred)
+        orchestrator.recover_workspace_to_completion.assert_not_called()
+
+    def test_legacy_watchdog_recovery_remains_operator_review_only(self):
+        self.journal.update(schema_version=7, state="watchdog_lease_stop_intent")
+        blocked = {
+            "state": "recovery_required",
+            "recovery_required": True,
+            "workspace_ready": False,
+            "inspection_skipped": "schema_v8_required",
+        }
+        with (
+            mock.patch.object(
+                controller.helper, "read_journal", return_value=self.journal
+            ),
+            mock.patch.object(
+                controller, "recover_interrupted_watchdog_expiry",
+                return_value=blocked,
+            ),
+            mock.patch.object(
+                controller, "recovery_orchestrator", create=True
+            ) as orchestrator,
+        ):
+            with self.assertRaises(controller.WorkspaceRecoveryRequired) as raised:
+                controller.recover_ext4_workspace(self.state_dir, self.run_id)
+
+        self.assertEqual(raised.exception.result, blocked)
+        orchestrator.recover_workspace_to_completion.assert_not_called()
+
+    def test_non_recovery_journal_is_rejected_without_dispatch(self):
+        self.journal["state"] = "mounted"
+        with (
+            mock.patch.object(
+                controller.helper, "read_journal", return_value=self.journal
+            ),
+            mock.patch.object(
+                controller, "recovery_orchestrator", create=True
+            ) as orchestrator,
+        ):
+            with self.assertRaisesRegex(ValueError, "not a recovery boundary"):
+                controller.recover_ext4_workspace(self.state_dir, self.run_id)
+
+        orchestrator.recover_workspace_to_completion.assert_not_called()
+
+
+
 if __name__ == "__main__":
     unittest.main()
