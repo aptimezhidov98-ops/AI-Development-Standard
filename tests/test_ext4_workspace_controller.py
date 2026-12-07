@@ -619,8 +619,9 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
 
         return ownership_lock, lifecycle_session
 
+    @contextmanager
     def _command_patches(self, run_id, token, script, executable, argv):
-        return (
+        with (
             mock.patch.object(
                 controller, "_validate_watchdog_command_paths",
                 return_value=(executable, script),
@@ -629,7 +630,8 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
                 controller.systemd_lease, "_watchdog_command",
                 return_value=(executable, argv),
             ),
-        )
+        ):
+            yield
 
     def test_recovery_inspects_after_releasing_lifecycle_and_ownership_locks(self):
         events = []
@@ -656,7 +658,7 @@ class WatchdogRecoveryControllerEntryTests(unittest.TestCase):
         with (
             mock.patch.object(controller.helper, "workspace_ownership_lock", side_effect=ownership_lock),
             mock.patch.object(controller.helper, "lifecycle_session", side_effect=lifecycle_session),
-            *self._command_patches(run_id, token, script, executable, argv),
+            self._command_patches(run_id, token, script, executable, argv),
             mock.patch.object(
                 controller.watchdog_recovery, "reconcile_interrupted_watchdog_expiry",
                 return_value={"state": "recovery_required", "recovery_required": True},
