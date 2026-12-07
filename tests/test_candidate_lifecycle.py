@@ -1,5 +1,6 @@
 """Tests for journal-first candidate launch intent preparation."""
 
+import os
 import tempfile
 import unittest
 from unittest import mock
@@ -101,7 +102,7 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         self.assertEqual(len(self.session.transitions), 1)
 
     def test_rejects_unsupported_schema_or_non_lease_armed_state_before_preflight(self):
-        for state, version in (("mounted", 6), ("lease_armed", 5), ("lease_armed", 8)):
+        for state, version in (("mounted", 6), ("lease_armed", 5), ("lease_armed", 9)):
             session = FakeSession(self.workspace, state=state, schema_version=version)
             with self.subTest(state=state, version=version):
                 with self.assertRaises(ValueError):
@@ -113,6 +114,16 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         session = FakeSession(self.workspace, schema_version=7)
         result = self.record(session=session)
         self.assertEqual(result["schema_version"], 7)
+        self.assertEqual(result["state"], "candidate_launch_intent")
+        self.assertEqual(result["revision"], 9)
+        self.assertEqual(session.transitions[0][0:2], (
+            "lease_armed", "candidate_launch_intent"
+        ))
+
+    def test_schema_v8_lease_armed_journal_uses_candidate_intent_contract(self):
+        session = FakeSession(self.workspace, schema_version=8)
+        result = self.record(session=session)
+        self.assertEqual(result["schema_version"], 8)
         self.assertEqual(result["state"], "candidate_launch_intent")
         self.assertEqual(result["revision"], 9)
         self.assertEqual(session.transitions[0][0:2], (
@@ -283,8 +294,10 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         self.assertFalse(image_path.exists())
 
 
-    def candidate_state_session(self, state):
-        session = FakeSession(self.workspace, state=state, revision=9)
+    def candidate_state_session(self, state, *, schema_version=6):
+        session = FakeSession(
+            self.workspace, state=state, revision=9, schema_version=schema_version
+        )
         session.journal["identity"]["candidate"] = {
             "scope_unit": candidate_scope_unit(RUN_ID, TOKEN),
             "argv_sha256": "b" * 64,
@@ -313,6 +326,23 @@ class CandidateLaunchIntentTests(unittest.TestCase):
         )
         self.assertEqual(result["journal"]["state"], "candidate_started")
         self.assertEqual(result["journal"]["revision"], 10)
+
+    def test_candidate_started_accepts_schema_v8_journal(self):
+        session = self.candidate_state_session(
+            "candidate_launch_intent", schema_version=8
+        )
+        observation = {
+            "unit": candidate_scope_unit(RUN_ID, TOKEN),
+            "active_state": "active",
+            "populated": True,
+            "empty": False,
+        }
+        with mock.patch.object(
+            candidate_lifecycle, "inspect_candidate_scope", return_value=observation
+        ):
+            result = candidate_lifecycle.mark_candidate_started(session)
+        self.assertEqual(result["journal"]["schema_version"], 8)
+        self.assertEqual(result["journal"]["state"], "candidate_started")
 
     def test_candidate_started_refuses_inactive_or_empty_scope(self):
         for observation in (
@@ -358,6 +388,19 @@ class CandidateLaunchIntentTests(unittest.TestCase):
 
         self.assertEqual(session.journal["state"], "candidate_stop_intent")
         self.assertEqual(len(session.transitions), 1)
+
+    def test_stop_accepts_schema_v8_journal(self):
+        session = self.candidate_state_session(
+            "candidate_started", schema_version=8
+        )
+        with mock.patch.object(
+            candidate_lifecycle,
+            "quiesce_candidate_scope",
+            return_value={"quiesced": True, "empty": True},
+        ):
+            result = candidate_lifecycle.stop_candidate(session)
+        self.assertEqual(result["journal"]["schema_version"], 8)
+        self.assertEqual(result["journal"]["state"], "candidate_stopped")
 
     def test_stop_can_resume_from_existing_stop_intent(self):
         session = self.candidate_state_session("candidate_stop_intent")
