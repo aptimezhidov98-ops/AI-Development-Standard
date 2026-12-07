@@ -19,6 +19,7 @@ try:
     from . import mount_namespace_witness
     from . import mount_intent_recovery
     from . import recovery_inspection
+    from . import recovery_orchestrator
     from . import systemd_lease
     from . import watchdog_recovery
 except ImportError:  # Support direct execution from the scripts directory.
@@ -28,6 +29,7 @@ except ImportError:  # Support direct execution from the scripts directory.
     import mount_namespace_witness
     import mount_intent_recovery
     import recovery_inspection
+    import recovery_orchestrator
     import systemd_lease
     import watchdog_recovery
 
@@ -137,6 +139,98 @@ def recover_interrupted_watchdog_expiry(
         "remount_authorized": False,
         "inspection": inspection,
     }
+
+def recover_ext4_workspace(
+    state_dir: Path,
+    run_id: str,
+    *,
+    watchdog_executable: str | None = None,
+    watchdog_script: Path | None = None,
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    runner=None,
+) -> dict:
+    """Explicitly resume schema-v8 recovery through verified terminal cleanup.
+
+    This operation is intentionally separate from prepare_ext4_workspace:
+    callers must opt into remount, snapshot, restore/publication, and cleanup.
+    Watchdog-expiry states are first reconciled and inspected; only an exact
+    schema-v8 recovery_inspected handoff may enter the state-driven orchestrator.
+    """
+    state_dir = Path(state_dir)
+    if (
+        not state_dir.is_absolute()
+        or str(state_dir) != os.path.abspath(os.fspath(state_dir))
+    ):
+        raise ValueError("state directory must be a canonical absolute path")
+    if not isinstance(run_id, str) or not run_id:
+        raise ValueError("a valid run identifier is required")
+
+    journal = helper.read_journal(state_dir, run_id)
+    if (
+        not isinstance(journal, dict)
+        or journal.get("run_id") != run_id
+        or journal.get("schema_version") not in {7, 8}
+        or not isinstance(journal.get("state"), str)
+    ):
+        raise ValueError("recovery requires the exact run journal")
+
+    state = journal["state"]
+    if state in _WATCHDOG_RECOVERY_STATES:
+        watchdog_kwargs = {
+            "watchdog_executable": watchdog_executable,
+            "watchdog_script": watchdog_script,
+            "cgroup_root": cgroup_root,
+        }
+        if runner is not None:
+            watchdog_kwargs["runner"] = runner
+        handoff = recover_interrupted_watchdog_expiry(
+            state_dir, run_id, **watchdog_kwargs
+        )
+        if handoff.get("deferred") or handoff.get("service_active"):
+            raise WorkspaceRecoveryDeferred(handoff)
+        if (
+            journal.get("schema_version") != 8
+            or handoff.get("state") != "recovery_inspected"
+            or handoff.get("recovery_required") is not True
+            or handoff.get("workspace_ready") is not False
+            or handoff.get("remount_authorized") is not False
+        ):
+            raise WorkspaceRecoveryRequired(handoff)
+
+        # The watchdog reconciler owns its locks. Re-read after it returns so
+        # orchestration starts only from the exact durable inspection handoff.
+        journal = helper.read_journal(state_dir, run_id)
+        if (
+            not isinstance(journal, dict)
+            or journal.get("schema_version") != 8
+            or journal.get("run_id") != run_id
+            or journal.get("state") != "recovery_inspected"
+        ):
+            raise WorkspaceRecoveryRequired({
+                **handoff,
+                "state": journal.get("state") if isinstance(journal, dict) else None,
+                "workspace_ready": False,
+                "remount_authorized": False,
+            })
+        state = journal["state"]
+
+    if journal.get("schema_version") != 8:
+        raise ValueError("automatic full recovery requires schema v8")
+    if not recovery_orchestrator.supports_recovery_state(state):
+        raise ValueError(f"journal state is not a recovery boundary: {state}")
+
+    result = recovery_orchestrator.recover_workspace_to_completion(
+        state_dir, run_id
+    )
+    if (
+        not isinstance(result, dict)
+        or result.get("state") != "complete"
+        or result.get("recovery_complete") is not True
+        or result.get("workspace_ready") is not False
+        or result.get("quota_enabled") is not False
+    ):
+        raise RuntimeError("full workspace recovery did not confirm a safe terminal result")
+    return result
 
 
 def _require_protected_directory(path: Path, label: str) -> None:
