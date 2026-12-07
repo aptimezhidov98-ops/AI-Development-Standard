@@ -301,6 +301,9 @@ class RecoveryFreezeSnapshotProcessCrashTests(unittest.TestCase):
             try:
                 os.close(started_read)
                 os.close(release_write)
+                # Do not keep the competing actor's pipe alive in this child.
+                os.close(second_read)
+                os.close(second_write)
 
                 def pause_after_copy(source, destination):
                     real_creator(source, destination)
