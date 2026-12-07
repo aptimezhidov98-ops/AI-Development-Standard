@@ -15,8 +15,12 @@ import unittest
 
 from scripts import ext4_workspace_controller
 from scripts import ext4_workspace_helper as helper
+from scripts import recovery_cleanup
 from scripts import recovery_freeze_snapshot
+from scripts import recovery_inspection
+from scripts import recovery_remount
 from scripts import recovery_restore_publish
+from scripts import recovery_unmount_detach
 from scripts import watchdog_recovery
 from scripts import systemd_lease
 
@@ -191,9 +195,82 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         journal = helper.read_journal(state_dir, run_id)
         self.assertEqual(journal["state"], "recovery_required")
 
-        # Exercise the production state-driven orchestrator against the exact
-        # image preserved by watchdog expiry. It must resume from the durable
-        # recovery_required state and dispatch every actor exactly once.
+        # Kill a separate process after each production controller/actor
+        # hand-off has durably advanced the journal but before its caller can
+        # observe the result. Every restart must resume from that exact state.
+        crash_plan = (
+            ("controller_inspection", "recovery_inspected", 80),
+            ("remount", "recovery_mounted", 81),
+            ("snapshot", "recovery_snapshot_verified", 82),
+            ("unmount", "loop_detached", 83),
+            ("restore", "workspace_restored", 84),
+            ("cleanup", "complete", 85),
+        )
+        orchestrator = ext4_workspace_controller.recovery_orchestrator
+        original_orchestrator = orchestrator.recover_workspace_to_completion
+
+        for crash_stage, expected_state, exit_code in crash_plan:
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    if crash_stage == "controller_inspection":
+                        original_inspection = (
+                            ext4_workspace_controller.recovery_inspection
+                            .inspect_recovery_workspace
+                        )
+
+                        def crash_after_inspection(*args, **kwargs):
+                            original_inspection(*args, **kwargs)
+                            os._exit(exit_code)
+
+                        ext4_workspace_controller.recovery_inspection.inspect_recovery_workspace = (
+                            crash_after_inspection
+                        )
+                    else:
+                        def dispatch_with_crash(state_path, identifier):
+                            actors = {
+                                "journal_reader": helper.read_journal,
+                                "inspection_actor": recovery_inspection.inspect_recovery_workspace,
+                                "remount_actor": recovery_remount.remount_recovery_workspace,
+                                "snapshot_actor": recovery_freeze_snapshot.freeze_and_snapshot_recovery_workspace,
+                                "unmount_actor": recovery_unmount_detach.unmount_and_detach_recovery_workspace,
+                                "restore_actor": recovery_restore_publish.restore_and_publish_recovery_workspace,
+                                "cleanup_actor": recovery_cleanup.cleanup_recovery_artifacts,
+                            }
+                            actor_key = f"{crash_stage}_actor"
+                            original_actor = actors[actor_key]
+
+                            def crash_after_actor(*args, **kwargs):
+                                original_actor(*args, **kwargs)
+                                os._exit(exit_code)
+
+                            actors[actor_key] = crash_after_actor
+                            return original_orchestrator(
+                                state_path, identifier, **actors
+                            )
+
+                        orchestrator.recover_workspace_to_completion = (
+                            dispatch_with_crash
+                        )
+
+                    ext4_workspace_controller.recover_ext4_workspace(
+                        state_dir,
+                        run_id,
+                        watchdog_executable="/usr/bin/python3",
+                        watchdog_script=script,
+                    )
+                except BaseException:
+                    os._exit(99)
+                os._exit(0)
+
+            _, status = os.waitpid(pid, 0)
+            self.assertTrue(os.WIFEXITED(status))
+            self.assertEqual(os.WEXITSTATUS(status), exit_code)
+            journal = helper.read_journal(state_dir, run_id)
+            self.assertEqual(journal["state"], expected_state)
+
+        # A fresh controller invocation must verify terminal cleanup rather
+        # than trusting the child process's last in-memory result.
         recovery = ext4_workspace_controller.recover_ext4_workspace(
             state_dir,
             run_id,
