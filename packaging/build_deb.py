@@ -123,10 +123,10 @@ def build_package(source_root: Path, output: Path) -> Path:
         _copy_file(sudoers_source, documentation_root / "sudoers.example", 0o440)
         _copy_file(install_guide, documentation_root / "README.install", 0o644)
         build_info = (
-            f"Package: {PACKAGE_NAME}\\n"
-            f"Package-Version: {PACKAGE_VERSION}\\n"
-            f"Source-Commit: {source_commit}\\n"
-            "Source-Tree-Clean: yes\\n"
+            f"Package: {PACKAGE_NAME}\n"
+            f"Package-Version: {PACKAGE_VERSION}\n"
+            f"Source-Commit: {source_commit}\n"
+            "Source-Tree-Clean: yes\n"
         )
         build_info_path = documentation_root / "BUILD-INFO"
         build_info_path.write_text(build_info, encoding="utf-8")
