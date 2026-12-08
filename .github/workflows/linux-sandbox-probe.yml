@@ -16,6 +16,7 @@ on:
       - "scripts/workspace_helper.py"
       - "scripts/workspace_helper_protocol.py"
       - "packaging/**"
+      - "docs/benchmark-runs/PRIVILEGED-WORKSPACE-HELPER-INSTALL.md"
       - "scripts/initial_image_orphan_inspection.py"
       - "scripts/loop_attachment_recovery.py"
       - "scripts/mount_intent_recovery.py"
