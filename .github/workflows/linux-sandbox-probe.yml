@@ -961,7 +961,7 @@ jobs:
           mkdir -p "$build_info_dir"
           dpkg-deb --extract "$package" "$build_info_dir"
           package_commit="$(sed -n 's/^Source-Commit: //p' "$build_info_dir/usr/share/doc/ai-development-standard-workspace-helper/BUILD-INFO")"
-          package_tree_clean="$(sed -n 's/^Source-Tree-Clean: //p' "$build_info_dir/usr/share/doc/ai-development-standard-workspace-helper/BUILD-INFO")"
+          package_tree_clean="$(sed -n 's/^Source-Tracked-Tree-Clean: //p' "$build_info_dir/usr/share/doc/ai-development-standard-workspace-helper/BUILD-INFO")"
           if [[ "$package_commit" != "$expected_commit" || "$package_tree_clean" != "yes" ]]; then
             echo "::error::Package source identity does not match the exact trusted checkout."
             exit 1
