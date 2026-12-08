@@ -678,7 +678,7 @@ def main(stdin=None, stdout=None, environ=None) -> int:
                 except Exception:
                     response = {"protocol_version": 1, "ok": False, "error": "operation_failed"}
 
-    output_stream.write(json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\\n")
+    output_stream.write(json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False) + chr(10))
     output_stream.flush()
     return 0 if response.get("ok") is True else 1
 
