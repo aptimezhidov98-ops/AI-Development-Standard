@@ -97,6 +97,19 @@ class WorkspaceHelperPackageTests(unittest.TestCase):
         for dependency in ("python3", "e2fsprogs", "util-linux", "systemd", "sudo"):
             self.assertIn(dependency, dependencies)
 
+
+    def test_package_records_the_exact_source_commit_for_privileged_probe(self):
+        expected_commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=REPOSITORY_ROOT, text=True
+        ).strip()
+        build_info = self._extract_member_text(
+            self.members[
+                "usr/share/doc/ai-development-standard-workspace-helper/BUILD-INFO"
+            ]
+        )
+        self.assertIn(f"Source-Commit: {expected_commit}", build_info)
+        self.assertIn("Package-Version: 0.1.0", build_info)
+
     def test_entrypoint_and_exact_trusted_module_allowlist_are_installed(self):
         entrypoint = self.members[
             "usr/libexec/ai-development-standard/workspace_helper.py"
