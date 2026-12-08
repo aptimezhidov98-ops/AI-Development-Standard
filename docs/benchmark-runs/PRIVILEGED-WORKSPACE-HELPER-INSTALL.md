@@ -62,10 +62,10 @@ sudo visudo -cf /etc/sudoers.d/ai-development-standard-workspace-helper
 The rule authorizes only this exact interpreter invocation and fixed helper path:
 
 ```text
-/usr/bin/python3 -I -B /usr/libexec/ai-development-standard/workspace_helper.py
+/usr/bin/python3 ^-I -B /usr/libexec/ai-development-standard/workspace_helper[.]py$
 ```
 
-The sudoers entry pins the complete argument string (`-I -B` plus the fixed helper path); it must not use the special `""` no-arguments marker, and it must not omit the argument pattern (which would permit arbitrary arguments). The runner invokes this exact command with `sudo -n`, sends the bounded JSON request over standard input, and never passes request data as command-line arguments or uses a shell. The helper independently verifies `SUDO_UID`/`SUDO_GID` and membership in the dedicated group. If authorization or the installed trust boundary is absent, it fails closed.
+The sudoers entry uses an anchored POSIX extended regular expression for the complete interpreter argument string. This requires sudo 1.9.10 or newer (Ubuntu 24.04 provides a newer version). The anchors and escaped literal dot restrict execution to `-I -B` and this exact helper path; `-c`, extra arguments, and alternate scripts do not match. Do not remove the argument pattern or replace it with an unrestricted rule. The runner invokes this exact command with `sudo -n`, sends the bounded JSON request over standard input, and never passes request data as command-line arguments or uses a shell. The helper independently verifies `SUDO_UID`/`SUDO_GID` and membership in the dedicated group. If authorization or the installed trust boundary is absent, it fails closed.
 
 ## Security and lifecycle boundaries
 
