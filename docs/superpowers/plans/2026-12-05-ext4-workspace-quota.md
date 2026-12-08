@@ -784,3 +784,16 @@ Workspace quotas remain disabled; PR #13 remains Draft and unmerged. `main` was 
 **Next step:** extend `scripts/recovery_restore_publish.py` for normal `loop_detached`, preserving the existing recovery route. Verify exact snapshot manifest and workspace/image identity, atomic workspace displacement/publication, restored-tree identity/content, and crash/re-entry semantics. Then adapt cleanup and mount-namespace witness retention/removal. Do not enable workspace quotas or merge PR #13.
 
 Workspace quotas remain disabled; PR #13 remains Draft and unmerged. `main` was not changed.
+
+
+### Normal finalization restore/publication — completed checkpoint (2026-12-08)
+
+**Verified code HEAD:** `9e62fdac8cc9c36858d26f2743ebff4a1059f31b`. Validate standard run `48084769678` completed SUCCESS: **642 repository tests passed, 14 skipped**, including the expanded restore/publication process-crash matrix. Linux sandbox probe run `48084769665` completed SUCCESS; all 22 privileged/live steps passed, including Bubblewrap, systemd, ext4 workspace controller, watchdog cleanup and bounded tmpfs probes.
+
+**Implemented:** `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()` supports normal finalization from exactly the immutable initial mount generation 1 and the existing multi-generation recovery route. It reuses the no-follow, parent-pinned snapshot identity verification while the snapshot is at its sibling path; after publication, retries verify the same device/inode at the workspace path instead of incorrectly reopening the now-absent snapshot name. It validates the durable manifest and snapshot content, exact workspace/image/loop identities, mount absence, detached loop, stopped lease and quiescent candidate scope. The original empty mountpoint and verified snapshot are displaced/published through separate durable intents and `renameat2(RENAME_NOREPLACE)`; each rename is followed by parent-directory fsync and the restored tree is verified again against the manifest. The backing image and displaced directory remain intact for cleanup.
+
+**Tests:** the existing unit suite covers snapshot mismatch, path ambiguity, fsync interruption/retry, active watchdog/candidate rejection and idempotent terminal retry. The process-crash test class now runs the same four real `fork` death boundaries for both recovery and normal generation 1: before and after each of the two renames. A first CI pass exposed that an already-published snapshot must be verified at the destination rather than the old sibling path; this retry handling was corrected and the final full CI passed.
+
+**Next step:** extend `scripts/recovery_cleanup.py` for normal `workspace_restored`, preserving the ordered removal of displaced directory, backing image, manifest and initial mount-namespace witness (last). Add normal cleanup unit and process-crash/re-entry coverage. Do not enable workspace quotas or merge PR #13.
+
+PR #13 remains Draft and unmerged; `main` was not changed. Workspace quotas remain disabled.

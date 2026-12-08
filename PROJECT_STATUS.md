@@ -7,10 +7,9 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Проверенный code HEAD: `59734ea63b56b4ab7207aba3f43d78c24c3283c8`.
-- Validate standard run `48069933462`: **SUCCESS** на текущем HEAD; compileall, документационная проверка, полный `unittest discover -s tests`, benchmark baseline/reference, consumer acceptance/unit tests и Windows fail-closed checks завершились успешно.
-- Linux sandbox probe run `48069933748`: **SUCCESS** на том же HEAD; privileged/live Bubblewrap, systemd, ext4 workspace controller, watchdog cleanup и bounded tmpfs probes прошли. Встроенный в Linux workflow полный unit-suite step для pull-request event штатно skipped; полный suite выполнен в Validate standard.
-- Предыдущий промежуточный HEAD `3d3f810...` был заменён новым `59734ea...` после изменения process-crash regression assertions; CI на промежуточном HEAD отменён concurrency, оба workflow на итоговом HEAD завершились SUCCESS.
+- Проверенный code HEAD: `9e62fdac8cc9c36858d26f2743ebff4a1059f31b`.
+- Validate standard run `48084769678`: **SUCCESS** на этом HEAD; compileall, документационная проверка, полный repository unit suite (**642 tests, 14 skipped**), benchmark baseline/reference, consumer acceptance/unit tests и Windows fail-closed checks завершились успешно.
+- Linux sandbox probe run `48084769665`: **SUCCESS** на том же HEAD; все 22 шага прошли, включая live Bubblewrap/systemd/ext4 controller, watchdog cleanup и bounded tmpfs probes. Полный suite выполняется в Validate standard; отдельный unit-suite step Linux workflow для pull-request event штатно skipped.
 - PR содержит 155 изменённых файлов. `main` не изменялась; merge, release и deploy не выполнялись.
 - Hosted systemd manager не поддерживает запрошенное scope property `TemporaryFileSystem`. Workspace quota не реализована и остаётся выключенной.
 
@@ -35,7 +34,7 @@
 
 ## Открытые задачи — не считать выполненными
 
-1. Проверить и расширить `scripts/recovery_restore_publish.py` для normal состояния `loop_detached`: atomic workspace displacement/publication, exact snapshot manifest, restored-tree verification и crash/re-entry retry semantics. После этого проверить `scripts/recovery_cleanup.py` на normal lifecycle и mount-witness retention/removal.
+1. Расширить `scripts/recovery_cleanup.py` для normal lifecycle: проверить exact restored workspace/snapshot identity, displaced directory, image, manifest и mount-namespace witness; сохранить ordered cleanup, witness removal last и process-crash/re-entry semantics.
 2. После завершения normal finalization интегрировать ext4 workspace в Generic runner `prepare`: опциональные `sandbox.workspace_image_bytes` и `workspace_inode_limit`, mount до fixture copy, watchdog lease до PREPARED, fail-closed сохранение ambiguous state. Не включать настройки в shipped profiles.
 3. Завершить общий runner lifecycle: prepare → candidate handoff → candidate stop → watchdog/lease finalization → snapshot → restore → cleanup → acceptance/evidence publication.
 4. Реализовать внешний candidate CLI launcher только после выбора CLI и проверки non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation — отдельные security gates; секреты не передавать через argv/environment.
@@ -44,7 +43,7 @@
 
 ## Следующий шаг
 
-Реализовать normal `loop_detached` путь в `scripts/recovery_restore_publish.py`, не меняя существующий recovery path. Сверить snapshot manifest, exact workspace/image identity, displaced-workspace identity, atomic rename/publication и restored-tree verification. Добавить unit и process-crash/re-entry tests для каждой durable границы. Затем отдельно адаптировать cleanup и mount-namespace witness lifecycle. Не включать workspace quota.
+Проверить и расширить `scripts/recovery_cleanup.py` для normal `workspace_restored`: сохранить точные identity checks и порядок удаления displaced directory → backing image → manifest → initial mount-namespace witness (последним). Добавить normal unit и process-crash/re-entry tests; не менять уже подтверждённые restore/recovery routes и не включать workspace quota.
 
 ## Normal finalization unmount/detach — completed checkpoint (2026-12-08)
 
@@ -53,6 +52,17 @@
 - `tests/test_recovery_unmount_detach.py` покрывает normal generation-1 success/retry, отказ на recovery mount history, повреждённый/усечённый snapshot, неверные loop/mount/lease и конкурирующий actor. `tests/test_recovery_unmount_detach_process_crash.py` повторяет четыре реальные `fork` process-death границы и для normal finalization, и для recovery: до unmount side effect, после unmount side effect, до detach side effect и после detach side effect.
 - Validate standard `48069933462`: **SUCCESS** на HEAD `59734ea63b56b4ab7207aba3f43d78c24c3283c8`; полный repository unit suite и остальные проверки workflow прошли. Linux sandbox probe `48069933748`: **SUCCESS** на том же HEAD; privileged/live probes прошли.
 - PR #13 открыт, Draft, не смержен; base `main` не изменялась. Workspace quotas выключены.
+
+## Normal finalization restore/publication — completed checkpoint (2026-12-08)
+
+- `scripts/recovery_restore_publish.py::restore_and_publish_recovery_workspace()` теперь явно поддерживает обе траектории: normal finalization с единственной immutable mount generation 1 и recovery с append-only multi-generation history. Существующий durable state graph `loop_detached → restore_displace_intent → workspace_displaced → restore_publish_intent → workspace_restored` сохранён.
+- Перед публикацией actor сверяет exact run-bound snapshot path, no-follow directory identity, parent device, snapshot device/inode, durable source manifest и содержимое snapshot. Проверяются workspace/image/loop identity, отсутствие mount, detached loop, stopped watchdog lease и quiescent candidate scope. Original empty mountpoint перемещается через `renameat2(RENAME_NOREPLACE)`; snapshot публикуется отдельным intent-first rename. После публикации restored tree повторно сверяется с manifest. Backing image и displaced directory сохраняются для отдельного cleanup actor.
+- Retry корректно различает snapshot на исходном sibling path и уже опубликованный snapshot в workspace path. После crash между каждым durable intent/rename операция сверяет точные inode identities и не перезаписывает существующие пути.
+- `tests/test_recovery_restore_publish_process_crash.py` теперь запускает все четыре реальные `fork` process-death/re-entry границы как для recovery, так и для normal generation 1: до/после displacement rename и до/после publication rename. `tests/test_recovery_restore_publish.py` сохраняет regression для fsync failure, ambiguous paths, snapshot mismatch, active lease/candidate и idempotent terminal retry.
+- На точном HEAD `9e62fdac8cc9c36858d26f2743ebff4a1059f31b`: Validate standard run `48084769678` **SUCCESS** — 642 repository tests, 14 skipped; Linux sandbox probe run `48084769665` **SUCCESS** — все 22 privileged/live steps прошли.
+- PR #13 остаётся Draft и не объединён; `main` не менялась. Workspace quotas выключены.
+
+**Next step:** normal lifecycle support in `scripts/recovery_cleanup.py`, including initial mount-namespace witness validation and last-in-order removal, with focused and process-crash/re-entry tests.
 
 ## Источник истины
 
