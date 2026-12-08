@@ -124,6 +124,45 @@ class WorkspaceHelperPackageTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, installed)
 
+
+    def test_all_installed_trusted_modules_import_from_the_fixed_library_root(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            subprocess.run(
+                ["dpkg-deb", "--extract", str(self.package), temporary],
+                check=True,
+                capture_output=True,
+            )
+            library_root = (
+                Path(temporary) / "usr" / "lib" / "ai-development-standard" / "scripts"
+            )
+            import_script = """
+import importlib
+import sys
+from pathlib import Path
+
+library_root = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(library_root.parent))
+modules = sorted(sys.argv[2:])
+for name in modules:
+    module = importlib.import_module("scripts." + name)
+    module_path = Path(module.__file__).resolve()
+    if library_root not in module_path.parents:
+        raise SystemExit(f"module escaped trusted library root: {name} -> {module_path}")
+for name, module in tuple(sys.modules.items()):
+    if name == "scripts" or name.startswith("scripts."):
+        module_file = getattr(module, "__file__", None)
+        if module_file is not None and library_root not in Path(module_file).resolve().parents:
+            raise SystemExit(f"imported package member escaped trusted root: {name}")
+print(f"PASS: imported {len(modules)} trusted modules from {library_root}")
+"""
+            modules = sorted(name[:-3] for name in EXPECTED_TRUSTED_MODULES if name.endswith(".py") and name != "__init__.py")
+            subprocess.run(
+                [sys.executable, "-I", "-B", "-c", import_script, str(library_root), *modules],
+                check=True,
+                text=True,
+                capture_output=True,
+            )
+
     def test_all_package_payload_entries_are_root_owned(self):
         payload = [
             member for name, member in self.members.items()
