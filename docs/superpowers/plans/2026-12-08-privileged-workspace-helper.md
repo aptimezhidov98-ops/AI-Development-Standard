@@ -19,7 +19,7 @@
 - Only `prepare` and read-only `inspect` are available in protocol v1.
 - No caller-controlled paths, commands, executable names, environment maps, cleanup targets, or module names.
 - Root execution may use only root-owned, non-group/world-writable installed code and fixed absolute paths.
-- Sudo authorization is restricted to the exact isolated interpreter/helper invocation with no extra arguments; runner uses `sudo -n`.
+- Sudo authorization uses an anchored POSIX ERE to restrict the interpreter argument string to the exact isolated helper invocation; runner uses `sudo -n`.
 - Never return a run token, full journal, credentials, or raw traceback.
 - Ambiguous failures preserve journal and recoverable resources; never run generic recursive cleanup.
 - Existing runs/profiles without ext4 limits retain their current behavior.
@@ -162,3 +162,12 @@
 - [ ] Run focused package tests and full validation CI on the fix branch.
 - [ ] Re-run owner-confirmed privileged Gate B on the merged `main` commit; do not mark Gate B complete before the installed-helper and candidate-boundary checks pass.
 - [x] No ext4 workspace quotas were enabled or added.
+
+
+### Gate B sudoers correction follow-up
+
+- [x] Confirmed Graphify P1: omitting the sudoers argument pattern permits arbitrary Python options such as `-c`.
+- [x] Confirmed the original `""` marker means no arguments and does not match the fixed Python flags/helper invocation.
+- [x] Replaced the ambiguous rule with an anchored sudo 1.9.10+ POSIX ERE that matches only `-I -B /usr/libexec/ai-development-standard/workspace_helper.py`.
+- [x] Updated the package test and installation guide to assert/document the anchored exact argument pattern.
+- [ ] Verify sudoers syntax and negative/positive authorization cases on Ubuntu 24.04 in CI and privileged Gate B.
