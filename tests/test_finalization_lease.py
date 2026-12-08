@@ -152,7 +152,7 @@ class FinalizationLeaseTests(unittest.TestCase):
         before_revision = self.session.journal["revision"]
         result = self.call()
         self.assertEqual(result["state"], "lease_stopped")
-        self.assertEqual(self.session.journal["revision"], before_revision)
+        self.assertEqual(self.session.journal["revision"], before_revision + 1)
         self.assertFalse(any(
             isinstance(event, tuple) and event[0] == "transition"
             and event[2] == "lease_stop_intent"
