@@ -7,7 +7,7 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Проверенный code HEAD: `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`; актуальный documentation HEAD: `7a5e4c17ce942a4a52b28b9a18689052bdd38df3`.
+- Проверенный code HEAD: `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`; отдельный план безопасной интеграции добавлен коммитом `ff297481b655a10a51acf9c6facb796a25102a52`.
 - Validate standard run `48098635961`: **SUCCESS** на этом HEAD; compileall, документационная проверка, полный repository unit suite (полный repository unit suite успешно), benchmark baseline/reference, consumer acceptance/unit tests и Windows fail-closed checks завершились успешно.
 - Linux sandbox probe run `48098635642`: **SUCCESS** на том же HEAD; все активные live-probe steps прошли, включая live Bubblewrap/systemd/ext4 controller, watchdog cleanup и bounded tmpfs probes. Полный suite выполняется в Validate standard; отдельный unit-suite step Linux workflow для pull-request event штатно skipped.
 - PR содержит 155 изменённых файлов. `main` не изменялась; merge, release и deploy не выполнялись.
@@ -43,7 +43,9 @@
 
 ## Следующий шаг
 
-Проверить и расширить `scripts/recovery_cleanup.py` для normal `workspace_restored`: сохранить точные identity checks и порядок удаления displaced directory → backing image → manifest → initial mount-namespace witness (последним). Добавить normal unit и process-crash/re-entry tests; не менять уже подтверждённые restore/recovery routes и не включать workspace quota.
+Normal cleanup для `workspace_restored` и process-crash/re-entry coverage подтверждены завершёнными ниже. Следующий этап — безопасная интеграция ext4 workspace в Generic Runner, по плану `docs/superpowers/plans/2026-12-08-generic-runner-ext4-integration.md`.
+
+Первый обязательный gate — спроектировать и проверить root-owned privileged helper. Нельзя запускать от root Python-код непосредственно из пользовательского checkout. Второй gate — подтвердить права host runner и Bubblewrap UID/GID 65534 на mounted ext4 workspace. Только после этих двух gates разрешена реализация `prepare`-интеграции. Затем требуется отдельная end-to-end интеграция normal finalization; до её завершения quota остаётся выключенной и не добавляется в shipped profiles.
 
 ## Normal finalization unmount/detach — completed checkpoint (2026-12-08)
 
