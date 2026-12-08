@@ -1,56 +1,58 @@
 # PROJECT STATUS — актуальная контрольная точка
 
 **Дата:** 2026-12-08  
-**Назначение:** краткая проверяемая сводка текущего состояния проекта. Исторические checkpoints ниже сохраняются как журнал; актуальные факты определяются этим верхним разделом и свежим GitHub state.
+**Назначение:** актуальное проверяемое состояние проекта. Нижняя часть документа — исторический журнал решений; при расхождении источником истины являются этот раздел и свежие данные GitHub.
 
 ## Актуальное состояние GitHub
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- HEAD перед обновлением этого документа: `883f9e10639086cc0631e2d7f031bda9c6029d97`.
-- Последний code commit: `fix: revalidate mount generation immediately before unmount`; изменены `scripts/ext4_workspace_helper.py` и новый `tests/test_unmount_exact_race.py`.
-- Validate standard run `48061719554`: **SUCCESS**; 619 repository tests passed, 14 skipped; Windows finalization checks, documentation validation, installer/benchmark assets and consumer-project acceptance/unit tests passed.
-- Linux sandbox probe run `48061719536`: **SUCCESS**; all privileged/live steps passed, including Bubblewrap boundaries, cgroup/systemd controls, watchdog cleanup, real ext4/loop operations, production watchdog actor and production ext4 workspace controller.
-- Production ext4 workspace controller live step: 5 tests passed in 67.755 seconds. The Linux workflow intentionally skips the full repository unit suite because it runs in Validate standard.
-- New regression `test_mount_replacement_after_root_fd_close_is_not_unmounted` passed in Validate standard.
-- PR contains 153 changed files. `main` was not changed; merge, release and deploy were not performed.
-- Hosted systemd manager does not support the requested `TemporaryFileSystem` scope property. Workspace quota remains unimplemented and disabled.
+- Проверенный code HEAD: `22f22835a9c15f4fa9e737f43aeb0657c99dc30e`.
+- Последние code changes: `42a4312` добавил live-проверку data-block exhaustion и process-level lock contention; `22f2283` скорректировал критерий остатка блоков ext4 с учётом небольшого metadata reserve после фактического `ENOSPC`.
+- Предшествующий code commit `883f9e1` добавил финальную повторную проверку mount generation перед path-based unmount и регрессионный тест.
+- Validate standard run `48064089197`: **SUCCESS**; 620 repository tests passed, 14 skipped; compilation, documentation validation, installer/benchmark checks, consumer-project acceptance and unit tests passed. Новый тест `test_concurrent_recovery_actor_process_fails_closed_on_ownership_lock` прошёл.
+- Linux sandbox probe run `48064089192`: **SUCCESS**; all privileged/live steps passed. Production ext4 workspace controller live suite: 5 tests passed in 67.055 seconds, including inode exhaustion, data-block `ENOSPC` with free inodes remaining, recovery and SHA-256 content preservation.
+- На промежуточном коммите `42a4312` первая Linux live-проверка выявила слишком строгую тестовую проверку `f_bavail == 0`; это исправлено в `22f2283` без изменения production-кода. На новом HEAD оба CI прошли.
+- PR содержит 153 изменённых файла. `main` не изменялась; merge, release и deploy не выполнялись.
+- Hosted systemd manager не поддерживает запрошенное scope property `TemporaryFileSystem`. Workspace quota не реализована и остаётся выключенной.
 
-## Подтверждённая реализация на текущем code HEAD
+## Подтверждённая реализация на проверенном code HEAD
 
-- Generic benchmark runner with Linux Bubblewrap isolation: `scripts/agent_benchmark_generic.py`.
-- Candidate immutable launch specification and journal-first launch/start/stop actors: `scripts/candidate_adapter.py`, `scripts/candidate_lifecycle.py`. External CLI is not launched yet.
-- Exact candidate-scope inspection/quiescence and systemd lease/watchdog actors: `scripts/candidate_process_scope.py`, `scripts/systemd_lease.py`, `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
-- Initial ext4 preparation recovery for image creation/formatting, loop attachment and exact namespace-bound initial mount: `scripts/ext4_workspace_controller.py`, `scripts/initial_image_orphan_inspection.py`, `scripts/loop_attachment_recovery.py`, `scripts/mount_intent_recovery.py`.
-- Recovery actors for inspection, remount, freeze/verified snapshot, unmount/detach, atomic restore/publication and cleanup: `scripts/recovery_*.py`.
-- Recovery orchestrator and production actor-chain process-death/re-entry coverage: `scripts/recovery_orchestrator.py`, `tests/test_ext4_workspace_controller_live.py`.
-- Confirmed live recovery boundaries include process death after real loop attachment, successful ext4 formatting before journal transition, and real mount side effect before journal transition; ambiguous duplicate loop attachments and invalid format intent fail closed.
-- The unmount helper now performs an additional mount-generation verification after closing the mounted-root descriptor and immediately before the path-based unmount syscall. A deterministic regression confirms that a replacement already visible at that point blocks the syscall.
-- This is a narrowed detectable race window, **not an atomic kernel guarantee**: path-based `umount2` still has a final observation-to-syscall interval against a non-cooperating privileged mount actor. Cooperative project actors remain serialized by lifecycle locks; do not claim the external privileged race is fully eliminated.
-- Inode exhaustion is exercised by the production live controller test. Snapshot content corruption and truncation are covered by recovery unmount/detach unit tests. Data-block exhaustion and broader concurrent-actor adversarial coverage remain open.
-- `scripts/sandbox_backend.py` remains a typed contract/fake, not a standalone production backend. Workspace quota is disabled; production readiness is not claimed.
+- Generic benchmark runner с Linux Bubblewrap isolation: `scripts/agent_benchmark_generic.py`.
+- Candidate immutable launch specification и journal-first launch/start/stop actors: `scripts/candidate_adapter.py`, `scripts/candidate_lifecycle.py`. Внешний CLI пока не запускается.
+- Exact candidate-scope inspection/quiescence и systemd lease/watchdog actors: `scripts/candidate_process_scope.py`, `scripts/systemd_lease.py`, `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
+- Initial ext4 preparation recovery для image creation/formatting, loop attachment и exact namespace-bound initial mount: `scripts/ext4_workspace_controller.py`, `scripts/initial_image_orphan_inspection.py`, `scripts/loop_attachment_recovery.py`, `scripts/mount_intent_recovery.py`.
+- Recovery actors для inspection, remount, freeze/verified snapshot, unmount/detach, atomic restore/publication и cleanup: `scripts/recovery_*.py`.
+- Recovery orchestrator и production actor-chain process-death/re-entry coverage: `scripts/recovery_orchestrator.py`, `tests/test_ext4_workspace_controller_live.py`.
+- Подтверждённые live recovery boundaries включают process death после реального loop attachment, успешного ext4 formatting до journal transition и реального mount side effect до journal transition; неоднозначные duplicate loop attachments и invalid format intent fail closed.
+- Unmount helper повторно проверяет mount generation после закрытия mounted-root descriptor и непосредственно перед path-based unmount syscall. Регрессионный тест подтверждает отказ от syscall, если к этому моменту уже обнаружена замена mount.
+- Это сужает обнаруживаемое race window, но **не даёт атомарной kernel-гарантии**: между последним наблюдением и `umount2` остаётся интервал для некоординированного привилегированного mount actor. Проектные cooperative actors сериализуются lifecycle locks. Не заявлять, что внешняя privileged race полностью устранена.
+- Inode exhaustion и data-block exhaustion проверяются на реальном ext4 image; data exhaustion подтверждается `ENOSPC` при свободных inode и малом остатке блоков из-за ext4 metadata reserve. Recovery сохраняет содержимое большого файла с проверкой SHA-256.
+- Process-level contention test подтверждает, что второй recovery actor получает отказ на занятом ownership lock до destructive operations.
+- Snapshot content corruption/truncation, loop/format/mount-intent crash recovery и watchdog boundaries также покрыты существующими тестами.
+- `scripts/sandbox_backend.py` остаётся typed contract/fake, а не самостоятельным production backend. Workspace quota выключена; production readiness не заявляется.
 
 ## Открытые задачи — не считать выполненными
 
-1. Continue adversarial lifecycle coverage for data-block exhaustion and concurrent actors; separately assess the residual non-atomic path-based unmount window. Do not duplicate the already passing inode-exhaustion, snapshot-corruption/truncation, loop, format, mount-intent and watchdog cases without a concrete gap.
-2. Complete generic runner lifecycle integration: connect prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup while preserving trust boundaries, durable intent-first ordering and lock ordering.
-3. Implement an external candidate CLI launcher and process supervision only after choosing the CLI and verifying its non-interactive/tool-execution/auth/network model. Credential broker, egress proxy and tool-process isolation remain separate security gates; never pass secrets through argv/environment.
-4. Assess seccomp and additional kernel trust-boundary gates separately. Do not treat Bubblewrap namespaces as a substitute.
-5. Keep workspace quota disabled until the required matrix passes and the owner separately authorizes enablement.
+1. Продолжить adversarial coverage для concurrent actors за пределами проверенного ownership-lock contention: гонки на границах journal intent/side effect, повторный вход нескольких recovery actors и lock ordering across actor chain. Отдельно оценить остаточное неатомарное path-based unmount window.
+2. Завершить интеграцию полного Generic runner lifecycle: связать prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохраняя trust boundaries, durable intent-first ordering и lock ordering.
+3. Реализовать внешний candidate CLI launcher и process supervision только после выбора CLI и проверки non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation — отдельные security gates; секреты не передавать через argv/environment.
+4. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Не считать Bubblewrap namespaces их заменой.
+5. Сохранять workspace quota выключенной до прохождения требуемой матрицы и отдельного разрешения владельца.
 
 ## Следующий шаг
 
-Продолжить adversarial matrix с data-block exhaustion и конкурентными actor/process сценариями. Перед изменениями проверить конкретные существующие тесты и lock boundaries; не объявлять path-based unmount race полностью устранённым без атомарного решения или чётко ограниченной модели угроз.
+Проверить текущую точку интеграции `scripts/agent_benchmark_generic.py` с уже существующими candidate lifecycle и ext4 workspace actors. Сначала составить карту фактических вызовов и контрактов, затем выбрать один минимальный вертикальный срез интеграции с тестами. Не дублировать уже завершённую ext4 exhaustion и lock-contention работу.
 
 ## Источник истины
 
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13
 - Branch: `feat/linux-bwrap-runner-integration`
-- Code HEAD перед этим status-only commit: `883f9e10639086cc0631e2d7f031bda9c6029d97`
-- Validate standard run `48061719554` — SUCCESS.
-- Linux sandbox probe run `48061719536` — SUCCESS.
+- Verified code HEAD: `22f22835a9c15f4fa9e737f43aeb0657c99dc30e`
+- Validate standard run `48064089197` — SUCCESS.
+- Linux sandbox probe run `48064089192` — SUCCESS.
 
-Перед каждым новым этапом заново сверяйте branch, PR, HEAD, changed files и CI. Нижележащая историческая часть документа — журнал решений, а не актуальная контрольная точка.
+Перед каждым новым этапом заново сверяйте branch, PR, HEAD, changed files и CI. Нижняя историческая часть документа не заменяет актуальную контрольную точку.
 
 ## Candidate adapter foundation — 2026-12-06
 
