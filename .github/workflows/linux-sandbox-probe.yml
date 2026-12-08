@@ -1,84 +1,16 @@
 name: Probe Linux benchmark sandbox
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - ".github/workflows/linux-sandbox-probe.yml"
-      - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
-      - "docs/benchmark-runs/GENERIC-RUNNER.md"
-      - "examples/benchmark-profiles/*.json"
-      - "scripts/agent_benchmark_generic.py"
-      - "scripts/workspace_snapshot.py"
-      - "scripts/ext4_workspace_helper.py"
-      - "scripts/ext4_workspace_controller.py"
-      - "scripts/workspace_helper.py"
-      - "scripts/workspace_helper_protocol.py"
-      - "packaging/**"
-      - "docs/benchmark-runs/PRIVILEGED-WORKSPACE-HELPER-INSTALL.md"
-      - "scripts/initial_image_orphan_inspection.py"
-      - "scripts/loop_attachment_recovery.py"
-      - "scripts/mount_intent_recovery.py"
-      - "scripts/recovery_inspection.py"
-      - "scripts/recovery_remount.py"
-      - "scripts/recovery_freeze_snapshot.py"
-      - "scripts/recovery_unmount_detach.py"
-      - "scripts/recovery_restore_publish.py"
-      - "scripts/recovery_cleanup.py"
-      - "scripts/recovery_orchestrator.py"
-      - "scripts/watchdog_expiry.py"
-      - "scripts/watchdog_recovery.py"
-      - "tests/test_initial_image_orphan_inspection.py"
-      - "tests/test_loop_attachment_recovery.py"
-      - "tests/test_mount_intent_recovery.py"
-      - "tests/test_recovery_inspection.py"
-      - "tests/test_recovery_remount.py"
-      - "tests/test_recovery_freeze_snapshot.py"
-      - "tests/test_recovery_freeze_snapshot_process_crash.py"
-      - "tests/test_recovery_unmount_detach.py"
-      - "tests/test_recovery_unmount_detach_process_crash.py"
-      - "tests/test_recovery_restore_publish.py"
-      - "tests/test_recovery_restore_publish_process_crash.py"
-      - "tests/test_recovery_cleanup.py"
-      - "tests/test_recovery_cleanup_process_crash.py"
-      - "tests/test_recovery_orchestrator.py"
-      - "tests/test_recovery_orchestrator_process_crash.py"
-      - "tests/test_watchdog_recovery_process_crash.py"
-      - "tests/test_watchdog_interrupted_expiry_crash.py"
-      - "scripts/systemd_lease.py"
-      - "scripts/watchdog_recovery.py"
-      - "tests/test_systemd_lease.py"
-      - "tests/test_watchdog_expiry.py"
-      - "tests/test_watchdog_expiry_live.py"
-      - "tests/test_ext4_workspace_controller_live.py"
-      - "tests/test_ext4_workspace_controller.py"
-      - "docs/benchmark-runs/WATCHDOG-EXPIRY-ACTOR-CONTRACT.md"
-      - "scripts/process_scope.py"
-      - "tests/test_process_scope.py"
-      - "scripts/candidate_scope.py"
-      - "tests/test_candidate_scope.py"
-      - "scripts/candidate_process_scope.py"
-      - "tests/test_candidate_process_scope.py"
-      - "docs/benchmark-runs/EXT4-WORKSPACE-RECOVERY-CONTRACT.md"
-      - "docs/superpowers/plans/2026-12-05-ext4-workspace-quota.md"
-      - "tests/test_benchmark_sandbox.py"
-      - "tests/test_workspace_snapshot.py"
-      - "tests/test_ext4_workspace_helper.py"
-      - "tests/test_workspace_helper*.py"
-      - "tests/test_candidate_journal_v6.py"
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: linux-sandbox-probe-${{ github.ref }}
-  cancel-in-progress: true
-
+    inputs:
+      confirm_privileged_probe:
+        description: "Confirm root-required probes on this disposable main-branch runner."
+        required: true
+        type: boolean
+        default: false
 jobs:
   bubblewrap:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.confirm_privileged_probe == true
     name: Verify Bubblewrap on Ubuntu 24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 10
