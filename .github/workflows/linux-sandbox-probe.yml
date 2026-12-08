@@ -942,3 +942,206 @@ jobs:
           if [[ "$status" -ne 0 ]]; then
             echo "Privileged systemd tmpfs workspace quotas are not available to this hosted runner (probe exit $status)."
           fi
+
+
+      - name: Probe installed privileged workspace helper and candidate boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # This workflow is restricted to trusted main-branch execution. The
+          # package is built from this exact checked-out commit and installed
+          # only on this disposable GitHub-hosted runner.
+          echo "Trusted probe commit: $(git rev-parse HEAD)"
+          package="$RUNNER_TEMP/ai-development-standard-workspace-helper.deb"
+          python3 packaging/build_deb.py --output "$package"
+          sha256sum "$package"
+          sudo -n dpkg -i "$package"
+
+          entrypoint="/usr/libexec/ai-development-standard/workspace_helper.py"
+          library="/usr/lib/ai-development-standard/scripts"
+          docdir="/usr/share/doc/ai-development-standard-workspace-helper"
+          sudo test -f "$entrypoint"
+          [[ "$(sudo stat -c '%u:%g:%a' "$entrypoint")" == "0:0:755" ]]
+          [[ "$(sudo stat -c '%u:%g:%a' "$library")" == "0:0:755" ]]
+          [[ "$(sudo stat -c '%u:%g:%a' "$library/workspace_helper_protocol.py")" == "0:0:644" ]]
+          [[ "$(sudo stat -c '%u:%g:%a' /var/lib/ai-development-standard)" == "0:0:711" ]]
+          [[ "$(sudo stat -c '%u:%g:%a' /var/lib/ai-development-standard/state)" == "0:0:700" ]]
+          [[ "$(sudo stat -c '%u:%g:%a' /var/lib/ai-development-standard/images)" == "0:0:700" ]]
+          [[ "$(sudo stat -c '%u:%g:%a' /var/lib/ai-development-standard/workspaces)" == "0:0:711" ]]
+          [[ "$(sudo stat -c '%u:%g:%a' /var/lib/ai-development-standard/public)" == "0:0:755" ]]
+
+          # Validate the inactive example before installing it.
+          sudo -n visudo -cf "$docdir/sudoers.example"
+
+          group="ai-development-standard"
+          probe_user="workspace-helper-probe"
+          sudo -n groupadd --system "$group"
+          sudo -n useradd --system --no-create-home --user-group --shell /bin/sh "$probe_user"
+          sudo -n usermod -aG "$group" "$probe_user"
+
+          # Before the rule is installed, this separate account has no sudo
+          # authorization. -n must fail immediately rather than prompt.
+          if sudo -n /usr/sbin/runuser -u "$probe_user" -- /usr/bin/sudo -n /usr/bin/id >/dev/null 2>&1; then
+            echo "::error::Unprivileged probe account unexpectedly has general sudo access."
+            exit 1
+          fi
+
+          sudo -n install -o root -g root -m 0440 \
+            "$docdir/sudoers.example" \
+            /etc/sudoers.d/ai-development-standard-workspace-helper
+          sudo -n visudo -cf /etc/sudoers.d/ai-development-standard-workspace-helper
+
+          # The dedicated group may run only the exact helper invocation.
+          if sudo -n /usr/sbin/runuser -u "$probe_user" -- /usr/bin/sudo -n /usr/bin/id >/dev/null 2>&1; then
+            echo "::error::The helper authorization granted an unrelated command."
+            exit 1
+          fi
+          if sudo -n /usr/sbin/runuser -u "$probe_user" -- /usr/bin/sudo -n /usr/bin/python3 -I -B -c 'print("unexpected")' >/dev/null 2>&1; then
+            echo "::error::The helper authorization granted arbitrary Python execution."
+            exit 1
+          fi
+          if sudo -n /usr/sbin/runuser -u "$probe_user" -- /usr/bin/sudo -n /usr/bin/python3 -I -B "$entrypoint" unexpected >/dev/null 2>&1; then
+            echo "::error::The helper authorization accepted extra command-line arguments."
+            exit 1
+          fi
+
+          run_id="workspace-helper-probe-$GITHUB_RUN_ID"
+          python3 - "$run_id" > "$RUNNER_TEMP/workspace-helper-prepare-request.json" <<'PY'
+          import json
+          import sys
+          json.dump({
+              "protocol_version": 1,
+              "operation": "prepare",
+              "run_id": sys.argv[1],
+              "workspace_image_bytes": 64 * 1024 * 1024,
+              "workspace_inode_limit": 1024,
+          }, sys.stdout, separators=(",", ":"))
+          PY
+
+          sudo -n /usr/sbin/runuser -u "$probe_user" -- \
+            /usr/bin/sudo -n /usr/bin/python3 -I -B "$entrypoint" \
+            < "$RUNNER_TEMP/workspace-helper-prepare-request.json" \
+            > "$RUNNER_TEMP/workspace-helper-prepare-response.json"
+
+          python3 - "$RUNNER_TEMP/workspace-helper-prepare-response.json" "$run_id" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          response = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          assert response.get("ok") is True, response
+          assert response.get("operation") == "prepare", response
+          assert response.get("run_id") == sys.argv[2], response
+          status = response["status"]
+          assert status["ready"] is True, status
+          assert status["state"] == "lease_armed", status
+          assert status["mount"]["filesystem"] == "ext4", status
+          assert status["watchdog"]["timer_state"] == "active", status
+          assert status["watchdog"]["service_state"] == "inactive", status
+          assert status["watchdog"]["pending_jobs_clear"] is True, status
+          print("PASS: installed helper prepared and independently verified a live ext4 workspace")
+          PY
+
+          public_status="/var/lib/ai-development-standard/public/$run_id.json"
+          [[ "$(sudo stat -c '%u:%g:%a' "$public_status")" == "0:0:644" ]]
+          if sudo grep -Eq 'run_token|SECRET|password|traceback' "$public_status"; then
+            echo "::error::Public status record contains a forbidden secret or traceback."
+            exit 1
+          fi
+
+          python3 - "$run_id" > "$RUNNER_TEMP/workspace-helper-inspect-request.json" <<'PY'
+          import json
+          import sys
+          json.dump({
+              "protocol_version": 1,
+              "operation": "inspect",
+              "run_id": sys.argv[1],
+          }, sys.stdout, separators=(",", ":"))
+          PY
+
+          sudo -n /usr/sbin/runuser -u "$probe_user" -- \
+            /usr/bin/sudo -n /usr/bin/python3 -I -B "$entrypoint" \
+            < "$RUNNER_TEMP/workspace-helper-inspect-request.json" \
+            > "$RUNNER_TEMP/workspace-helper-inspect-response.json"
+
+          python3 - \
+            "$RUNNER_TEMP/workspace-helper-prepare-response.json" \
+            "$RUNNER_TEMP/workspace-helper-inspect-response.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          prepared = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          inspected = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+          assert inspected.get("ok") is True, inspected
+          assert inspected.get("operation") == "inspect", inspected
+          assert inspected["status"]["ready"] is True, inspected
+          assert inspected["status"]["verification"] == "verified", inspected
+          assert inspected["status"]["mount"]["mount_id"] == prepared["status"]["mount"]["mount_id"]
+          print("PASS: read-only inspect confirmed the same live mount and watchdog lease")
+          PY
+
+          workspace="/var/lib/ai-development-standard/workspaces/$run_id"
+          # Use the same candidate identity and isolation boundaries as the
+          # Generic Runner. The helper entry point and its trusted modules are
+          # explicitly masked from the candidate namespace.
+          sudo -n /usr/sbin/runuser -u "$probe_user" -- /usr/bin/bwrap \
+            --unshare-user \
+            --unshare-ipc \
+            --unshare-pid \
+            --unshare-net \
+            --unshare-uts \
+            --unshare-cgroup-try \
+            --disable-userns \
+            --uid 65534 \
+            --gid 65534 \
+            --die-with-parent \
+            --new-session \
+            --ro-bind /usr /usr \
+            --ro-bind /lib /lib \
+            --ro-bind /lib64 /lib64 \
+            --proc /proc \
+            --dev /dev \
+            --size 64M \
+            --tmpfs /tmp \
+            --tmpfs /usr/libexec/ai-development-standard \
+            --tmpfs /usr/lib/ai-development-standard \
+            --bind "$workspace" /workspace \
+            --chdir /workspace \
+            --clearenv \
+            --setenv HOME /tmp \
+            --setenv PATH /usr/bin:/bin \
+            --setenv TMPDIR /tmp \
+            -- /usr/bin/python3 -S -c '
+          import subprocess
+          from pathlib import Path
+
+          helper = Path("/usr/libexec/ai-development-standard/workspace_helper.py")
+          modules = Path("/usr/lib/ai-development-standard/scripts")
+          if helper.exists() or modules.exists():
+              raise SystemExit("FAIL: privileged helper code is visible to the candidate")
+          Path("/workspace/candidate-write-check.txt").write_text(
+              "candidate can write through the verified workspace mount",
+              encoding="utf-8",
+          )
+          result = subprocess.run(
+              ["/usr/bin/sudo", "-n", "/usr/bin/id"],
+              stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL,
+              check=False,
+          )
+          if result.returncode == 0:
+              raise SystemExit("FAIL: candidate can use sudo to execute another command")
+          print("PASS: candidate helper paths are hidden")
+          print("PASS: candidate can write to the verified ext4 workspace")
+          print("PASS: candidate cannot use sudo for an unrelated command")
+          '
+
+          test "$(cat "$workspace/candidate-write-check.txt")" = \
+            "candidate can write through the verified workspace mount"
+          echo "PASS: host runner observed candidate write in the ext4 workspace"
+
+          # This is deliberately the final step. The hosted runner is
+          # disposable; do not bypass the journal with generic cleanup or add
+          # a cleanup operation to protocol v1.
