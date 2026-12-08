@@ -190,11 +190,7 @@ def restore_and_publish_recovery_workspace(
                 raise ValueError("latest recovery mount generation differs from immutable resource identity")
 
             workspace_path = Path(workspace["path"])
-            # Reuse the same no-follow, parent-pinned snapshot identity check
-            # as unmount/detach for both normal and recovery finalization.
-            snapshot_path = recovery_unmount_detach._verify_snapshot_identity(
-                snapshot, workspace, run_id
-            )
+            snapshot_path = recovery_freeze_snapshot._snapshot_path(str(workspace_path), run_id)
             displaced_path = _displaced_path(str(workspace_path), run_id)
             if (
                 not workspace_path.is_absolute()
@@ -277,6 +273,15 @@ def restore_and_publish_recovery_workspace(
                 snapshot_exists = _exists_at(parent_fd, snapshot_path.name)
                 workspace_exists = _exists_at(parent_fd, workspace_path.name)
                 displaced_exists = _exists_at(parent_fd, displaced_path.name)
+
+                # Before publication the snapshot must still be present at its
+                # canonical sibling path and match the pinned parent/device/inode.
+                # After the second rename, it is intentionally absent: the same
+                # identity is then verified at workspace_path below.
+                if snapshot_exists:
+                    recovery_unmount_detach._verify_snapshot_identity(
+                        snapshot, workspace, run_id
+                    )
 
                 if state in {"loop_detached", "restore_displace_intent"}:
                     if state == "loop_detached":

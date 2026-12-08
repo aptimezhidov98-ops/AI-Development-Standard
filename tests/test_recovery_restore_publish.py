@@ -293,7 +293,7 @@ class RecoveryRestorePublishTests(unittest.TestCase):
 
     def test_snapshot_identity_mismatch_blocks_before_any_rename(self):
         self.journal["identity"]["snapshot"]["inode"] += 1
-        with self.assertRaisesRegex(ValueError, "inode changed"):
+        with self.assertRaisesRegex(ValueError, "identity changed"):
             self.run_actor()
         self.assertTrue(self.workspace.is_dir())
         self.assertTrue(self.snapshot_path.is_dir())
