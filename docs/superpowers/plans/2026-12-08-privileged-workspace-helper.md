@@ -49,13 +49,16 @@
 - The Linux privileged probe runs only on pushes to `main` or manual dispatch on `main`.
 - The privileged job has an explicit job-level guard requiring `github.ref == 'refs/heads/main'`.
 
-- [ ] Replace the `pull_request` trigger with `push.branches: [main]` and retain `workflow_dispatch`.
-- [ ] Add a job-level default-branch guard to every job that can perform privileged operations.
-- [ ] Keep workflow token permissions read-only.
-- [ ] Commit the workflow change.
-- [ ] Verify `Validate standard` succeeds on the exact PR head.
-- [ ] Verify no `Probe Linux benchmark sandbox` run is created for the PR event.
-- [ ] Verify the workflow definition still supports trusted main-branch push/manual execution; do not dispatch it from the feature branch.
+- [x] Replace the `pull_request` trigger with `push.branches: [main]` and retain `workflow_dispatch`.
+- [x] Add a job-level default-branch guard to every job that can perform privileged operations.
+- [x] Keep workflow token permissions read-only.
+- [x] Commit the workflow change.
+- [x] Verify `Validate standard` succeeds on the exact PR head.
+- [x] Verify no `Probe Linux benchmark sandbox` run is created for the PR event.
+- [x] Verify the workflow definition still supports trusted main-branch push/manual execution; do not dispatch it from the feature branch.
+
+
+**Verification note:** The GitHub connection could not read repository branch-protection settings (HTTP 403). The workflow itself is restricted to pushes on `main` and has a job-level `refs/heads/main` guard; whether `main` is protected by repository rules remains unverified.
 
 ### Task 2: Implement strict request protocol with tests first
 
@@ -71,12 +74,12 @@
   - prepare: `protocol_version`, `operation`, `run_id`, `workspace_image_bytes`, `workspace_inode_limit`
   - inspect: `protocol_version`, `operation`, `run_id`
 
-- [ ] Add tests for a valid prepare and inspect request.
-- [ ] Add tests for invalid UTF-8, malformed JSON, duplicate keys, trailing data, payload over 8 KiB, unknown/missing fields, unsupported version/operation, invalid run ID, bool-as-int, out-of-range values, and one-sided limit configuration.
-- [ ] Run the focused tests and confirm they fail because the protocol module/API is missing.
-- [ ] Implement the smallest strict parser using duplicate-key detection and exact type checks.
-- [ ] Run the focused tests and confirm all pass.
-- [ ] Run the full repository unit-test suite.
+- [x] Add tests for a valid prepare and inspect request.
+- [x] Add tests for invalid UTF-8, malformed JSON, duplicate keys, trailing data, payload over 8 KiB, unknown/missing fields, unsupported version/operation, invalid run ID, bool-as-int, out-of-range values, and one-sided limit configuration.
+- [x] Run the focused tests and confirm they fail because the protocol module/API is missing.
+- [x] Implement the smallest strict parser using duplicate-key detection and exact type checks.
+- [x] Run the focused tests and confirm all pass.
+- [x] Run the full repository unit-test suite.
 
 ### Task 3: Add the root-owned one-shot helper entry point
 
