@@ -2893,6 +2893,15 @@ def unmount_exact(
         # Keep only the verified parent fd while umount2 resolves its child name.
         os.close(target_fd)
         target_fd = None
+        # Closing the mounted-root descriptor is required to avoid EBUSY.
+        # Revalidate the generation after that close and immediately before the
+        # path-based umount syscall, so a replacement observed in this final
+        # pre-syscall window is never treated as the recorded mount.
+        final_mount = verify_mount_identity(
+            Path(mountinfo_path).read_text(encoding="utf-8"), record["mount"]
+        )
+        if final_mount != mount:
+            raise ValueError("mount generation changed immediately before unmount")
         _umount_pinned_fd(parent_fd, target_name, umount_fn=umount_fn)
         remaining = _mountinfo_records_for_target(
             Path(mountinfo_path).read_text(encoding="utf-8"), str(Path(target))
