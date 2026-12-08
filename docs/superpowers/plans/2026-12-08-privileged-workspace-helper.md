@@ -95,13 +95,16 @@
 - Invoking UID/GID come only from validated sudo-provided identity, never request JSON.
 - Controller calls are behind a narrow injectable boundary for unit tests; production imports resolve only from the installed trusted library tree.
 
-- [ ] Add tests proving malformed requests cause no controller calls.
-- [ ] Add tests proving no request field can select a path, executable, shell, module, or cleanup target.
-- [ ] Add tests proving responses omit run tokens, journal contents, and tracebacks.
-- [ ] Add tests for missing/invalid sudo identity and unsupported installation layout.
-- [ ] Run focused tests and confirm failure before implementation.
-- [ ] Implement strict dispatch, fixed path derivation, trusted-install verification, identity validation, redacted response, and fail-closed error handling.
-- [ ] Run focused and full unit tests.
+- [x] Add tests proving malformed requests cause no controller calls.
+- [x] Add tests proving no request field can select a path, executable, shell, module, or cleanup target.
+- [x] Add tests proving responses omit run tokens, journal contents, and tracebacks.
+- [x] Add tests for missing/invalid sudo identity and unsupported installation layout.
+- [x] Run focused tests and confirm failure before implementation.
+- [x] Implement strict dispatch, fixed path derivation, trusted-install verification, identity validation, redacted response, and fail-closed error handling.
+- [x] Run focused and full unit tests.
+
+
+**Task 3 verification:** The helper entry point, fixed path derivation, dedicated-group caller validation, root-owned install-tree verification, strict dispatch, redacted status, and fail-closed JSON responses are implemented. The helper's prepare/inspect verification now shares the schema-v8 lifecycle lock with watchdog expiry. The test-first sequence included expected failures for missing helper code, missing trusted package marker, and missing lifecycle serialization; the full repository suite passed with 680 tests on commit `170393ef20e3e28899b1d6e9ceccc51cd5596965`.
 
 ### Task 4: Package the trusted code and provide exact sudoers authorization
 
