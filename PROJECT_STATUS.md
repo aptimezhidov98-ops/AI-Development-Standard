@@ -7,9 +7,9 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Проверенный code HEAD: `9e62fdac8cc9c36858d26f2743ebff4a1059f31b`.
-- Validate standard run `48084769678`: **SUCCESS** на этом HEAD; compileall, документационная проверка, полный repository unit suite (**642 tests, 14 skipped**), benchmark baseline/reference, consumer acceptance/unit tests и Windows fail-closed checks завершились успешно.
-- Linux sandbox probe run `48084769665`: **SUCCESS** на том же HEAD; все 22 шага прошли, включая live Bubblewrap/systemd/ext4 controller, watchdog cleanup и bounded tmpfs probes. Полный suite выполняется в Validate standard; отдельный unit-suite step Linux workflow для pull-request event штатно skipped.
+- Проверенный code HEAD: `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`; актуальный documentation HEAD: `7a5e4c17ce942a4a52b28b9a18689052bdd38df3`.
+- Validate standard run `48098635961`: **SUCCESS** на этом HEAD; compileall, документационная проверка, полный repository unit suite (полный repository unit suite успешно), benchmark baseline/reference, consumer acceptance/unit tests и Windows fail-closed checks завершились успешно.
+- Linux sandbox probe run `48098635642`: **SUCCESS** на том же HEAD; все активные live-probe steps прошли, включая live Bubblewrap/systemd/ext4 controller, watchdog cleanup и bounded tmpfs probes. Полный suite выполняется в Validate standard; отдельный unit-suite step Linux workflow для pull-request event штатно skipped.
 - PR содержит 155 изменённых файлов. `main` не изменялась; merge, release и deploy не выполнялись.
 - Hosted systemd manager не поддерживает запрошенное scope property `TemporaryFileSystem`. Workspace quota не реализована и остаётся выключенной.
 
