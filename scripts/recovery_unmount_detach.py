@@ -1,6 +1,6 @@
 """Crash-safe exact-generation recovery unmount and loop-detach actor.
 
-The actor consumes a schema-v8 verified normal or recovery snapshot. It deliberately
+The actor consumes only a schema-v8 verified recovery snapshot. It deliberately
 stops after the recorded loop device is proven detached; restore/publication is
 a separate lifecycle stage.
 """
@@ -158,8 +158,8 @@ def unmount_and_detach_recovery_workspace(
                 raise ValueError("recovery unmount/detach requires the exact schema-v8 journal")
             state = journal.get("state")
             allowed = {
-                "snapshot_verified", "recovery_snapshot_verified",
-                "unmount_intent", "unmounted", "loop_detach_intent",
+                "recovery_snapshot_verified", "unmount_intent",
+                "unmounted", "loop_detach_intent",
             }
             if state not in allowed:
                 raise ValueError("journal is not at a retryable recovery unmount/detach boundary")
@@ -181,15 +181,7 @@ def unmount_and_detach_recovery_workspace(
             generation = history[-1]
             if generation.get("generation") != len(history):
                 raise ValueError("latest mount generation is inconsistent with append-only history")
-            normal_finalization = len(history) == 1
-            if normal_finalization:
-                if generation.get("generation") != 1:
-                    raise ValueError("normal finalization requires the immutable initial mount generation")
-                if state == "recovery_snapshot_verified":
-                    raise ValueError("recovery snapshot state cannot consume a normal generation")
-            elif state == "snapshot_verified":
-                raise ValueError("normal snapshot state cannot consume a recovery mount history")
-            if state in {"snapshot_verified", "recovery_snapshot_verified", "unmount_intent"}:
+            if state in {"recovery_snapshot_verified", "unmount_intent"}:
                 if identity.get("current_mount") != len(history):
                     raise ValueError("journal does not identify the exact current mount generation")
             elif identity.get("current_mount") is not None:
@@ -268,19 +260,19 @@ def unmount_and_detach_recovery_workspace(
                 if live_loop != loop:
                     raise ValueError("live loop attachment differs from immutable journal identity")
 
-                if state in {"snapshot_verified", "recovery_snapshot_verified", "unmount_intent"}:
-                    if state in {"snapshot_verified", "recovery_snapshot_verified"}:
-                        session.transition(state, "unmount_intent")
+                if state in {"recovery_snapshot_verified", "unmount_intent"}:
+                    if state == "recovery_snapshot_verified":
+                        session.transition("recovery_snapshot_verified", "unmount_intent")
                     intent = session.read()
                     if intent.get("state") != "unmount_intent":
-                        raise RuntimeError("unmount intent was not durably verified")
+                        raise RuntimeError("recovery unmount intent was not durably verified")
                     unmount_operation(session, Path(workspace["path"]))
                     after_unmount = session.read()
                     if (
                         after_unmount.get("state") != "unmounted"
                         or after_unmount["identity"].get("current_mount") is not None
                     ):
-                        raise RuntimeError("exact mount absence was not durably recorded")
+                        raise RuntimeError("exact recovery mount absence was not durably recorded")
                     state = "unmounted"
 
                 mount_absence_verifier(

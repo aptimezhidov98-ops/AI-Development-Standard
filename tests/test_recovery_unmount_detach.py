@@ -417,58 +417,5 @@ class RecoveryUnmountDetachTests(unittest.TestCase):
         self.assertNotIn("loop-detach", self.events)
 
 
-    def _use_normal_initial_generation(self, state="snapshot_verified"):
-        self.session.journal["state"] = state
-        self.session.journal["identity"]["mount_history"] = [
-            dict(self.generation, generation=1, mount_id="111", observed_revision=5)
-        ]
-        self.session.journal["identity"]["current_mount"] = (
-            1 if state in {"snapshot_verified", "unmount_intent"} else None
-        )
-
-    def test_normal_snapshot_unmounts_and_detaches_exact_initial_generation(self):
-        self._use_normal_initial_generation()
-        dependencies, attachment = self.dependencies()
-        result = actor.unmount_and_detach_recovery_workspace(
-            self.state_dir, self.run_id, **dependencies
-        )
-        self.assertEqual(result["state"], "loop_detached")
-        self.assertEqual(result["mount_generation"], 1)
-        self.assertEqual(self.session.journal["identity"]["current_mount"], None)
-        self.assertEqual(
-            [event for event in self.events if isinstance(event, tuple)],
-            [
-                ("transition", "snapshot_verified", "unmount_intent"),
-                ("transition", "unmount_intent", "unmounted"),
-                ("transition", "unmounted", "loop_detach_intent"),
-                ("transition", "loop_detach_intent", "loop_detached"),
-            ],
-        )
-        self.assertLess(self.events.index("exact-unmount"), self.events.index("loop-detach"))
-        self.assertTrue(attachment.closed)
-
-    def test_normal_unmount_intent_retry_keeps_generation_one(self):
-        self._use_normal_initial_generation("unmount_intent")
-        dependencies, _ = self.dependencies()
-        result = actor.unmount_and_detach_recovery_workspace(
-            self.state_dir, self.run_id, **dependencies
-        )
-        self.assertEqual(result["state"], "loop_detached")
-        self.assertEqual(result["mount_generation"], 1)
-        self.assertEqual(
-            self.session.journal["state"], "loop_detached"
-        )
-
-    def test_normal_snapshot_rejects_recovery_mount_history_before_side_effects(self):
-        self.session.journal["state"] = "snapshot_verified"
-        dependencies, _ = self.dependencies()
-        with self.assertRaisesRegex(ValueError, "normal snapshot state cannot consume a recovery mount history"):
-            actor.unmount_and_detach_recovery_workspace(
-                self.state_dir, self.run_id, **dependencies
-            )
-        self.assertNotIn("exact-unmount", self.events)
-        self.assertNotIn("loop-detach", self.events)
-
-
 if __name__ == "__main__":
     unittest.main()

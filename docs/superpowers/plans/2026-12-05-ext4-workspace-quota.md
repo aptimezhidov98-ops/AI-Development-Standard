@@ -771,16 +771,3 @@ This is a design gate only; no mount, journal, or lease recovery code was change
 **Next step:** extend `scripts/recovery_unmount_detach.py` to consume normal `snapshot_verified` while preserving the recovery path. Validate generation 1, normal snapshot identity/manifest, exact namespace mount-absence verification, and exact loop detach/re-entry. Add focused and process-crash tests before proceeding to normal restore/publication and cleanup integration.
 
 Workspace quotas remain disabled; PR #13 remains Draft and unmerged. `main` was not changed.
-
-
-### Normal finalization exact unmount/detach — completed checkpoint (2026-12-08)
-
-**Verified code HEAD:** `59734ea63b56b4ab7207aba3f43d78c24c3283c8`. Validate standard run `48069933462` completed SUCCESS on this HEAD, including compileall, documentation validation, full repository unit tests, benchmark baseline/reference, consumer-project acceptance/unit tests, and Windows fail-closed checks. Linux sandbox probe run `48069933748` completed SUCCESS on the same HEAD; privileged/live Bubblewrap, systemd, ext4 workspace controller, watchdog cleanup and bounded tmpfs probes passed. The Linux workflow's standalone repository-unit-test step is intentionally skipped for pull-request events; the full suite ran in Validate standard.
-
-**Implemented:** `scripts/recovery_unmount_detach.py::unmount_and_detach_recovery_workspace()` now accepts normal `snapshot_verified` only when the immutable initial mount history contains exactly generation 1, while retaining the recovery path. Before side effects it verifies exact workspace/image/loop/snapshot/manifest identity, snapshot contents, absence of snapshot reservation, stopped watchdog lease and quiescent candidate scope. It records `unmount_intent`, performs exact unmount and namespace mount-absence verification, records `loop_detach_intent`, detaches the pinned loop descriptor, and independently proves the exact loop device unbound. Re-entry from `loop_detach_intent` only verifies detached state; it never repeats `LOOP_CLR_FD` when attachment state is ambiguous.
-
-**Tests:** focused unit tests cover normal generation-1 success/retry, rejection of recovery mount history, corrupt/truncated snapshot, loop/mount/lease mismatches, and concurrent ownership-lock contention. The process-crash suite runs four `fork` death boundaries for both normal finalization and recovery: before/after unmount side effect and before/after loop-detach side effect. Recovery regressions remain included.
-
-**Next step:** extend `scripts/recovery_restore_publish.py` for normal `loop_detached`, preserving the existing recovery route. Verify exact snapshot manifest and workspace/image identity, atomic workspace displacement/publication, restored-tree identity/content, and crash/re-entry semantics. Then adapt cleanup and mount-namespace witness retention/removal. Do not enable workspace quotas or merge PR #13.
-
-Workspace quotas remain disabled; PR #13 remains Draft and unmerged. `main` was not changed.

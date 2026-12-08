@@ -7,10 +7,10 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Проверенный code HEAD: `59734ea63b56b4ab7207aba3f43d78c24c3283c8`.
-- Validate standard run `48069933462`: **SUCCESS** на текущем HEAD; compileall, документационная проверка, полный `unittest discover -s tests`, benchmark baseline/reference, consumer acceptance/unit tests и Windows fail-closed checks завершились успешно.
-- Linux sandbox probe run `48069933748`: **SUCCESS** на том же HEAD; privileged/live Bubblewrap, systemd, ext4 workspace controller, watchdog cleanup и bounded tmpfs probes прошли. Встроенный в Linux workflow полный unit-suite step для pull-request event штатно skipped; полный suite выполнен в Validate standard.
-- Предыдущий промежуточный HEAD `3d3f810...` был заменён новым `59734ea...` после изменения process-crash regression assertions; CI на промежуточном HEAD отменён concurrency, оба workflow на итоговом HEAD завершились SUCCESS.
+- Проверенный code HEAD: `524d1dcbfdafb38e2a77400a07960711da3abd57`.
+- Validate standard run `48067152858`: **SUCCESS**; 631 repository tests passed, 14 skipped; compilation, documentation, installer/benchmark checks, consumer-project acceptance and unit tests passed. Все три новых normal freeze/snapshot regression tests прошли.
+- Linux sandbox probe run `48067152797`: **SUCCESS**; все privileged/live probes прошли, включая production ext4 workspace controller, watchdog cleanup и bounded tmpfs scope. Отдельный полный unit-suite step в Linux workflow для pull-request event намеренно skipped; полный suite выполнен в Validate standard.
+- Предыдущий Validate standard на `21bf550` выявил только две несовместимости диагностических сообщений в существующих recovery tests. Тексты восстановлены без изменения поведения; полный suite прошёл на `524d1dc`.
 - PR содержит 155 изменённых файлов. `main` не изменялась; merge, release и deploy не выполнялись.
 - Hosted systemd manager не поддерживает запрошенное scope property `TemporaryFileSystem`. Workspace quota не реализована и остаётся выключенной.
 
@@ -35,7 +35,7 @@
 
 ## Открытые задачи — не считать выполненными
 
-1. Проверить и расширить `scripts/recovery_restore_publish.py` для normal состояния `loop_detached`: atomic workspace displacement/publication, exact snapshot manifest, restored-tree verification и crash/re-entry retry semantics. После этого проверить `scripts/recovery_cleanup.py` на normal lifecycle и mount-witness retention/removal.
+1. Расширить exact unmount/detach actor для normal `snapshot_verified`, сохранив recovery path. Затем добавить normal process-crash/re-entry tests и проверить restore/publish/cleanup на совместимость с normal snapshot manifest.
 2. После завершения normal finalization интегрировать ext4 workspace в Generic runner `prepare`: опциональные `sandbox.workspace_image_bytes` и `workspace_inode_limit`, mount до fixture copy, watchdog lease до PREPARED, fail-closed сохранение ambiguous state. Не включать настройки в shipped profiles.
 3. Завершить общий runner lifecycle: prepare → candidate handoff → candidate stop → watchdog/lease finalization → snapshot → restore → cleanup → acceptance/evidence publication.
 4. Реализовать внешний candidate CLI launcher только после выбора CLI и проверки non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation — отдельные security gates; секреты не передавать через argv/environment.
@@ -44,15 +44,7 @@
 
 ## Следующий шаг
 
-Реализовать normal `loop_detached` путь в `scripts/recovery_restore_publish.py`, не меняя существующий recovery path. Сверить snapshot manifest, exact workspace/image identity, displaced-workspace identity, atomic rename/publication и restored-tree verification. Добавить unit и process-crash/re-entry tests для каждой durable границы. Затем отдельно адаптировать cleanup и mount-namespace witness lifecycle. Не включать workspace quota.
-
-## Normal finalization unmount/detach — completed checkpoint (2026-12-08)
-
-- `scripts/recovery_unmount_detach.py` принимает normal schema-v8 `snapshot_verified` только при единственной initial mount generation 1; recovery route и его state graph сохранены.
-- До destructive действий проверяются exact workspace/image/loop/snapshot/manifest identity, snapshot contents, отсутствие reservation, точная stopped watchdog lease и quiescent candidate scope. После durable `unmount_intent` выполняется exact unmount и namespace mount-absence verification; затем записывается `loop_detach_intent`, выполняется detach закреплённого loop descriptor и независимая проверка unbound device. Повтор после `loop_detach_intent` только доказывает detach и никогда не повторяет `LOOP_CLR_FD` при неоднозначности.
-- `tests/test_recovery_unmount_detach.py` покрывает normal generation-1 success/retry, отказ на recovery mount history, повреждённый/усечённый snapshot, неверные loop/mount/lease и конкурирующий actor. `tests/test_recovery_unmount_detach_process_crash.py` повторяет четыре реальные `fork` process-death границы и для normal finalization, и для recovery: до unmount side effect, после unmount side effect, до detach side effect и после detach side effect.
-- Validate standard `48069933462`: **SUCCESS** на HEAD `59734ea63b56b4ab7207aba3f43d78c24c3283c8`; полный repository unit suite и остальные проверки workflow прошли. Linux sandbox probe `48069933748`: **SUCCESS** на том же HEAD; privileged/live probes прошли.
-- PR #13 открыт, Draft, не смержен; base `main` не изменялась. Workspace quotas выключены.
+Расширить `scripts/recovery_unmount_detach.py` для normal schema-v8 состояния `snapshot_verified`. Сначала подтвердить совместимость generation 1, normal snapshot identity/manifest, exact mount-namespace absence verification и loop detach reconciliation. Добавить unit и process-crash/re-entry tests; не менять уже прошедший recovery route.
 
 ## Источник истины
 

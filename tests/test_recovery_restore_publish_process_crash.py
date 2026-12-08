@@ -18,6 +18,8 @@ from scripts import (
     "requires POSIX fork semantics to simulate abrupt process death",
 )
 class RecoveryRestorePublishProcessCrashTests(unittest.TestCase):
+    normal_finalization = False
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -77,21 +79,28 @@ class RecoveryRestorePublishProcessCrashTests(unittest.TestCase):
             session.record_initial_mount(initial_mount)
             session.transition("mounted", "lease_arm_intent", {"lease": lease})
             session.transition("lease_arm_intent", "lease_armed")
-            session.transition("lease_armed", "watchdog_expiry_intent")
-            session.transition("watchdog_expiry_intent", "watchdog_unmount_intent")
-            session.record_verified_unmount(
-                "watchdog_unmount_intent", "watchdog_unmounted"
-            )
-            session.transition("watchdog_unmounted", "watchdog_lease_stop_intent")
-            session.transition("watchdog_lease_stop_intent", "watchdog_lease_stopped")
-            session.transition("watchdog_lease_stopped", "recovery_required")
-            session.transition("recovery_required", "recovery_inspection_intent")
-            session.transition("recovery_inspection_intent", "recovery_inspected")
-            session.transition("recovery_inspected", "recovery_mount_intent")
-            session.record_recovery_mount(recovery_mount)
-            session.transition("recovery_mounted", "recovery_freeze_intent")
-            session.transition("recovery_freeze_intent", "recovery_frozen")
-            session.transition("recovery_frozen", "recovery_snapshot_copying")
+            if self.normal_finalization:
+                session.transition("lease_armed", "lease_stop_intent")
+                session.transition("lease_stop_intent", "lease_stopped")
+                session.transition("lease_stopped", "freeze_intent")
+                session.transition("freeze_intent", "frozen")
+                session.transition("frozen", "snapshot_copying")
+            else:
+                session.transition("lease_armed", "watchdog_expiry_intent")
+                session.transition("watchdog_expiry_intent", "watchdog_unmount_intent")
+                session.record_verified_unmount(
+                    "watchdog_unmount_intent", "watchdog_unmounted"
+                )
+                session.transition("watchdog_unmounted", "watchdog_lease_stop_intent")
+                session.transition("watchdog_lease_stop_intent", "watchdog_lease_stopped")
+                session.transition("watchdog_lease_stopped", "recovery_required")
+                session.transition("recovery_required", "recovery_inspection_intent")
+                session.transition("recovery_inspection_intent", "recovery_inspected")
+                session.transition("recovery_inspected", "recovery_mount_intent")
+                session.record_recovery_mount(recovery_mount)
+                session.transition("recovery_mounted", "recovery_freeze_intent")
+                session.transition("recovery_freeze_intent", "recovery_frozen")
+                session.transition("recovery_frozen", "recovery_snapshot_copying")
 
         entries = workspace_snapshot.inventory_tree(self.workspace)
         self.snapshot_path = recovery_freeze_snapshot._snapshot_path(
@@ -114,16 +123,18 @@ class RecoveryRestorePublishProcessCrashTests(unittest.TestCase):
         # Once the ext4 mount is unmounted, the underlying mountpoint is empty.
         (self.workspace / "marker.txt").unlink()
         with helper.lifecycle_session(self.state_dir, self.run_id) as session:
+            copying_state = "snapshot_copying" if self.normal_finalization else "recovery_snapshot_copying"
+            verified_state = "snapshot_verified" if self.normal_finalization else "recovery_snapshot_verified"
             session.transition(
-                "recovery_snapshot_copying",
-                "recovery_snapshot_verified",
+                copying_state,
+                verified_state,
                 {"snapshot": {
                     "path": str(self.snapshot_path),
                     "device": snapshot_info.st_dev,
                     "inode": snapshot_info.st_ino,
                 }},
             )
-            session.transition("recovery_snapshot_verified", "unmount_intent")
+            session.transition(verified_state, "unmount_intent")
             session.record_verified_unmount("unmount_intent", "unmounted")
             session.transition("unmounted", "loop_detach_intent")
             session.transition("loop_detach_intent", "loop_detached")
@@ -254,6 +265,12 @@ class RecoveryRestorePublishProcessCrashTests(unittest.TestCase):
         self.assertTrue(self.workspace.is_dir())
         self.assertFalse(self.snapshot_path.exists())
         self._retry_and_verify()
+
+
+class NormalRestorePublishProcessCrashTests(RecoveryRestorePublishProcessCrashTests):
+    """Run the same real death/re-entry matrix from normal generation 1."""
+
+    normal_finalization = True
 
 
 if __name__ == "__main__":

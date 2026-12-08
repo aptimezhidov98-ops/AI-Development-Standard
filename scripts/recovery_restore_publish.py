@@ -1,8 +1,9 @@
-"""Atomic, retry-safe publication of a verified recovery snapshot.
+"""Atomic, retry-safe publication of a verified normal or recovery snapshot.
 
-The actor only runs after the exact recovery mount is unmounted and its
-journal-bound loop device is detached. It preserves the displaced mountpoint;
-cleanup is deliberately a separate future operation.
+The actor runs only after the exact mount is absent and its journal-bound loop
+device is detached. A one-generation history is the normal-finalization route;
+a longer append-only history is the recovery route. Both preserve the displaced
+mountpoint for the separate cleanup actor.
 """
 from __future__ import annotations
 
@@ -134,10 +135,11 @@ def restore_and_publish_recovery_workspace(
     rename_noreplace: Callable = _rename_noreplace,
     fsync_fn: Callable = os.fsync,
 ) -> dict:
-    """Atomically displace the empty mountpoint and publish the verified snapshot.
+    """Atomically displace the empty mountpoint and publish a verified snapshot.
 
-    Durable journal intents precede both renames. A retry reconciles the exact
-    source/destination inode arrangement; it never overwrites an existing path.
+    Supports normal finalization from immutable generation 1 and the
+    multi-generation recovery route. Durable intents precede both renames; a
+    retry reconciles exact source/destination inode identities without overwrite.
     """
     if not isinstance(run_id, str) or not helper._RUN_ID.fullmatch(run_id):
         raise ValueError("a valid run identifier is required")
@@ -172,9 +174,13 @@ def restore_and_publish_recovery_workspace(
                 raise ValueError("recovery workspace still records an attached mount")
             if not isinstance(identity.get("mount_history"), list) or not identity["mount_history"]:
                 raise ValueError("recovery publication requires append-only mount history")
-            generation = identity["mount_history"][-1]
+            history = identity["mount_history"]
+            generation = history[-1]
+            normal_finalization = len(history) == 1
+            if normal_finalization and generation.get("generation") != 1:
+                raise ValueError("normal publication requires the immutable initial mount generation")
             if (
-                generation.get("generation") != len(identity["mount_history"])
+                generation.get("generation") != len(history)
                 or generation.get("target") != workspace["path"]
                 or generation.get("filesystem") != "ext4"
                 or generation.get("source") != loop.get("path")
@@ -184,7 +190,11 @@ def restore_and_publish_recovery_workspace(
                 raise ValueError("latest recovery mount generation differs from immutable resource identity")
 
             workspace_path = Path(workspace["path"])
-            snapshot_path = recovery_freeze_snapshot._snapshot_path(str(workspace_path), run_id)
+            # Reuse the same no-follow, parent-pinned snapshot identity check
+            # as unmount/detach for both normal and recovery finalization.
+            snapshot_path = recovery_unmount_detach._verify_snapshot_identity(
+                snapshot, workspace, run_id
+            )
             displaced_path = _displaced_path(str(workspace_path), run_id)
             if (
                 not workspace_path.is_absolute()
