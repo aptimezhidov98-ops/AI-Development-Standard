@@ -7,9 +7,9 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Текущий PR HEAD: `802439062cdd583db053392475bf9a4d89488563`; PR содержит 168 изменённых файлов.
+- Последний полностью проверенный HEAD перед этим status-only обновлением: `31d7f8e61017778a28e3827bc0dece63e0695f57`; status-only обновление не меняет код. PR содержит 168 изменённых файлов.
 - `main` не изменялась; текущий SHA: `be1a64777b1b85d1520908ff04589e49f7b5df49`.
-- Validate standard run `48137055258`: **SUCCESS** на точном текущем HEAD `802439062cdd583db053392475bf9a4d89488563`; полный repository suite — 688 тестов, также успешно завершились проверки документации, benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization locking.
+- Validate standard run `48137419057`: **SUCCESS** на точном HEAD `31d7f8e61017778a28e3827bc0dece63e0695f57`; полный repository suite — 688 тестов, также успешно завершились проверки документации, benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization locking.
 - Для PR #13 на точном HEAD запущен только `Validate standard`. Привилегированный Linux probe не запускался.
 - Настройки branch protection GitHub API прочитать не удалось (HTTP 403); наличие защиты `main` не подтверждено.
 - Merge, release и deploy не выполнялись.
