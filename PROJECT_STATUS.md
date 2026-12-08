@@ -64,6 +64,17 @@
 
 **Next step:** normal lifecycle support in `scripts/recovery_cleanup.py`, including initial mount-namespace witness validation and last-in-order removal, with focused and process-crash/re-entry tests.
 
+
+## Normal cleanup process-crash/re-entry — completed checkpoint (2026-12-08)
+
+- Code commit: `6dd75dc3d5ea8069d8e9cc75af37ba3343014507` (`test: cover normal cleanup process crash recovery`). Production cleanup actor не менялся: проверка подтвердила, что `scripts/recovery_cleanup.py` уже принимает normal schema-v8 состояния и выполняет требуемые identity/mount/lease/witness guards.
+- `tests/test_recovery_cleanup_process_crash.py` теперь запускает существующую реальную process-death/re-entry матрицу также для normal finalization: fixture использует только immutable mount generation 1; recovery fixture сохраняет multi-generation history. Новый наследник повторяет все crash-boundary tests без дублирования test logic.
+- Validate standard run `48098635961`: **SUCCESS** на точном HEAD; все шаги документации, compile, benchmark/consumer acceptance и unit tests, а также Windows fail-closed checks успешны.
+- Linux sandbox probe run `48098635642`: **SUCCESS** на том же HEAD; все активные live probes успешны. Отдельный repository-unit-test step в PR event штатно skipped; полный suite выполняется Validate standard.
+- PR #13 открыт, Draft, 155 changed files; `main` не менялась. Workspace quotas выключены; merge/release/deploy не выполнялись.
+
+**Следующий этап:** проверить и интегрировать ext4 workspace lifecycle в Generic runner `prepare` (опциональные `sandbox.workspace_image_bytes` и `workspace_inode_limit`), но сначала выполнить contract/dependency review всего prepare→handoff→finalize path. Mount должен быть готов до fixture copy, watchdog lease — подтверждён до PREPARED; все ambiguous states остаются fail-closed. Не включать настройки в shipped profiles и не включать quotas без отдельного разрешения владельца.
+
 ## Источник истины
 
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13
