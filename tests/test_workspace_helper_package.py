@@ -220,9 +220,14 @@ print(f"PASS: imported {len(modules)} trusted modules from {library_root}")
         self.assertIn("NOPASSWD:", stream)
         self.assertIn("NOSETENV:", stream)
         self.assertIn(
-            '/usr/bin/python3 -I -B /usr/libexec/ai-development-standard/workspace_helper.py ""',
+            "/usr/bin/python3 -I -B /usr/libexec/ai-development-standard/workspace_helper.py",
             stream,
         )
+        # The sudoers command must pin the interpreter flags and helper path.
+        # An empty-string argument would mean "no arguments" and reject the
+        # actual Python invocation; omitting the argument pattern would allow
+        # arbitrary arguments, so assert the complete fixed command is present.
+        self.assertNotIn('workspace_helper.py ""', stream)
         self.assertNotIn("*", stream)
         self.assertNotIn("systemctl", stream)
         self.assertNotIn("/bin/sh", stream)
