@@ -216,7 +216,10 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
             "the configured ext4 image did not reach data-block ENOSPC",
         )
         data_stats = os.statvfs(workspace)
-        self.assertEqual(data_stats.f_bavail, 0)
+        # ext4 can retain a small metadata allocation reserve even with
+        # ENOSPC observed by the unprivileged workspace writer. Bound the
+        # remaining space rather than requiring statvfs to report literal zero.
+        self.assertLessEqual(data_stats.f_bavail * data_stats.f_frsize, 1024 * 1024)
         self.assertGreater(
             data_stats.f_favail, 0,
             "data blocks must be exhausted while free inodes remain",
