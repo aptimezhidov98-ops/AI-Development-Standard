@@ -110,6 +110,18 @@ class WorkspaceHelperTrustedInstallTests(unittest.TestCase):
                 owner_uid=os.getuid(),
             )
 
+
+    def test_trusted_install_rejects_namespace_package_without_root_owned_marker(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prefix, entrypoint, library = self.make_install_tree(Path(temporary))
+            with self.assertRaises(ValueError):
+                helper.verify_trusted_install(
+                    entrypoint=entrypoint,
+                    library_root=library,
+                    trusted_prefix=prefix,
+                    owner_uid=os.getuid(),
+                )
+
     def test_trusted_install_rejects_symlinked_entrypoint(self):
         with tempfile.TemporaryDirectory() as temporary:
             prefix, entrypoint, library = self.make_install_tree(Path(temporary))
