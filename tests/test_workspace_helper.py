@@ -95,6 +95,7 @@ class WorkspaceHelperTrustedInstallTests(unittest.TestCase):
         library.mkdir(parents=True)
         entrypoint.write_text("# trusted entry point\n", encoding="utf-8")
         entrypoint.chmod(0o755)
+        (library / "__init__.py").write_text('"""trusted package"""\n', encoding="utf-8")
         (library / "workspace_helper_protocol.py").write_text(
             "# trusted module\n", encoding="utf-8"
         )
@@ -114,6 +115,7 @@ class WorkspaceHelperTrustedInstallTests(unittest.TestCase):
     def test_trusted_install_rejects_namespace_package_without_root_owned_marker(self):
         with tempfile.TemporaryDirectory() as temporary:
             prefix, entrypoint, library = self.make_install_tree(Path(temporary))
+            (library / "__init__.py").unlink()
             with self.assertRaises(ValueError):
                 helper.verify_trusted_install(
                     entrypoint=entrypoint,
