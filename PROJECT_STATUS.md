@@ -7,13 +7,11 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Проверенный code HEAD: `22f22835a9c15f4fa9e737f43aeb0657c99dc30e`.
-- Последние code changes: `42a4312` добавил live-проверку data-block exhaustion и process-level lock contention; `22f2283` скорректировал критерий остатка блоков ext4 с учётом небольшого metadata reserve после фактического `ENOSPC`.
-- Предшествующий code commit `883f9e1` добавил финальную повторную проверку mount generation перед path-based unmount и регрессионный тест.
-- Validate standard run `48064089197`: **SUCCESS**; 620 repository tests passed, 14 skipped; compilation, documentation validation, installer/benchmark checks, consumer-project acceptance and unit tests passed. Новый тест `test_concurrent_recovery_actor_process_fails_closed_on_ownership_lock` прошёл.
-- Linux sandbox probe run `48064089192`: **SUCCESS**; all privileged/live steps passed. Production ext4 workspace controller live suite: 5 tests passed in 67.055 seconds, including inode exhaustion, data-block `ENOSPC` with free inodes remaining, recovery and SHA-256 content preservation.
-- На промежуточном коммите `42a4312` первая Linux live-проверка выявила слишком строгую тестовую проверку `f_bavail == 0`; это исправлено в `22f2283` без изменения production-кода. На новом HEAD оба CI прошли.
-- PR содержит 153 изменённых файла. `main` не изменялась; merge, release и deploy не выполнялись.
+- Проверенный code HEAD: `3419b3dc4d06174e19718f33ad90ca7cc33b0c73`.
+- Validate standard run `48065809689`: **SUCCESS**; 628 repository tests passed, 14 skipped; compile, documentation validation, installer/benchmark checks, consumer-project acceptance and unit tests passed.
+- Linux sandbox probe run `48065809485`: **SUCCESS**; all privileged/live steps passed. Production ext4 workspace controller live suite: 5 tests passed in 67.358 seconds. Real ext4/loop/systemd, watchdog, candidate scope, recovery and cleanup probes passed.
+- Предыдущая неуспешная попытка Validate standard на `87bb7fc` выявила только ошибочное ожидание в новом тесте повторного входа: retry корректно завершает переход `lease_stop_intent → lease_stopped` и увеличивает revision. Ожидание исправлено; оба CI прошли на `3419b3d`.
+- PR содержит 155 изменённых файлов. `main` не изменялась; merge, release и deploy не выполнялись.
 - Hosted systemd manager не поддерживает запрошенное scope property `TemporaryFileSystem`. Workspace quota не реализована и остаётся выключенной.
 
 ## Подтверждённая реализация на проверенном code HEAD
@@ -21,6 +19,8 @@
 - Generic benchmark runner с Linux Bubblewrap isolation: `scripts/agent_benchmark_generic.py`.
 - Candidate immutable launch specification и journal-first launch/start/stop actors: `scripts/candidate_adapter.py`, `scripts/candidate_lifecycle.py`. Внешний CLI пока не запускается.
 - Exact candidate-scope inspection/quiescence и systemd lease/watchdog actors: `scripts/candidate_process_scope.py`, `scripts/systemd_lease.py`, `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
+- Новый normal-finalization lease actor: `scripts/finalization_lease.py`. Он принимает только schema-v8 journal на состояниях `lease_armed`, `candidate_stopped`, `lease_stop_intent` или `lease_stopped`; при наличии candidate identity независимо проверяет пустоту точного candidate scope, записывает lease-stop intent до остановки timer, не останавливает активный watchdog service и возвращает deferred, если тот ещё работает. `lease_stopped` фиксируется только после независимой проверки timer/service и отсутствия pending jobs.
+- Новый модуль покрыт 8 тестами: intent-before-side-effect, deferred active service, retry, candidate stopped/empty precondition, immutable candidate identity, exact lease identity и idempotent already-stopped verification.
 - Initial ext4 preparation recovery для image creation/formatting, loop attachment и exact namespace-bound initial mount: `scripts/ext4_workspace_controller.py`, `scripts/initial_image_orphan_inspection.py`, `scripts/loop_attachment_recovery.py`, `scripts/mount_intent_recovery.py`.
 - Recovery actors для inspection, remount, freeze/verified snapshot, unmount/detach, atomic restore/publication и cleanup: `scripts/recovery_*.py`.
 - Recovery orchestrator и production actor-chain process-death/re-entry coverage: `scripts/recovery_orchestrator.py`, `tests/test_ext4_workspace_controller_live.py`.
@@ -34,23 +34,24 @@
 
 ## Открытые задачи — не считать выполненными
 
-1. Продолжить adversarial coverage для concurrent actors за пределами проверенного ownership-lock contention: гонки на границах journal intent/side effect, повторный вход нескольких recovery actors и lock ordering across actor chain. Отдельно оценить остаточное неатомарное path-based unmount window.
-2. Завершить интеграцию полного Generic runner lifecycle: связать prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохраняя trust boundaries, durable intent-first ordering и lock ordering.
-3. Реализовать внешний candidate CLI launcher и process supervision только после выбора CLI и проверки non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation — отдельные security gates; секреты не передавать через argv/environment.
-4. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Не считать Bubblewrap namespaces их заменой.
-5. Сохранять workspace quota выключенной до прохождения требуемой матрицы и отдельного разрешения владельца.
+1. Интегрировать новый `finalization_lease` actor с candidate-stop actor и snapshot/finalization chain. Сейчас recovery freeze/snapshot actor принимает только recovery states; требуется нормальный путь от `lease_stopped` через `freeze_intent → frozen → snapshot_copying → snapshot_verified`, затем exact unmount/detach, restore/publish и cleanup. Расширять существующие recovery actors только после проверки совместимости их identity и retry invariants.
+2. После завершения normal finalization интегрировать ext4 workspace в Generic runner `prepare`: опциональные `sandbox.workspace_image_bytes` и `workspace_inode_limit`, mount до fixture copy, watchdog lease до PREPARED, fail-closed сохранение ambiguous state. Не включать настройки в shipped profiles.
+3. Завершить общий runner lifecycle: prepare → candidate handoff → candidate stop → watchdog/lease finalization → snapshot → restore → cleanup → acceptance/evidence publication.
+4. Реализовать внешний candidate CLI launcher только после выбора CLI и проверки non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation — отдельные security gates; секреты не передавать через argv/environment.
+5. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Не считать Bubblewrap namespaces их заменой.
+6. Сохранять workspace quota выключенной до прохождения требуемой матрицы и отдельного разрешения владельца.
 
 ## Следующий шаг
 
-Проверить текущую точку интеграции `scripts/agent_benchmark_generic.py` с уже существующими candidate lifecycle и ext4 workspace actors. Сначала составить карту фактических вызовов и контрактов, затем выбрать один минимальный вертикальный срез интеграции с тестами. Не дублировать уже завершённую ext4 exhaustion и lock-contention работу.
+Реализовать normal freeze/snapshot actor для schema-v8 состояний `lease_stopped` и retryable `freeze_intent`, `frozen`, `snapshot_copying`. Переиспользовать проверенные descriptor-relative snapshot primitives, но не переписывать recovery actor без необходимости. После этого расширить exact unmount/detach actor для normal `snapshot_verified` и добавить process-crash/re-entry tests.
 
 ## Источник истины
 
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13
 - Branch: `feat/linux-bwrap-runner-integration`
-- Verified code HEAD: `22f22835a9c15f4fa9e737f43aeb0657c99dc30e`
-- Validate standard run `48064089197` — SUCCESS.
-- Linux sandbox probe run `48064089192` — SUCCESS.
+- Verified code HEAD: `3419b3dc4d06174e19718f33ad90ca7cc33b0c73`
+- Validate standard run `48065809689` — SUCCESS.
+- Linux sandbox probe run `48065809485` — SUCCESS.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, changed files и CI. Нижняя историческая часть документа не заменяет актуальную контрольную точку.
 
