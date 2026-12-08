@@ -151,3 +151,14 @@
 
 **Task 5 verification status:** The trusted live-probe steps are authored and the workflow definition passes PR validation, but no root-required live probe has been executed. The PR remains Draft; do not integrate ext4 into Generic Runner until the owner manually dispatches the workflow on `main` and the live gate passes.
 
+
+
+## Gate B live-probe follow-up — 2026-12-08
+
+- [x] Confirmed the owner-triggered run executed on `main` at `10961784b267232108526ac67d45c8104085fefb`.
+- [x] Confirmed the complete unit-test suite and live sandbox/systemd/ext4/watchdog checks passed before the installed-helper probe.
+- [x] Located the failure: the sudoers example used the special `""` no-arguments marker, while the helper is invoked with fixed Python arguments `-I -B` and its fixed script path. The syntax passed `visudo`, but sudo authorization did not match the real invocation.
+- [x] Corrected the sudoers rule to pin the exact fixed interpreter arguments and helper path; updated package test and installation documentation.
+- [ ] Run focused package tests and full validation CI on the fix branch.
+- [ ] Re-run owner-confirmed privileged Gate B on the merged `main` commit; do not mark Gate B complete before the installed-helper and candidate-boundary checks pass.
+- [x] No ext4 workspace quotas were enabled or added.
