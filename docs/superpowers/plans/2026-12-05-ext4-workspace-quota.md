@@ -797,3 +797,13 @@ Workspace quotas remain disabled; PR #13 remains Draft and unmerged. `main` was 
 **Next step:** extend `scripts/recovery_cleanup.py` for normal `workspace_restored`, preserving the ordered removal of displaced directory, backing image, manifest and initial mount-namespace witness (last). Add normal cleanup unit and process-crash/re-entry coverage. Do not enable workspace quotas or merge PR #13.
 
 PR #13 remains Draft and unmerged; `main` was not changed. Workspace quotas remain disabled.
+
+### Normal cleanup process-crash/re-entry — completed checkpoint (2026-12-08)
+
+**Verified code HEAD:** `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`. Validate standard run `48098635961` and Linux sandbox probe run `48098635642` both completed **SUCCESS** on this exact HEAD.
+
+**Implemented/tested:** `tests/test_recovery_cleanup_process_crash.py` now executes the existing process-death/re-entry matrix for both recovery and normal finalization. The normal fixture has exactly the immutable initial mount generation 1; the recovery fixture retains its multi-generation mount history. The subclass reuses the same process-death boundaries and assertions, avoiding duplicated test logic. Production `scripts/recovery_cleanup.py` required no change because it already supports the normal schema-v8 cleanup state and its exact identity, lease, mount absence, displaced workspace, image, manifest and namespace-witness safeguards.
+
+**CI evidence:** Validate standard completed all documentation, compile, benchmark/consumer acceptance, unit-test and Windows fail-closed checks successfully. Linux sandbox probe completed all active Bubblewrap/systemd/ext4/watchdog live probes successfully; its separate full repository unit-suite step is intentionally skipped for pull-request events, with the full suite covered by Validate standard.
+
+**Next step:** integrate the ext4 workspace lifecycle into Generic runner `prepare`, keeping the workspace-image byte limit and inode limit optional and absent from shipped profiles. Perform a full contract/dependency review of prepare, fixture copy, candidate handoff, finalization and evidence publication before changing the runner. Require mount-before-fixture-copy and a verified watchdog lease before PREPARED; preserve fail-closed behavior for ambiguous states. Add focused integration tests and process-crash coverage, then run both CI workflows on the new HEAD. Workspace quotas remain disabled; PR #13 remains Draft and unmerged.
