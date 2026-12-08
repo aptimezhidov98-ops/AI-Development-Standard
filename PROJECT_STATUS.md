@@ -7,45 +7,55 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Проверенный code HEAD: `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`; отдельный план безопасной интеграции добавлен коммитом `ff297481b655a10a51acf9c6facb796a25102a52`.
-- Validate standard run `48098635961`: **SUCCESS** на проверенном code HEAD `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`; compileall, документационная проверка, полный repository unit suite (полный repository unit suite успешно), benchmark baseline/reference, consumer acceptance/unit tests и Windows fail-closed checks завершились успешно.
-- Linux sandbox probe run `48098635642`: **SUCCESS** на том же code HEAD `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`; все активные live-probe steps прошли, включая live Bubblewrap/systemd/ext4 controller, watchdog cleanup и bounded tmpfs probes. Полный suite выполняется в Validate standard; отдельный unit-suite step Linux workflow для pull-request event штатно skipped.
-- PR содержит 156 изменённых файлов. `main` не изменялась; merge, release и deploy не выполнялись.
-- Hosted systemd manager не поддерживает запрошенное scope property `TemporaryFileSystem`. Workspace quota не реализована и остаётся выключенной.
+- Текущий PR HEAD: `802439062cdd583db053392475bf9a4d89488563`; PR содержит 168 изменённых файлов.
+- `main` не изменялась; текущий SHA: `be1a64777b1b85d1520908ff04589e49f7b5df49`.
+- Validate standard run `48137055258`: **SUCCESS** на точном текущем HEAD `802439062cdd583db053392475bf9a4d89488563`; полный repository suite — 688 тестов, также успешно завершились проверки документации, benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization locking.
+- Для PR #13 на точном HEAD запущен только `Validate standard`. Привилегированный Linux probe не запускался.
+- Настройки branch protection GitHub API прочитать не удалось (HTTP 403); наличие защиты `main` не подтверждено.
+- Merge, release и deploy не выполнялись.
 
-## Подтверждённая реализация на проверенном code HEAD
+## Текущий этап: безопасный workspace helper и пакет
 
-- Generic benchmark runner с Linux Bubblewrap isolation: `scripts/agent_benchmark_generic.py`.
-- Candidate immutable launch specification и journal-first launch/start/stop actors: `scripts/candidate_adapter.py`, `scripts/candidate_lifecycle.py`. Внешний CLI пока не запускается.
-- Exact candidate-scope inspection/quiescence и systemd lease/watchdog actors: `scripts/candidate_process_scope.py`, `scripts/systemd_lease.py`, `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
-- Новый normal-finalization lease actor: `scripts/finalization_lease.py`. Он принимает только schema-v8 journal на состояниях `lease_armed`, `candidate_stopped`, `lease_stop_intent` или `lease_stopped`; при наличии candidate identity независимо проверяет пустоту точного candidate scope, записывает lease-stop intent до остановки timer, не останавливает активный watchdog service и возвращает deferred, если тот ещё работает. `lease_stopped` фиксируется только после независимой проверки timer/service и отсутствия pending jobs.
-- Новый модуль покрыт 8 тестами: intent-before-side-effect, deferred active service, retry, candidate stopped/empty precondition, immutable candidate identity, exact lease identity и idempotent already-stopped verification.
-- Initial ext4 preparation recovery для image creation/formatting, loop attachment и exact namespace-bound initial mount: `scripts/ext4_workspace_controller.py`, `scripts/initial_image_orphan_inspection.py`, `scripts/loop_attachment_recovery.py`, `scripts/mount_intent_recovery.py`.
-- Recovery actors для inspection, remount, freeze/verified snapshot, unmount/detach, atomic restore/publication и cleanup: `scripts/recovery_*.py`.
-- `scripts/recovery_freeze_snapshot.py` теперь обслуживает и normal finalization: `lease_stopped → freeze_intent → frozen → snapshot_copying → snapshot_verified`. Для normal path требует ровно generation 1, exact loop/mount/lease verification, stopped-and-empty candidate scope, durable source manifest, verified snapshot, повторную проверку источника под freeze и успешный thaw до записи terminal snapshot state. Recovery state graph сохранён.
-- Recovery orchestrator и production actor-chain process-death/re-entry coverage: `scripts/recovery_orchestrator.py`, `tests/test_ext4_workspace_controller_live.py`.
-- Подтверждённые live recovery boundaries включают process death после реального loop attachment, успешного ext4 formatting до journal transition и реального mount side effect до journal transition; неоднозначные duplicate loop attachments и invalid format intent fail closed.
-- Unmount helper повторно проверяет mount generation после закрытия mounted-root descriptor и непосредственно перед path-based unmount syscall. Регрессионный тест подтверждает отказ от syscall, если к этому моменту уже обнаружена замена mount.
-- Это сужает обнаруживаемое race window, но **не даёт атомарной kernel-гарантии**: между последним наблюдением и `umount2` остаётся интервал для некоординированного привилегированного mount actor. Проектные cooperative actors сериализуются lifecycle locks. Не заявлять, что внешняя privileged race полностью устранена.
-- Inode exhaustion и data-block exhaustion проверяются на реальном ext4 image; data exhaustion подтверждается `ENOSPC` при свободных inode и малом остатке блоков из-за ext4 metadata reserve. Recovery сохраняет содержимое большого файла с проверкой SHA-256.
-- Process-level contention test подтверждает, что второй recovery actor получает отказ на занятом ownership lock до destructive operations.
-- Snapshot content corruption/truncation, loop/format/mount-intent crash recovery и watchdog boundaries также покрыты существующими тестами.
-- `scripts/sandbox_backend.py` остаётся typed contract/fake, а не самостоятельным production backend. Workspace quota выключена; production readiness не заявляется.
+Реализован кодовый Gate A для отдельного одноразового root helper:
 
-## Открытые задачи — не считать выполненными
+- `scripts/workspace_helper_protocol.py`: протокол v1 со строгой JSON-схемой, ограничением размера запроса, проверкой duplicate keys, точных типов/полей, run ID и диапазонов лимитов.
+- `scripts/workspace_helper.py`: одноразовый root helper с операциями только `prepare` и read-only `inspect`; фиксированные пути, проверка SUDO identity и выделенной группы, проверка доверенного root-owned install tree, redacted JSON output и fail-closed обработка ошибок.
+- `scripts/__init__.py`: явный package marker для доверенной Python-библиотеки.
+- Helper независимо сверяет durable journal, mount identity и systemd watchdog lease. Проверка, изменение владельца корня workspace и публикация публичного статуса сериализованы той же lifecycle lock, что и watchdog expiry.
+- Helper меняет владельца/режим только корня смонтированного workspace; рекурсивный chown и mode 0777 не используются.
+- Протокол v1 не предоставляет `finalize`, `recover` или `cleanup`. Generic Runner пока не интегрирован с ext4.
 
-1. Расширить `scripts/recovery_cleanup.py` для normal lifecycle: проверить exact restored workspace/snapshot identity, displaced directory, image, manifest и mount-namespace witness; сохранить ordered cleanup, witness removal last и process-crash/re-entry semantics.
-2. После завершения normal finalization интегрировать ext4 workspace в Generic runner `prepare`: опциональные `sandbox.workspace_image_bytes` и `workspace_inode_limit`, mount до fixture copy, watchdog lease до PREPARED, fail-closed сохранение ambiguous state. Не включать настройки в shipped profiles.
-3. Завершить общий runner lifecycle: prepare → candidate handoff → candidate stop → watchdog/lease finalization → snapshot → restore → cleanup → acceptance/evidence publication.
-4. Реализовать внешний candidate CLI launcher только после выбора CLI и проверки non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation — отдельные security gates; секреты не передавать через argv/environment.
-5. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Не считать Bubblewrap namespaces их заменой.
-6. Сохранять workspace quota выключенной до прохождения требуемой матрицы и отдельного разрешения владельца.
+## Debian package
 
-## Следующий шаг
+- `packaging/build_deb.py` собирает пакет без root-привилегий из явного allowlist из 22 доверенных модулей.
+- `packaging/debian/control` и `sudoers.example` задают пакет и одну точную команду; sudoers пример остаётся неактивным.
+- Пакет устанавливает entry point в `/usr/libexec/ai-development-standard/`, библиотеки в `/usr/lib/ai-development-standard/scripts/` и фиксированные storage directories с ограниченными правами.
+- Архив проверяется на root ownership, ожидаемые modes, точный состав модулей и отсутствие maintainer scripts. Все установленные модули импортируются в isolated Python и проверяются на расположение внутри доверенного library root.
+- `BUILD-INFO` связывает пакет с точным Git commit и подтверждает чистоту tracked worktree.
+- Инструкция: `docs/benchmark-runs/PRIVILEGED-WORKSPACE-HELPER-INSTALL.md`.
+- Контакт maintainer в package control пока использует зарезервированный `.invalid` placeholder; заменить до выпуска.
 
-Normal cleanup для `workspace_restored` и process-crash/re-entry coverage подтверждены завершёнными ниже. Следующий этап — безопасная интеграция ext4 workspace в Generic Runner, по плану `docs/superpowers/plans/2026-12-08-generic-runner-ext4-integration.md`.
+## Граница привилегированного CI
 
-Первый обязательный gate — спроектировать и проверить root-owned privileged helper. Нельзя запускать от root Python-код непосредственно из пользовательского checkout. Второй gate — подтвердить права host runner и Bubblewrap UID/GID 65534 на mounted ext4 workspace. Только после этих двух gates разрешена реализация `prepare`-интеграции. Затем требуется отдельная end-to-end интеграция normal finalization; до её завершения quota остаётся выключенной и не добавляется в shipped profiles.
+- `.github/workflows/linux-sandbox-probe.yml` не имеет `pull_request` или автоматического `push` trigger.
+- Запуск возможен только через `workflow_dispatch` на `main`, от actor `aptimezhidov98-ops`, при явном `confirm_privileged_probe=true`.
+- PR validation остаётся обычным CI без запуска PR-controlled Python-кода с root-правами.
+- Привилегированный workflow подготовлен, но пока не запускался: PR #13 остаётся Draft и не находится в `main`.
+
+## Профили и квоты
+
+- В PR добавлены пять benchmark profile файлов. Проверка diff подтвердила, что ни один из них не содержит `workspace_image_bytes` или `workspace_inode_limit`.
+- Ext4 workspace quotas не включены в профили и остаются выключенными до отдельного разрешения владельца.
+- Проверка candidate write access к реальному ext4 mount ещё не выполнена; предложенный chown workspace root на runner UID/GID и mode 0755 остаётся гипотезой до Gate B live test.
+
+## Незавершённое и следующий шаг
+
+1. Владелец репозитория должен перенести проверенный код в `main` (PR #13 сейчас Draft; merge не выполнялся).
+2. На `main` владелец вручную запускает `linux-sandbox-probe.yml` с подтверждением `confirm_privileged_probe=true`.
+3. Live gate проверит package install/ownership, `visudo`, отказ в произвольном sudo и лишних аргументах, helper `prepare/inspect`, redaction публичного статуса, скрытие helper из Bubblewrap и запись candidate UID 65534 в ext4 workspace.
+4. Если candidate write test не проходит, остановиться и разработать узкий ACL/ownership contract. Не интегрировать Generic Runner до успешного Gate B.
+5. Только после успешного live gate переходить к интеграции ext4 в Generic Runner. Finalization/recovery/cleanup остаются отдельным lifecycle этапом.
+6. Не включать ext4 quotas в shipped profiles без отдельного разрешения владельца.
 
 ## Normal finalization unmount/detach — completed checkpoint (2026-12-08)
 
