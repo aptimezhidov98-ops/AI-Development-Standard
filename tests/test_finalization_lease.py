@@ -17,9 +17,10 @@ TOKEN = "b" * 64
 
 
 class FakeSession:
-    def __init__(self, state="lease_armed", candidate=None):
+    def __init__(self, state="lease_armed", candidate=None, events=None):
         self._run_id = RUN_ID
         self._dir_fd = 42
+        self.events = events if events is not None else []
         self.journal = {
             "schema_version": 8,
             "run_id": RUN_ID,
@@ -31,7 +32,6 @@ class FakeSession:
                 "candidate": candidate,
             },
         }
-        self.events = []
 
     def read(self):
         return {
@@ -54,8 +54,8 @@ class FinalizationLeaseTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.state_dir = Path(self.temp.name).resolve()
-        self.session = FakeSession()
         self.events = []
+        self.session = FakeSession(events=self.events)
         self.runner = mock.Mock()
         self.executable = sys.executable
         self.arguments = (
@@ -166,7 +166,7 @@ class FinalizationLeaseTests(unittest.TestCase):
             "adapter_id": "test-agent",
             "launch_intent_revision": 9,
         }
-        session = FakeSession(state="candidate_started", candidate=candidate)
+        session = FakeSession(state="candidate_started", candidate=candidate, events=self.events)
         with self.assertRaisesRegex(ValueError, "candidate_stopped"):
             self.call(session=session)
         self.assertFalse(any(
@@ -181,7 +181,7 @@ class FinalizationLeaseTests(unittest.TestCase):
             "adapter_id": "test-agent",
             "launch_intent_revision": 9,
         }
-        session = FakeSession(state="candidate_stopped", candidate=candidate)
+        session = FakeSession(state="candidate_stopped", candidate=candidate, events=self.events)
         def populated(*args, **kwargs):
             return {
                 "active_state": "active",
@@ -198,7 +198,7 @@ class FinalizationLeaseTests(unittest.TestCase):
         ))
 
     def test_candidate_stopped_state_requires_immutable_candidate_identity(self):
-        session = FakeSession(state="candidate_stopped", candidate=None)
+        session = FakeSession(state="candidate_stopped", candidate=None, events=self.events)
         with self.assertRaisesRegex(ValueError, "no immutable candidate"):
             self.call(session=session)
 
