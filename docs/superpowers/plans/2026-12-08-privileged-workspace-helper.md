@@ -1,0 +1,140 @@
+# Privileged Workspace Helper — Gate A Implementation Plan
+
+> **For agentic workers:** Execute task-by-task with TDD and verify every task before marking it complete.
+
+**Goal:** Add a narrowly authorized, root-owned one-shot helper for ext4 workspace preparation without granting the Generic Runner or candidate arbitrary root access.
+
+**Architecture:** Keep request validation in a pure unprivileged protocol module. Install the privileged entry point and every imported project module under fixed root-owned paths, invoke only the exact isolated Python command through sudo, and expose only `prepare` and redacted `inspect`. Keep privileged live probes off pull-request code paths; run them only from the protected default branch.
+
+**Tech Stack:** Python 3 standard library, pytest/unittest patterns already used in the repository, Debian package metadata, sudoers, GitHub Actions on Ubuntu 24.04.
+
+**Spec:** `docs/superpowers/specs/2026-12-08-privileged-workspace-helper-design.md`
+
+## Global Constraints
+
+- Request JSON is limited to 8 KiB and protocol version 1.
+- Reject duplicate keys, unknown/missing fields, malformed UTF-8/JSON, trailing data, bool-as-int, unsupported operations, and invalid run IDs.
+- `run_id` matches `^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$`.
+- Image size is an exact integer from 16 MiB through 16 GiB; inode limit is an exact integer from 128 through 1,000,000; both are required together.
+- Only `prepare` and read-only `inspect` are available in protocol v1.
+- No caller-controlled paths, commands, executable names, environment maps, cleanup targets, or module names.
+- Root execution may use only root-owned, non-group/world-writable installed code and fixed absolute paths.
+- Sudo authorization is restricted to the exact isolated interpreter/helper invocation with no extra arguments; runner uses `sudo -n`.
+- Never return a run token, full journal, credentials, or raw traceback.
+- Ambiguous failures preserve journal and recoverable resources; never run generic recursive cleanup.
+- Existing runs/profiles without ext4 limits retain their current behavior.
+- Do not enable ext4 workspace limits in shipped profiles.
+- Do not implement `finalize`, `recover`, or `cleanup` in protocol v1.
+- No pull-request workflow may execute pull-request-controlled code with root privileges.
+
+## Review Focus
+
+- Duplicate JSON keys and trailing payload data must be rejected before any side effect.
+- A boolean must never pass an integer limit check.
+- A valid request with a path-like or command-like extra field must be rejected.
+- A stale/replaced/symlinked installed helper or parent directory must fail closed.
+- A helper timeout after a possible storage side effect must not trigger ordinary workspace deletion.
+- Dispatching the privileged workflow from a non-default branch must not run the privileged job.
+
+---
+
+### Task 1: Separate privileged Linux probes from pull-request CI
+
+**Files:**
+- Modify: `.github/workflows/linux-sandbox-probe.yml`
+- Test: existing `Validate standard` workflow on the PR head; inspect exact workflow runs for the new commit.
+
+**Interfaces:**
+- Pull requests continue to receive unprivileged validation through the standard validation workflow.
+- The Linux privileged probe runs only on pushes to `main` or manual dispatch on `main`.
+- The privileged job has an explicit job-level guard requiring `github.ref == 'refs/heads/main'`.
+
+- [ ] Replace the `pull_request` trigger with `push.branches: [main]` and retain `workflow_dispatch`.
+- [ ] Add a job-level default-branch guard to every job that can perform privileged operations.
+- [ ] Keep workflow token permissions read-only.
+- [ ] Commit the workflow change.
+- [ ] Verify `Validate standard` succeeds on the exact PR head.
+- [ ] Verify no `Probe Linux benchmark sandbox` run is created for the PR event.
+- [ ] Verify the workflow definition still supports trusted main-branch push/manual execution; do not dispatch it from the feature branch.
+
+### Task 2: Implement strict request protocol with tests first
+
+**Files:**
+- Create: `scripts/workspace_helper_protocol.py`
+- Create: `tests/test_workspace_helper_protocol.py`
+
+**Interfaces:**
+- `parse_request(payload: bytes) -> dict` decodes and validates one request.
+- `validate_request(value: object) -> dict` validates an already-decoded request.
+- `MAX_REQUEST_BYTES = 8192`.
+- Supported exact request shapes:
+  - prepare: `protocol_version`, `operation`, `run_id`, `workspace_image_bytes`, `workspace_inode_limit`
+  - inspect: `protocol_version`, `operation`, `run_id`
+
+- [ ] Add tests for a valid prepare and inspect request.
+- [ ] Add tests for invalid UTF-8, malformed JSON, duplicate keys, trailing data, payload over 8 KiB, unknown/missing fields, unsupported version/operation, invalid run ID, bool-as-int, out-of-range values, and one-sided limit configuration.
+- [ ] Run the focused tests and confirm they fail because the protocol module/API is missing.
+- [ ] Implement the smallest strict parser using duplicate-key detection and exact type checks.
+- [ ] Run the focused tests and confirm all pass.
+- [ ] Run the full repository unit-test suite.
+
+### Task 3: Add the root-owned one-shot helper entry point
+
+**Files:**
+- Create: `scripts/workspace_helper.py`
+- Create: `tests/test_workspace_helper.py`
+- Modify only if required: controller/status-inspection modules under `scripts/`
+
+**Interfaces:**
+- `main() -> int` reads one bounded request from stdin and writes one bounded JSON response.
+- The helper supports only protocol `prepare` and `inspect`.
+- Storage paths are derived only from fixed constants and validated `run_id`.
+- Invoking UID/GID come only from validated sudo-provided identity, never request JSON.
+- Controller calls are behind a narrow injectable boundary for unit tests; production imports resolve only from the installed trusted library tree.
+
+- [ ] Add tests proving malformed requests cause no controller calls.
+- [ ] Add tests proving no request field can select a path, executable, shell, module, or cleanup target.
+- [ ] Add tests proving responses omit run tokens, journal contents, and tracebacks.
+- [ ] Add tests for missing/invalid sudo identity and unsupported installation layout.
+- [ ] Run focused tests and confirm failure before implementation.
+- [ ] Implement strict dispatch, fixed path derivation, trusted-install verification, identity validation, redacted response, and fail-closed error handling.
+- [ ] Run focused and full unit tests.
+
+### Task 4: Package the trusted code and provide exact sudoers authorization
+
+**Files:**
+- Create: Debian package metadata/files under `packaging/debian/`
+- Create: `tests/test_workspace_helper_package.py`
+- Create/update: administrator installation documentation.
+
+**Interfaces:**
+- Entry point: `/usr/libexec/ai-development-standard/workspace_helper.py`.
+- Trusted modules: `/usr/lib/ai-development-standard/scripts/`.
+- Interpreter: `/usr/bin/python3 -I -B`.
+- Storage root: `/var/lib/ai-development-standard/`.
+- Package contains no maintainer scripts and activates no sudoers rule automatically.
+- Sudoers example allows only the exact helper invocation and no extra arguments.
+
+- [ ] Test package file manifest, root-owned install modes, and absence of maintainer scripts.
+- [ ] Test sudoers example syntax and exact command/empty-argument restriction in the Linux privileged probe.
+- [ ] Build package and inspect its contents before installation.
+- [ ] Verify every imported project module is installed beneath the fixed trusted library root.
+- [ ] Verify missing authorization fails closed without prompting.
+
+### Task 5: Validate the privileged boundary on trusted CI
+
+**Files:**
+- Modify: trusted main-branch Linux probe workflow.
+- Create: focused live tests for helper install, sudo restriction, and candidate denial.
+
+**Interfaces:**
+- Privileged live probe executes only after code is on protected `main`.
+- PR workflows execute only unprivileged tests and static checks.
+- Candidate process cannot see or invoke the helper and is not authorized by sudoers.
+
+- [ ] Add live tests for installed ownership/modes, exact sudo invocation, candidate denial, and a real prepare/inspect request.
+- [ ] Verify exact commit/package identity before any privileged test.
+- [ ] Run the privileged workflow only on protected `main`.
+- [ ] Run complete repository validation on the resulting commit.
+- [ ] Review the final diff and confirm shipped profiles remain unchanged.
+
