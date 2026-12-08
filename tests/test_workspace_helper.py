@@ -1,11 +1,13 @@
 """Security-boundary tests for the one-shot privileged workspace helper."""
 
 import json
+from contextlib import contextmanager
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from scripts import workspace_helper as helper
 from scripts import workspace_helper_protocol as protocol
@@ -150,6 +152,74 @@ class WorkspaceHelperTrustedInstallTests(unittest.TestCase):
                     trusted_prefix=prefix,
                     owner_uid=os.getuid(),
                 )
+
+
+
+class WorkspaceHelperLockTests(unittest.TestCase):
+    def test_read_only_inspection_holds_lifecycle_lock_across_live_observation(self):
+        paths = helper.derive_storage_paths("run-1")
+        journal = {
+            "schema_version": 8,
+            "run_id": "run-1",
+            "revision": 4,
+            "state": "lease_armed",
+            "identity": {
+                "workspace": {
+                    "path": str(paths["workspace"]),
+                    "parent_device": 8,
+                    "parent_inode": 10,
+                    "target_device": 8,
+                    "target_inode": 11,
+                },
+                "current_mount": 1,
+            },
+        }
+        mount = {
+            "mount_id": "42",
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+            "mount_namespace_device": 4,
+            "mount_namespace_inode": 99,
+        }
+        lease = {
+            "timer": {"active_state": "active"},
+            "service": {"active_state": "inactive"},
+            "pending_jobs": [],
+        }
+        events = []
+        session = SimpleNamespace(
+            read=lambda: (events.append("read") or journal),
+        )
+
+        @contextmanager
+        def lifecycle_session(state_dir, run_id):
+            events.append(("lock_acquired", state_dir, run_id))
+            try:
+                yield session
+            finally:
+                events.append("lock_released")
+
+        modules = SimpleNamespace(
+            workspace_helper=SimpleNamespace(
+                lifecycle_session=lifecycle_session,
+                read_journal=lambda *args: self.fail("inspection must read through the locked session"),
+            )
+        )
+        with (
+            mock.patch.object(helper, "_verify_storage_layout"),
+            mock.patch.object(helper, "_observe_ready_run", return_value=(mount, lease)),
+            mock.patch.object(helper, "_write_public_status", side_effect=AssertionError("inspect must be read-only")),
+        ):
+            status = helper._inspect_operation(
+                {"run_id": "run-1"}, {"uid": 1001, "gid": 1002, "username": "runner"}, modules
+            )
+
+        self.assertTrue(status["ready"])
+        self.assertEqual(events[0], ("lock_acquired", paths["state_dir"], "run-1"))
+        self.assertEqual(events[-1], "lock_released")
+        self.assertEqual(events.count("read"), 2)
 
 
 class WorkspaceHelperDispatchTests(unittest.TestCase):
