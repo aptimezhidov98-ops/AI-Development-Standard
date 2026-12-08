@@ -302,9 +302,8 @@ def freeze_and_snapshot_recovery_workspace(
                 raise ValueError("journal lacks a complete current mount identity")
             if normal and len(history) != 1:
                 raise ValueError("normal finalization requires the immutable initial mount generation")
-            if candidate is not None and state not in {
-                "candidate_stopped", "lease_stopped", "freeze_intent", "frozen",
-                "snapshot_copying",
+            if normal and candidate is not None and state not in {
+                "lease_stopped", "freeze_intent", "frozen", "snapshot_copying",
             }:
                 raise ValueError("candidate must be durably stopped before normal snapshot")
             generation = history[-1]
@@ -380,7 +379,7 @@ def freeze_and_snapshot_recovery_workspace(
                     session.transition(mounted_state, freeze_intent_state)
                     journal = session.read()
                     if journal["state"] != freeze_intent_state:
-                        raise RuntimeError("recovery freeze intent was not durably verified")
+                        raise RuntimeError("freeze intent was not durably verified")
                 else:
                     syncfs_fn(mount_fd)
 
@@ -392,7 +391,7 @@ def freeze_and_snapshot_recovery_workspace(
                     session.transition(freeze_intent_state, frozen_state)
                     journal = session.read()
                     if journal["state"] != frozen_state:
-                        raise RuntimeError("recovery frozen state was not durably verified")
+                        raise RuntimeError("frozen state was not durably verified")
 
                 manifest_name = _manifest_name(run_id)
                 entries = _read_manifest(
