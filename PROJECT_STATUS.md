@@ -1,63 +1,61 @@
 # PROJECT STATUS — актуальная контрольная точка
 
-**Дата:** 2026-12-07  
-**Назначение:** краткая проверяемая сводка текущего состояния проекта.
+**Дата:** 2026-12-08  
+**Назначение:** краткая проверяемая сводка текущего состояния проекта. Исторические checkpoints ниже сохраняются как журнал; актуальные факты определяются этим верхним разделом и свежим GitHub state.
 
 ## Актуальное состояние GitHub
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
-- PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`.
-- Текущий HEAD: `8eeb2880a155ce8e2586c76d93c3505155b43007`.
-- Последний коммит: `test: harden live loop recovery cleanup`; изменён только `tests/test_ext4_workspace_controller_live.py`.
-- Validate standard #1255 (run `47827029311`): **SUCCESS**; документационная проверка и Windows finalization fail-closed завершились успешно.
-- Linux sandbox probe #1180 (run `47827029319`): **SUCCESS**; все privileged probes завершились успешно.
-- Production controller live-test: 3 теста прошли за 65.133 секунды. Помимо полного ext4/watchdog/recovery/cleanup сценария, подтверждены:
-  - process death после реального loop attachment, но до journal transition: recovery нашёл и записал тот же kernel loop device;
-  - два реальных loop attachment к одному backing inode: recovery отказал fail-closed, сохранил оба attachment и оставил journal в `loop_attach_intent`.
+- PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; mergeable=true; не объединён.
+- HEAD до обновления этого документа: `b10284a240bdfdfcd98ef95f1ff79ebd5e4546ca`.
+- Последний code commit: `test: capture mount recovery result in live test`; изменён только `tests/test_ext4_workspace_controller_live.py`.
+- Validate standard #1261 (run `48059274370`): **SUCCESS**. Документационная проверка, installer/benchmark assets, benchmark acceptance, consumer-project unit tests и Windows finalization checks прошли.
+- Linux sandbox probe #1187 (run `48059274371`): **SUCCESS**. Все Linux privileged/live steps прошли, включая:
+  - Bubblewrap filesystem/network/namespace boundaries и timeout cleanup;
+  - cgroup v2 и privileged systemd scope probes;
+  - host tmpfs и orphaned workspace mount watchdog cleanup;
+  - bounded durable ext4 loopback image, реальный `mkfs.ext4`, loop allocation/mount;
+  - systemd lease inspection/quiescence, candidate-scope containment/quiescence;
+  - production watchdog expiry actor;
+  - **production ext4 workspace controller live test** на реальных systemd и loop devices;
+  - watchdog cleanup durable ext4 workspace image и systemd tmpfs-scope probe.
+- В Linux workflow полный общий unit-test suite штатно пропущен; он прошёл в Validate standard.
+- Предыдущий Linux run `47899988504` завершился `startup_failure` до создания jobs. Его заменил успешный повторный запуск #1187; он не является результатом тестового падения.
 - Combined commit status не содержит отдельных status contexts; authoritative results — завершённые workflow/jobs выше.
-- Hosted systemd manager по-прежнему не поддерживает запрошенное `TemporaryFileSystem` scope property. Это ограничение окружения; workspace quota не реализована и не включена.
-- PR не объединён; release/deploy не выполнялись; `main` не изменялась.
+- PR содержит 152 изменённых файла. `main` не изменялась; merge, release и deploy не выполнялись.
+- Hosted systemd manager не поддерживает запрошенное `TemporaryFileSystem` scope property. Это ограничение окружения; workspace quota не реализована и не включена.
 
-## Цель и неизменяемые ограничения
-
-Проект создаёт универсальный стандарт разработки ПО с ИИ: инструкции, адаптеры клиентов, профили, установщик, benchmark/evidence pipeline, sandbox и lifecycle управления недоверенным кодом.
-
-- Не ослаблять защитные проверки, тесты и fail-closed поведение ради сокращения кода или ускорения CI.
-- Не удалять исторические доказательства и решения без подтверждённой причины.
-- Не выполнять merge, release, deploy и изменения `main` без отдельного разрешения владельца.
-- Не объявлять компонент готовым на основании документации или unit-тестов, если live integration и соответствующая проверка не выполнены.
-- Workspace quota остаётся выключенной; production readiness не заявляется.
-
-## Подтверждённая реализация на текущем HEAD
+## Подтверждённая реализация на текущем code HEAD
 
 - Generic benchmark runner с Linux Bubblewrap isolation: `scripts/agent_benchmark_generic.py`.
-- Candidate immutable launch specification и journal-first launch/start/stop actors: `scripts/candidate_adapter.py`, `scripts/candidate_lifecycle.py`. Они пока не запускают внешний CLI.
+- Candidate immutable launch specification и journal-first launch/start/stop actors: `scripts/candidate_adapter.py`, `scripts/candidate_lifecycle.py`. Внешний CLI пока не запускается.
 - Exact candidate-scope inspection/quiescence и systemd lease/watchdog actors: `scripts/candidate_process_scope.py`, `scripts/systemd_lease.py`, `scripts/watchdog_expiry.py`, `scripts/watchdog_recovery.py`.
 - Initial ext4 preparation recovery для image creation/formatting, loop attachment и exact namespace-bound initial mount: `scripts/ext4_workspace_controller.py`, `scripts/initial_image_orphan_inspection.py`, `scripts/loop_attachment_recovery.py`, `scripts/mount_intent_recovery.py`.
 - Recovery actors для inspection, remount, freeze/verified snapshot, unmount/detach, atomic restore/publication и cleanup: `scripts/recovery_*.py`.
-- Recovery orchestrator и production actor-chain process-death/re-entry test: `scripts/recovery_orchestrator.py`, `tests/test_ext4_workspace_controller_live.py`.
-- Workspace quota не включена. `scripts/sandbox_backend.py` остаётся типизированным контрактом/fake, а не самостоятельным production backend.
+- Recovery orchestrator и production actor-chain process-death/re-entry coverage: `scripts/recovery_orchestrator.py`, `tests/test_ext4_workspace_controller_live.py`.
+- Live recovery boundaries, подтверждённые в текущем PR: process death после реального loop attachment до journal transition; неоднозначные duplicate loop attachments fail-closed; process death после реального успешного `mkfs.ext4` до journal transition; невалидный filesystem format intent fail-closed; реальный mount side effect до journal transition с повторным adoption уже существующего mount.
+- Исправленный тестовый wrapper теперь сохраняет фактический результат `reconcile_initial_mount_intent` через `side_effect`, а не читает фиктивный `mock.return_value`. Исправление прошло полный Linux live workflow.
+- `scripts/sandbox_backend.py` остаётся типизированным контрактом/fake, а не самостоятельным production backend. Workspace quota выключена; production readiness не заявляется.
 
 ## Открытые задачи — не считать выполненными
 
-1. Добавить privileged live recovery test для `filesystem_format_intent`: реальный ext4 formatting side effect завершается, процесс умирает до journal transition, а retry подтверждает существующий filesystem без повторного `mkfs`. Отдельно сохранить fail-closed поведение для частичного/невалидного filesystem.
-2. Продолжить adversarial lifecycle matrix по ещё не закрытым областям: mount-generation replacement, data-block exhaustion, corruption и concurrent actors. Уже подтверждённые watchdog/service-exit и loop duplicate-attachment случаи не дублировать без найденного дефекта.
-3. Завершить generic runner lifecycle integration: связать prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохранив раздельные trust boundaries и intent-first ordering.
-4. Реализовать внешний candidate CLI launcher и process supervision только после выбора CLI и подтверждения его non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation остаются отдельными security gates; секреты нельзя передавать через argv/environment.
-5. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Не считать Bubblewrap namespaces заменой этим мерам.
-6. Workspace quota остаётся выключенной до полного прохождения обязательной матрицы и отдельного разрешения владельца.
+1. Продолжить adversarial lifecycle matrix для ещё не закрытых границ: mount-generation replacement, data-block/inode exhaustion, snapshot corruption/truncation и concurrent actors. Не дублировать уже подтверждённые loop, format, mount-intent и watchdog сценарии без нового основания.
+2. Завершить generic runner lifecycle integration: связать prepare → candidate handoff → watchdog/finalize → recovery → restore → cleanup, сохранив trust boundaries, durable intent-first ordering и lock ordering.
+3. Реализовать внешний candidate CLI launcher и process supervision только после выбора CLI и подтверждения его non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation остаются отдельными security gates; секреты нельзя передавать через argv/environment.
+4. Отдельно оценить seccomp и дополнительные kernel trust-boundary gates. Не считать Bubblewrap namespaces заменой этим мерам.
+5. Workspace quota остаётся выключенной до полного прохождения обязательной матрицы и отдельного разрешения владельца.
 
 ## Следующий шаг
 
-Проверить реальное восстановление из `filesystem_format_intent` после успешного `mkfs.ext4`, но до durable journal transition. Тест должен доказать, что retry только проверяет точный image inode и ext4 metadata, не запускает форматирование повторно; невалидный или частично отформатированный image должен оставаться нетронутым и блокировать продвижение.
+Проверить и закрыть следующий непокрытый adversarial lifecycle риск — замену mount generation между наблюдением и действием. Сначала сверить существующие тесты и план, чтобы не повторить уже закрытые сценарии; затем добавить только недостающий тест/защиту и проверить затронутые actors, документацию и CI.
 
 ## Источник истины
 
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13
 - Branch: `feat/linux-bwrap-runner-integration`
-- HEAD: `8eeb2880a155ce8e2586c76d93c3505155b43007`
-- Validate standard: run `47827029311` — SUCCESS.
-- Linux sandbox probe: run `47827029319` — SUCCESS.
+- Code HEAD перед этим status-only commit: `b10284a240bdfdfcd98ef95f1ff79ebd5e4546ca`
+- Validate standard: run `48059274370` — SUCCESS.
+- Linux sandbox probe: run `48059274371` — SUCCESS.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, changed files и CI. Нижележащая историческая часть документа — журнал решений, а не актуальная контрольная точка.
 
@@ -314,3 +312,20 @@
 - PR #13 остаётся open/Draft, base `main`; 152 изменённых файла. Merge не выполнялся.
 
 **Граница этапа:** восстановление после подтверждённого завершения `mkfs.ext4` покрыто. Следующая незавершённая граница — безопасное восстановление после фактического loop attachment до durable journal transition (`loop_attach_intent`); ранее добавленные live-тесты этой границы должны оставаться регрессионной защитой. После неё требуется отдельно проверять mount-intent recovery и последующие initial states. Workspace quota остаётся выключенной.
+
+
+## Mount-intent recovery live verification and CI retry — 2026-12-08
+
+На code HEAD `b10284a240bdfdfcd98ef95f1ff79ebd5e4546ca` исправлен privileged live test восстановления mount intent после реального mount side effect и process death до durable journal transition.
+
+- В тесте `tests/test_ext4_workspace_controller_live.py` wrapper с `side_effect` вызывает оригинальный `reconcile_initial_mount_intent`, сохраняет его фактический результат и возвращает его вызывающему коду.
+- Проверка больше не читает `mock.return_value` при использовании `wraps`; она проверяет единственный сохранённый результат и `adopted_existing_mount=True`.
+- Production code этим коммитом не менялся.
+- После разрешённого пользователем close/reopen PR #13 оба workflow были повторно запущены на том же HEAD:
+  - Validate standard run `48059274370` (#1261) — SUCCESS.
+  - Linux sandbox probe run `48059274371` (#1187) — SUCCESS.
+- Linux live step `Verify the production ext4 workspace controller with live systemd and loop devices` завершился SUCCESS; последующие watchdog durable-image cleanup и tmpfs-scope probes также SUCCESS.
+- Полный общий unit-test suite прошёл в Validate standard; его пропуск внутри Linux workflow предусмотрен конфигурацией CI.
+- PR #13 остался open/Draft, base `main`, HEAD не изменился на момент проверки; merge/release/deploy не выполнялись.
+
+**Следующий этап:** adversarial matrix для mount-generation replacement, exhaustion, snapshot corruption/truncation и concurrent actors. Workspace quota остаётся выключенной.
