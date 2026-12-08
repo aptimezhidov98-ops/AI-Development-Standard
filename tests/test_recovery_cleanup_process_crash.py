@@ -18,6 +18,8 @@ from scripts import (
 
 @unittest.skipUnless(hasattr(os, "fork"), "requires POSIX process semantics")
 class RecoveryCleanupProcessCrashTests(unittest.TestCase):
+    normal_finalization = False
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -84,13 +86,15 @@ class RecoveryCleanupProcessCrashTests(unittest.TestCase):
             "observed_revision": 30, "target": str(self.workspace),
             "filesystem": "ext4", "source": "/dev/loop19",
             "major": 7, "minor": 19,
-        }, {
-            "generation": 2, "mount_id": "223",
-            "mount_namespace_device": 11, "mount_namespace_inode": 21,
-            "observed_revision": 40, "target": str(self.workspace),
-            "filesystem": "ext4", "source": "/dev/loop19",
-            "major": 7, "minor": 19,
         }]
+        if not self.normal_finalization:
+            identity["mount_history"].append({
+                "generation": 2, "mount_id": "223",
+                "mount_namespace_device": 11, "mount_namespace_inode": 21,
+                "observed_revision": 40, "target": str(self.workspace),
+                "filesystem": "ext4", "source": "/dev/loop19",
+                "major": 7, "minor": 19,
+            })
         identity["current_mount"] = None
         identity["lease"] = systemd_lease.systemd_lease_identity(
             self.run_id, self.token
@@ -238,6 +242,12 @@ class RecoveryCleanupProcessCrashTests(unittest.TestCase):
     def test_process_exit_after_witness_fsync_before_terminal_transition_retries(self):
         self.assertEqual(self._crash_at("after_witness_fsync"), 96)
         self._retry_and_verify()
+
+
+class NormalFinalizationCleanupProcessCrashTests(RecoveryCleanupProcessCrashTests):
+    """Run the same real process-death matrix on immutable mount generation one."""
+
+    normal_finalization = True
 
 
 if __name__ == "__main__":
