@@ -13,6 +13,7 @@ dpkg-deb --contents /tmp/ai-development-standard-workspace-helper.deb
 ```
 
 The build is unprivileged. It uses an explicit allowlist of controller, recovery, watchdog, and protocol modules. The helper entry point is installed separately under `/usr/libexec`; its imported modules are installed under `/usr/lib/ai-development-standard/scripts`.
+The archive includes `BUILD-INFO` with the exact source commit and a clean-tracked-worktree assertion. The trusted live workflow compares this commit to its checked-out `HEAD` before installing the package with root privileges.
 
 The package creates the fixed storage layout with these modes:
 
