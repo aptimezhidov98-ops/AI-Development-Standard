@@ -49,6 +49,8 @@ def stop_watchdog_lease_for_finalization(
                 raise ValueError("normal finalization requires the exact schema-v8 run journal")
 
             state = journal.get("state")
+            if state in {"candidate_launch_intent", "candidate_started", "candidate_stop_intent"}:
+                raise ValueError("candidate must reach candidate_stopped before watchdog finalization")
             if state not in {"lease_armed", "candidate_stopped", "lease_stop_intent", "lease_stopped"}:
                 raise ValueError("journal is not at a normal watchdog-lease finalization boundary")
 
