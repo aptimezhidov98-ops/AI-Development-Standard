@@ -4,7 +4,7 @@
 
 **Goal:** Add a narrowly authorized, root-owned one-shot helper for ext4 workspace preparation without granting the Generic Runner or candidate arbitrary root access.
 
-**Architecture:** Keep request validation in a pure unprivileged protocol module. Install the privileged entry point and every imported project module under fixed root-owned paths, invoke only the exact isolated Python command through sudo, and expose only `prepare` and redacted `inspect`. Keep privileged live probes off pull-request code paths; run them only from the protected default branch.
+**Architecture:** Keep request validation in a pure unprivileged protocol module. Install the privileged entry point and every imported project module under fixed root-owned paths, invoke only the exact isolated Python command through sudo, and expose only `prepare` and redacted `inspect`. Keep privileged live probes off pull-request and automatic-push paths; run them only through owner-confirmed manual dispatch on `main`.
 
 **Tech Stack:** Python 3 standard library, pytest/unittest patterns already used in the repository, Debian package metadata, sudoers, GitHub Actions on Ubuntu 24.04.
 
@@ -46,10 +46,10 @@
 
 **Interfaces:**
 - Pull requests continue to receive unprivileged validation through the standard validation workflow.
-- The Linux privileged probe runs only on pushes to `main` or manual dispatch on `main`.
-- The privileged job has an explicit job-level guard requiring `github.ref == 'refs/heads/main'`.
+- The Linux privileged probe has no `pull_request` or `push` trigger; it runs only through `workflow_dispatch` with an explicit boolean confirmation.
+- The privileged job requires `refs/heads/main`, the repository owner actor, and `confirm_privileged_probe == true`.
 
-- [x] Replace the `pull_request` trigger with `push.branches: [main]` and retain `workflow_dispatch`.
+- [x] Remove `pull_request` and automatic `push` triggers; require owner-confirmed `workflow_dispatch` on `main`.
 - [x] Add a job-level default-branch guard to every job that can perform privileged operations.
 - [x] Keep workflow token permissions read-only.
 - [x] Commit the workflow change.
@@ -58,7 +58,7 @@
 - [x] Verify the workflow definition still supports trusted main-branch push/manual execution; do not dispatch it from the feature branch.
 
 
-**Verification note:** The GitHub connection could not read repository branch-protection settings (HTTP 403). The workflow itself is restricted to pushes on `main` and has a job-level `refs/heads/main` guard; whether `main` is protected by repository rules remains unverified.
+**Verification note:** The GitHub connection could not read repository branch-protection settings (HTTP 403). To avoid assuming protection, the workflow has no automatic trigger; it requires manual dispatch from `main`, the repository owner actor `aptimezhidov98-ops`, and the explicit confirmation input. Branch-protection settings remain unverified.
 
 ### Task 2: Implement strict request protocol with tests first
 
@@ -104,7 +104,7 @@
 - [x] Run focused and full unit tests.
 
 
-**Task 3 verification:** The helper entry point, fixed path derivation, dedicated-group caller validation, root-owned install-tree verification, strict dispatch, redacted status, and fail-closed JSON responses are implemented. The helper's prepare/inspect verification now shares the schema-v8 lifecycle lock with watchdog expiry. The test-first sequence included expected failures for missing helper code, missing trusted package marker, and missing lifecycle serialization; the full repository suite passed with 680 tests on commit `170393ef20e3e28899b1d6e9ceccc51cd5596965`.
+**Task 3 verification:** The helper entry point, fixed path derivation, dedicated-group caller validation, root-owned install-tree verification, strict dispatch, redacted status, and fail-closed JSON responses are implemented. The helper's prepare/inspect verification now shares the schema-v8 lifecycle lock with watchdog expiry. The test-first sequence included expected failures for missing helper code, missing trusted package marker, and missing lifecycle serialization; the full repository suite passed with 688 tests on commit `edc436911fea0571a923a6b9db217ba99fe62fa1`.
 
 ### Task 4: Package the trusted code and provide exact sudoers authorization
 
@@ -121,26 +121,30 @@
 - Package contains no maintainer scripts and activates no sudoers rule automatically.
 - Sudoers example allows only the exact helper invocation and no extra arguments.
 
-- [ ] Test package file manifest, root-owned install modes, and absence of maintainer scripts.
-- [ ] Test sudoers example syntax and exact command/empty-argument restriction in the Linux privileged probe.
-- [ ] Build package and inspect its contents before installation.
-- [ ] Verify every imported project module is installed beneath the fixed trusted library root.
-- [ ] Verify missing authorization fails closed without prompting.
+- [x] Test package file manifest, root-owned archive ownership/modes, and absence of maintainer scripts.
+- [ ] Test sudoers example syntax and exact command/empty-argument restriction in the manual privileged probe.
+- [x] Build package and inspect its contents before installation.
+- [x] Import every packaged trusted module under isolated Python and verify it resolves beneath the fixed trusted library root.
+- [ ] Verify missing authorization fails closed without prompting in the manual privileged probe.
+
+**Task 4 verification:** Unprivileged package build and archive inspection passed. The package uses an explicit 22-module allowlist, root ownership, protected storage-directory modes, no maintainer scripts, and an inactive exact-command sudoers example. `BUILD-INFO` binds the package to the exact clean tracked source commit; the package tests verify all imports remain beneath the trusted library root. The live `visudo` and no-authorization checks are implemented in the owner-confirmed main workflow but have not yet been run.
 
 ### Task 5: Validate the privileged boundary on trusted CI
 
 **Files:**
-- Modify: trusted main-branch Linux probe workflow.
+- Modify: owner-confirmed manual `workflow_dispatch` Linux probe workflow on `main`.
 - Create: focused live tests for helper install, sudo restriction, and candidate denial.
 
 **Interfaces:**
-- Privileged live probe executes only after code is on protected `main`.
-- PR workflows execute only unprivileged tests and static checks.
+- Privileged live probe can execute only through manual dispatch on `main` by the repository owner with explicit confirmation.
+- PR workflows execute only the unprivileged standard validation workflow.
 - Candidate process cannot see or invoke the helper and is not authorized by sudoers.
 
-- [ ] Add live tests for installed ownership/modes, exact sudo invocation, candidate denial, and a real prepare/inspect request.
-- [ ] Verify exact commit/package identity before any privileged test.
-- [ ] Run the privileged workflow only on protected `main`.
-- [ ] Run complete repository validation on the resulting commit.
+- [x] Add live tests for installed ownership/modes, exact sudo invocation, candidate denial, and a real prepare/inspect request.
+- [x] Verify exact commit/package identity before any privileged test using package `BUILD-INFO` and the checked-out `HEAD`.
+- [x] Restrict execution to owner-confirmed manual dispatch on `main`; automatic push and PR execution are disabled.
+- [ ] Run the privileged workflow and complete its live checks; it has not been dispatched from `main`.
 - [ ] Review the final diff and confirm shipped profiles remain unchanged.
+
+**Task 5 verification status:** The trusted live-probe steps are authored and the workflow definition passes PR validation, but no root-required live probe has been executed. The PR remains Draft; do not integrate ext4 into Generic Runner until the owner manually dispatches the workflow on `main` and the live gate passes.
 
