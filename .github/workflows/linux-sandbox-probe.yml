@@ -1,7 +1,9 @@
 name: Probe Linux benchmark sandbox
 
 on:
-  pull_request:
+  push:
+    branches:
+      - main
     paths:
       - ".github/workflows/linux-sandbox-probe.yml"
       - "docs/benchmark-runs/LINUX-SANDBOX-DESIGN.md"
@@ -11,6 +13,9 @@ on:
       - "scripts/workspace_snapshot.py"
       - "scripts/ext4_workspace_helper.py"
       - "scripts/ext4_workspace_controller.py"
+      - "scripts/workspace_helper.py"
+      - "scripts/workspace_helper_protocol.py"
+      - "packaging/**"
       - "scripts/initial_image_orphan_inspection.py"
       - "scripts/loop_attachment_recovery.py"
       - "scripts/mount_intent_recovery.py"
@@ -59,6 +64,7 @@ on:
       - "tests/test_benchmark_sandbox.py"
       - "tests/test_workspace_snapshot.py"
       - "tests/test_ext4_workspace_helper.py"
+      - "tests/test_workspace_helper*.py"
       - "tests/test_candidate_journal_v6.py"
   workflow_dispatch:
 
@@ -71,6 +77,7 @@ concurrency:
 
 jobs:
   bubblewrap:
+    if: github.ref == 'refs/heads/main'
     name: Verify Bubblewrap on Ubuntu 24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 10
