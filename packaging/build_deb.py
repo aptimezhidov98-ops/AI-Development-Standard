@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -77,6 +78,21 @@ def build_package(source_root: Path, output: Path) -> Path:
         if required.is_symlink() or not required.is_file():
             raise ValueError(f"required package metadata or documentation is missing: {required}")
 
+    clean_result = subprocess.run(
+        ["git", "diff", "--quiet", "HEAD", "--"],
+        cwd=source_root,
+        check=False,
+    )
+    if clean_result.returncode != 0:
+        raise ValueError("build the helper package only from a clean tracked worktree")
+    source_commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"],
+        cwd=source_root,
+        text=True,
+    ).strip()
+    if re.fullmatch(r"[0-9a-f]{40}", source_commit) is None:
+        raise ValueError("could not identify the exact source commit")
+
     output.parent.mkdir(parents=True, exist_ok=True)
     output.unlink(missing_ok=True)
 
@@ -106,6 +122,15 @@ def build_package(source_root: Path, output: Path) -> Path:
         )
         _copy_file(sudoers_source, documentation_root / "sudoers.example", 0o440)
         _copy_file(install_guide, documentation_root / "README.install", 0o644)
+        build_info = (
+            f"Package: {PACKAGE_NAME}\\n"
+            f"Package-Version: {PACKAGE_VERSION}\\n"
+            f"Source-Commit: {source_commit}\\n"
+            "Source-Tree-Clean: yes\\n"
+        )
+        build_info_path = documentation_root / "BUILD-INFO"
+        build_info_path.write_text(build_info, encoding="utf-8")
+        build_info_path.chmod(0o644)
 
         for relative, mode in STORAGE_DIRECTORIES.items():
             _make_directory(stage, relative, mode)
