@@ -10,7 +10,7 @@ on:
         default: false
 jobs:
   bubblewrap:
-    if: github.ref == 'refs/heads/main' && inputs.confirm_privileged_probe == true
+    if: github.ref == 'refs/heads/main' && github.actor == 'aptimezhidov98-ops' && inputs.confirm_privileged_probe == true
     name: Verify Bubblewrap on Ubuntu 24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 10
