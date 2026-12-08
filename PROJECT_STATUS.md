@@ -7,10 +7,10 @@
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Проверенный code HEAD: `3419b3dc4d06174e19718f33ad90ca7cc33b0c73`.
-- Validate standard run `48065809689`: **SUCCESS**; 628 repository tests passed, 14 skipped; compile, documentation validation, installer/benchmark checks, consumer-project acceptance and unit tests passed.
-- Linux sandbox probe run `48065809485`: **SUCCESS**; all privileged/live steps passed. Production ext4 workspace controller live suite: 5 tests passed in 67.358 seconds. Real ext4/loop/systemd, watchdog, candidate scope, recovery and cleanup probes passed.
-- Предыдущая неуспешная попытка Validate standard на `87bb7fc` выявила только ошибочное ожидание в новом тесте повторного входа: retry корректно завершает переход `lease_stop_intent → lease_stopped` и увеличивает revision. Ожидание исправлено; оба CI прошли на `3419b3d`.
+- Проверенный code HEAD: `524d1dcbfdafb38e2a77400a07960711da3abd57`.
+- Validate standard run `48067152858`: **SUCCESS**; 631 repository tests passed, 14 skipped; compilation, documentation, installer/benchmark checks, consumer-project acceptance and unit tests passed. Все три новых normal freeze/snapshot regression tests прошли.
+- Linux sandbox probe run `48067152797`: **SUCCESS**; все privileged/live probes прошли, включая production ext4 workspace controller, watchdog cleanup и bounded tmpfs scope. Отдельный полный unit-suite step в Linux workflow для pull-request event намеренно skipped; полный suite выполнен в Validate standard.
+- Предыдущий Validate standard на `21bf550` выявил только две несовместимости диагностических сообщений в существующих recovery tests. Тексты восстановлены без изменения поведения; полный suite прошёл на `524d1dc`.
 - PR содержит 155 изменённых файлов. `main` не изменялась; merge, release и deploy не выполнялись.
 - Hosted systemd manager не поддерживает запрошенное scope property `TemporaryFileSystem`. Workspace quota не реализована и остаётся выключенной.
 
@@ -23,6 +23,7 @@
 - Новый модуль покрыт 8 тестами: intent-before-side-effect, deferred active service, retry, candidate stopped/empty precondition, immutable candidate identity, exact lease identity и idempotent already-stopped verification.
 - Initial ext4 preparation recovery для image creation/formatting, loop attachment и exact namespace-bound initial mount: `scripts/ext4_workspace_controller.py`, `scripts/initial_image_orphan_inspection.py`, `scripts/loop_attachment_recovery.py`, `scripts/mount_intent_recovery.py`.
 - Recovery actors для inspection, remount, freeze/verified snapshot, unmount/detach, atomic restore/publication и cleanup: `scripts/recovery_*.py`.
+- `scripts/recovery_freeze_snapshot.py` теперь обслуживает и normal finalization: `lease_stopped → freeze_intent → frozen → snapshot_copying → snapshot_verified`. Для normal path требует ровно generation 1, exact loop/mount/lease verification, stopped-and-empty candidate scope, durable source manifest, verified snapshot, повторную проверку источника под freeze и успешный thaw до записи terminal snapshot state. Recovery state graph сохранён.
 - Recovery orchestrator и production actor-chain process-death/re-entry coverage: `scripts/recovery_orchestrator.py`, `tests/test_ext4_workspace_controller_live.py`.
 - Подтверждённые live recovery boundaries включают process death после реального loop attachment, успешного ext4 formatting до journal transition и реального mount side effect до journal transition; неоднозначные duplicate loop attachments и invalid format intent fail closed.
 - Unmount helper повторно проверяет mount generation после закрытия mounted-root descriptor и непосредственно перед path-based unmount syscall. Регрессионный тест подтверждает отказ от syscall, если к этому моменту уже обнаружена замена mount.
@@ -34,7 +35,7 @@
 
 ## Открытые задачи — не считать выполненными
 
-1. Интегрировать новый `finalization_lease` actor с candidate-stop actor и snapshot/finalization chain. Сейчас recovery freeze/snapshot actor принимает только recovery states; требуется нормальный путь от `lease_stopped` через `freeze_intent → frozen → snapshot_copying → snapshot_verified`, затем exact unmount/detach, restore/publish и cleanup. Расширять существующие recovery actors только после проверки совместимости их identity и retry invariants.
+1. Расширить exact unmount/detach actor для normal `snapshot_verified`, сохранив recovery path. Затем добавить normal process-crash/re-entry tests и проверить restore/publish/cleanup на совместимость с normal snapshot manifest.
 2. После завершения normal finalization интегрировать ext4 workspace в Generic runner `prepare`: опциональные `sandbox.workspace_image_bytes` и `workspace_inode_limit`, mount до fixture copy, watchdog lease до PREPARED, fail-closed сохранение ambiguous state. Не включать настройки в shipped profiles.
 3. Завершить общий runner lifecycle: prepare → candidate handoff → candidate stop → watchdog/lease finalization → snapshot → restore → cleanup → acceptance/evidence publication.
 4. Реализовать внешний candidate CLI launcher только после выбора CLI и проверки non-interactive/tool-execution/auth/network модели. Credential broker, egress proxy и tool-process isolation — отдельные security gates; секреты не передавать через argv/environment.
@@ -43,15 +44,15 @@
 
 ## Следующий шаг
 
-Реализовать normal freeze/snapshot actor для schema-v8 состояний `lease_stopped` и retryable `freeze_intent`, `frozen`, `snapshot_copying`. Переиспользовать проверенные descriptor-relative snapshot primitives, но не переписывать recovery actor без необходимости. После этого расширить exact unmount/detach actor для normal `snapshot_verified` и добавить process-crash/re-entry tests.
+Расширить `scripts/recovery_unmount_detach.py` для normal schema-v8 состояния `snapshot_verified`. Сначала подтвердить совместимость generation 1, normal snapshot identity/manifest, exact mount-namespace absence verification и loop detach reconciliation. Добавить unit и process-crash/re-entry tests; не менять уже прошедший recovery route.
 
 ## Источник истины
 
 - PR: https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/13
 - Branch: `feat/linux-bwrap-runner-integration`
-- Verified code HEAD: `3419b3dc4d06174e19718f33ad90ca7cc33b0c73`
-- Validate standard run `48065809689` — SUCCESS.
-- Linux sandbox probe run `48065809485` — SUCCESS.
+- Verified code HEAD: `524d1dcbfdafb38e2a77400a07960711da3abd57`
+- Validate standard run `48067152858` — SUCCESS (631 tests, 14 skipped).
+- Linux sandbox probe run `48067152797` — SUCCESS.
 
 Перед каждым новым этапом заново сверяйте branch, PR, HEAD, changed files и CI. Нижняя историческая часть документа не заменяет актуальную контрольную точку.
 
