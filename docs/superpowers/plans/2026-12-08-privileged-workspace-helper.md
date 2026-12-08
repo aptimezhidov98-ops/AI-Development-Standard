@@ -104,7 +104,7 @@
 - [x] Run focused and full unit tests.
 
 
-**Task 3 verification:** The helper entry point, fixed path derivation, dedicated-group caller validation, root-owned install-tree verification, strict dispatch, redacted status, and fail-closed JSON responses are implemented. The helper's prepare/inspect verification now shares the schema-v8 lifecycle lock with watchdog expiry. The test-first sequence included expected failures for missing helper code, missing trusted package marker, and missing lifecycle serialization; the full repository suite passed with 688 tests on commit `edc436911fea0571a923a6b9db217ba99fe62fa1`.
+**Task 3 verification:** The helper entry point, fixed path derivation, dedicated-group caller validation, root-owned install-tree verification, strict dispatch, redacted status, and fail-closed JSON responses are implemented. The helper's prepare/inspect verification now shares the schema-v8 lifecycle lock with watchdog expiry. The test-first sequence included expected failures for missing helper code, missing trusted package marker, and missing lifecycle serialization; the full repository suite passed with 688 tests on commit `e5bd4a4878b839d86ba60f23a2d0fa1488c56baf`.
 
 ### Task 4: Package the trusted code and provide exact sudoers authorization
 
@@ -144,7 +144,10 @@
 - [x] Verify exact commit/package identity before any privileged test using package `BUILD-INFO` and the checked-out `HEAD`.
 - [x] Restrict execution to owner-confirmed manual dispatch on `main`; automatic push and PR execution are disabled.
 - [ ] Run the privileged workflow and complete its live checks; it has not been dispatched from `main`.
-- [ ] Review the final diff and confirm shipped profiles remain unchanged.
+- [x] Review benchmark-profile additions and confirm no `workspace_image_bytes` or `workspace_inode_limit` quota keys are enabled.
+
+
+**Profile review:** The PR adds five benchmark profile files, but none contains `workspace_image_bytes` or `workspace_inode_limit`. Existing ext4 workspace quota settings remain disabled; the profile additions only define the previously established sandbox/cgroup benchmark settings.
 
 **Task 5 verification status:** The trusted live-probe steps are authored and the workflow definition passes PR validation, but no root-required live probe has been executed. The PR remains Draft; do not integrate ext4 into Generic Runner until the owner manually dispatches the workflow on `main` and the live gate passes.
 
