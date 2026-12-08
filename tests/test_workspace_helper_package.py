@@ -109,6 +109,7 @@ class WorkspaceHelperPackageTests(unittest.TestCase):
         )
         self.assertIn(f"Source-Commit: {expected_commit}", build_info)
         self.assertIn("Package-Version: 0.1.0", build_info)
+        self.assertIn("Source-Tracked-Tree-Clean: yes", build_info)
 
     def test_entrypoint_and_exact_trusted_module_allowlist_are_installed(self):
         entrypoint = self.members[
