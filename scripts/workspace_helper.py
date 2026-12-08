@@ -581,42 +581,66 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         watchdog_executable=str(WATCHDOG_EXECUTABLE),
         watchdog_script=LIBRARY_ROOT / "watchdog_expiry.py",
     )
-    journal = modules.workspace_helper.read_journal(paths["state_dir"], request["run_id"])
-    mount_observation, lease_observation = _observe_ready_run(journal, paths, modules)
-    if (
-        not isinstance(controller_result, dict)
-        or controller_result.get("state") != "lease_armed"
-        or controller_result.get("mount_observation") != mount_observation
-    ):
-        raise ValueError("controller result differs from the independently verified workspace")
-    root_identity = _set_workspace_root_owner(paths["workspace"], invoker, mount_observation)
-    status = redact_status(journal, mount_observation, lease_observation)
-    if status.get("ready") is not True:
-        raise ValueError("prepared workspace did not pass the complete readiness check")
-    status["workspace"].update(root_identity)
-    _write_public_status(paths["public_status"], status)
-    return status
+
+    # The controller releases its locks before returning. Reacquire the same
+    # lifecycle lock before independent verification, ownership change, and
+    # public-status publication so watchdog expiry cannot race this boundary.
+    with modules.workspace_helper.lifecycle_session(
+        paths["state_dir"], request["run_id"]
+    ) as session:
+        journal = session.read()
+        if (
+            not isinstance(controller_result, dict)
+            or controller_result.get("state") != "lease_armed"
+            or controller_result.get("journal") != journal
+        ):
+            raise ValueError("controller result differs from the durable workspace journal")
+
+        mount_observation, lease_observation = _observe_ready_run(journal, paths, modules)
+        if controller_result.get("mount_observation") != mount_observation:
+            raise ValueError("controller mount observation differs from the independent observation")
+
+        root_identity = _set_workspace_root_owner(
+            paths["workspace"], invoker, mount_observation
+        )
+        status = redact_status(journal, mount_observation, lease_observation)
+        if status.get("ready") is not True:
+            raise ValueError("prepared workspace did not pass the complete readiness check")
+        status["workspace"].update(root_identity)
+        _write_public_status(paths["public_status"], status)
+        if session.read() != journal:
+            raise ValueError("workspace journal changed during helper preparation")
+        return status
 
 
 def _inspect_operation(request: dict, invoker: dict, modules) -> dict:
     del invoker  # Inspection is read-only and does not change workspace ownership.
     paths = derive_storage_paths(request["run_id"])
     _verify_storage_layout(paths)
-    journal = modules.workspace_helper.read_journal(paths["state_dir"], request["run_id"])
-    if (
-        journal.get("run_id") != request["run_id"]
-        or journal.get("identity", {}).get("workspace", {}).get("path") != str(paths["workspace"])
-    ):
-        raise ValueError("workspace journal identity differs from the fixed storage layout")
-    if journal.get("state") != "lease_armed":
-        return redact_status(journal)
-    try:
-        mount_observation, lease_observation = _observe_ready_run(journal, paths, modules)
-    except Exception:
-        status = redact_status(journal)
-        status["verification"] = "failed"
-        return status
-    return redact_status(journal, mount_observation, lease_observation)
+
+    # Watchdog expiry takes this same lock before unmounting. Keep it held for
+    # the complete read-only journal, mount, and lease observation window.
+    with modules.workspace_helper.lifecycle_session(
+        paths["state_dir"], request["run_id"]
+    ) as session:
+        journal = session.read()
+        if (
+            journal.get("run_id") != request["run_id"]
+            or journal.get("identity", {}).get("workspace", {}).get("path") != str(paths["workspace"])
+        ):
+            raise ValueError("workspace journal identity differs from the fixed storage layout")
+        if journal.get("state") != "lease_armed":
+            return redact_status(journal)
+
+        try:
+            mount_observation, lease_observation = _observe_ready_run(journal, paths, modules)
+            if session.read() != journal:
+                raise ValueError("workspace journal changed during read-only inspection")
+        except Exception:
+            status = redact_status(journal)
+            status["verification"] = "failed"
+            return status
+        return redact_status(journal, mount_observation, lease_observation)
 
 
 def _load_trusted_modules():
