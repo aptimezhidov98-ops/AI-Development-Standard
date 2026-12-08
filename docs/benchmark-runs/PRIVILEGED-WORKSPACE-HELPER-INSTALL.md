@@ -1,0 +1,81 @@
+# Installing the privileged workspace helper
+
+**Status:** implementation package for the staged ext4 workspace work. This is not a production enablement instruction. Do not connect it to the Generic Runner or enable ext4 workspace settings until the privileged Ubuntu 24.04 live gate and the separate runner-integration gates have passed.
+
+## Build the package
+
+Build from a reviewed, trusted checkout. Do not build or install a package from an untrusted pull-request artifact.
+
+```bash
+python3 packaging/build_deb.py --output /tmp/ai-development-standard-workspace-helper.deb
+dpkg-deb --info /tmp/ai-development-standard-workspace-helper.deb
+dpkg-deb --contents /tmp/ai-development-standard-workspace-helper.deb
+```
+
+The build is unprivileged. It uses an explicit allowlist of controller, recovery, watchdog, and protocol modules. The helper entry point is installed separately under `/usr/libexec`; its imported modules are installed under `/usr/lib/ai-development-standard/scripts`.
+The archive includes `BUILD-INFO` with the exact source commit and a clean-tracked-worktree assertion. The trusted live workflow compares this commit to its checked-out `HEAD` before installing the package with root privileges.
+
+The package creates the fixed storage layout with these modes:
+
+| Path | Owner | Mode | Purpose |
+|---|---|---:|---|
+| `/var/lib/ai-development-standard` | root:root | 0711 | Fixed storage root |
+| `state/` | root:root | 0700 | Journals and locks |
+| `images/` | root:root | 0700 | Ext4 backing images |
+| `workspaces/` | root:root | 0711 | Workspace mountpoints |
+| `public/` | root:root | 0755 | Redacted status records |
+
+The archive is built with root ownership. It contains no `preinst`, `postinst`, `prerm`, `postrm`, `config`, or trigger scripts. Installing the package does not create a group, activate sudoers, start a daemon, mount a filesystem, or run project code as root.
+
+Install only after reviewing the package contents:
+
+```bash
+sudo dpkg -i /tmp/ai-development-standard-workspace-helper.deb
+```
+
+## Authorize one trusted runner account
+
+Create the dedicated local group and add only the host account that runs the Generic Runner:
+
+```bash
+sudo groupadd --system ai-development-standard
+sudo usermod -aG ai-development-standard <runner-account>
+```
+
+The runner account must start a new login session before the group membership is effective. Do not add the Bubblewrap candidate identity or unrelated users to this group.
+
+The package installs an **inactive example** at:
+
+```text
+/usr/share/doc/ai-development-standard-workspace-helper/sudoers.example
+```
+
+Only after confirming the runner account and package provenance, an administrator may install and validate that exact rule:
+
+```bash
+sudo install -o root -g root -m 0440 \
+  /usr/share/doc/ai-development-standard-workspace-helper/sudoers.example \
+  /etc/sudoers.d/ai-development-standard-workspace-helper
+sudo visudo -cf /etc/sudoers.d/ai-development-standard-workspace-helper
+```
+
+The rule authorizes only this isolated invocation, with no additional command-line arguments:
+
+```text
+/usr/bin/python3 -I -B /usr/libexec/ai-development-standard/workspace_helper.py
+```
+
+The runner must invoke it with `sudo -n` and send the bounded JSON request over standard input. It must not pass request data as command-line arguments or use a shell. The helper independently verifies `SUDO_UID`/`SUDO_GID` and membership in the dedicated group. If authorization or the installed trust boundary is absent, it fails closed.
+
+## Security and lifecycle boundaries
+
+- No persistent root daemon or listening socket is installed.
+- No arbitrary paths, commands, module names, environment maps, or cleanup targets are accepted in requests.
+- The root-only journal and image remain inaccessible to the runner; only a redacted status record is readable.
+- The helper changes ownership and mode of the mounted workspace root only. It never recursively changes workspace contents and never uses mode 0777.
+- The candidate process must not be a member of the helper group and must not be able to see the helper entry point in its Bubblewrap namespace.
+- Protocol v1 contains only `prepare` and read-only `inspect`. It does not expose `finalize`, `recover`, or `cleanup`.
+- A failed or ambiguous prepare must preserve the journal and recoverable resources. Do not delete the workspace or start a candidate after an uncertain result.
+- This package does not enable workspace quotas or change shipped runner profiles.
+
+The package control file currently uses the reserved `.invalid` maintainer address as a pre-release placeholder. Replace it with the project's designated maintainer contact before distributing a release package.

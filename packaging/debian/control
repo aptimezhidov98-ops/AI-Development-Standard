@@ -1,0 +1,13 @@
+Package: ai-development-standard-workspace-helper
+Version: 0.1.0
+Section: admin
+Priority: optional
+Architecture: all
+Maintainer: AI Development Standard maintainers <maintainer@invalid>
+Depends: python3 (>= 3.10), e2fsprogs, util-linux, systemd, sudo
+Description: Trusted one-shot ext4 workspace helper
+ A narrowly authorized helper for preparing and inspecting bounded ext4
+ workspaces used by the AI Development Standard Generic Runner.
+ .
+ The package installs trusted Python modules and protected storage
+ directories. It does not activate sudoers rules or run maintainer scripts.

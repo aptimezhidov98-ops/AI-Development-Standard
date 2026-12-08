@@ -1,0 +1,113 @@
+# Generic Runner ↔ ext4 workspace integration plan
+
+**Date:** 2026-12-08  
+**Status:** design/dependency review; implementation not started  
+**Target:** PR #13, `feat/linux-bwrap-runner-integration`  
+**Reviewed code baseline:** `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`  
+**Reviewed documentation checkpoint:** `7a5e4c17ce942a4a52b28b9a18689052bdd38df3`
+
+## Goal
+
+Integrate the existing schema-v8 ext4 workspace lifecycle with the Generic Runner's `prepare` path without weakening the current fail-closed behavior. Workspace quotas remain opt-in and disabled in every shipped profile until the complete lifecycle and privileged live-test matrix pass and the repository owner separately authorizes enablement.
+
+This document is a design gate, not a claim that the runner integration or workspace quota is implemented.
+
+## Confirmed repository facts
+
+1. `scripts/agent_benchmark_generic.py::_validate_sandbox_settings()` currently rejects all sandbox keys other than the existing Bubblewrap/cgroup limits. `sandbox.workspace_image_bytes` and `sandbox.workspace_inode_limit` are not accepted yet.
+2. `prepare()` currently creates an ordinary directory, copies the fixture into it, runs the baseline, and only then publishes `PREPARED`. It has no state-dir/run-id/watchdog integration.
+3. The ext4 controller already exposes `prepare_ext4_workspace(state_dir, run_id, workspace, image, byte_limit, inode_limit, ...)`. It creates/resumes the schema-v8 journal, creates and formats the image, attaches and verifies an explicit loop device, mounts the exact workspace, and arms/verifies the watchdog lease before returning `lease_armed`. It deliberately does not copy fixtures or launch an agent.
+4. Ext4 operations call `_require_root()`; the controller preflight and helper paths are privileged. The controller module currently has no narrow command-line entry point for the unprivileged Generic Runner.
+5. The existing Bubblewrap candidate process runs as UID/GID 65534 and receives the workspace as its writable `/workspace` bind mount. The mounted ext4 root's ownership/mode and the host runner's ability to populate it therefore need an explicit, tested contract.
+6. The controller's schema-v8 journal, exact mount namespace witness, loop/mount identities, watchdog lease, recovery actors, snapshot/restore actors, and cleanup actor are separate from the Generic Runner's schema-v1 `run.json` evidence record.
+7. `recovery_cleanup.cleanup_recovery_artifacts()` already supports normal `workspace_restored` cleanup and removes the displaced directory, image, manifest, and original mount-namespace witness in that order, with the witness last. The latest code checkpoint added normal process-crash/re-entry coverage; the production cleanup actor did not need modification.
+8. The Generic Runner's current prepare exception handler only removes directories created by that invocation after checking their inode. It does not own ext4 journal reconciliation and must not become an alternative mount/image cleanup mechanism.
+9. Normal finalization is not yet integrated into the Generic Runner. Its current `finalize()` assumes an ordinary mounted workspace and has no schema-v8 candidate-stop, watchdog-stop, freeze/snapshot, unmount/detach, restore, or cleanup orchestration.
+
+## Blocking design decisions / security gates
+
+### 1. Privileged controller boundary
+
+Do not invoke `sudo python <checkout>/scripts/...` or `sudo -m scripts.ext4_workspace_controller` from the runner. The checkout and its Python source may be writable by the unprivileged caller; executing that code as root would turn a workspace feature into arbitrary root-code execution.
+
+Before implementation, define a narrowly scoped privileged helper boundary:
+- the executable and all code it imports must be installed in a root-owned, non-user-writable location (or be an equivalently verified immutable artifact);
+- the helper accepts a strict, versioned request schema and a small allowlist of lifecycle operations;
+- it validates canonical paths, allowed parent roots, ownership/mode, run ID, numeric limits, and journal identity itself;
+- it never accepts arbitrary commands, Python module names, executable paths, shell fragments, or caller-selected cleanup targets;
+- its response is bounded, structured, and contains no run token or credential material;
+- unsupported hosts, missing privilege, malformed requests, and ambiguous state fail closed.
+
+The exact installation/authorization model (for example a fixed sudoers command or a root-owned service) must be settled before writing the adapter. Do not silently assume that hosted CI's sudo configuration is available on developer machines.
+
+### 2. Workspace ownership and fixture population
+
+The ext4 controller mounts an ext4 root before returning. The runner must not copy fixture files before the mount, because that would populate the hidden mountpoint rather than the mounted filesystem.
+
+Define and test the ownership/mode contract for:
+- the unprivileged host runner copying fixture files;
+- the candidate running as UID/GID 65534;
+- protected files and directories whose integrity is checked by the runner;
+- created files/directories and their group/mode inheritance;
+- cleanup and snapshot inventory.
+
+Do not solve this with a world-writable workspace. The privileged helper may need a narrowly defined post-mount permission/ownership operation or a safe population operation. It must not grant the candidate access to checkout, artifacts, journal, image, or host paths.
+
+### 3. Prepare ordering and failure semantics
+
+Required successful order:
+
+1. Validate config and all paths/limits without side effects.
+2. Create and record the ordinary mountpoint and artifacts directory identities.
+3. Invoke the trusted privileged controller to prepare/resume the exact ext4 workspace.
+4. Independently verify the returned schema-v8 journal identity, mount generation 1, exact mount namespace witness, and `lease_armed` state. Never trust a helper's success exit code alone.
+5. Populate the mounted filesystem from the validated fixture using the agreed ownership contract.
+6. Generate the before-manifest and plan/config evidence; run and validate the baseline against the mounted workspace.
+7. Publish the runner's `PREPARED` record last, binding it to the exact workspace journal/run identity without publishing the run token.
+
+If a privileged operation may have created an image, loop attachment, mount, or watchdog lease, generic `shutil.rmtree()` cleanup is not an acceptable rollback. Preserve the journal and recoverable resources; use the schema-v8 recovery entry point. Remove only an ordinary mountpoint when independent evidence proves no ext4 side effect occurred. Ambiguous states must remain blocked and diagnosable.
+
+### 4. Finalization is a dependent lifecycle, not an optional cleanup
+
+Before enabling the feature for real benchmark runs, specify one end-to-end ordering that accounts for:
+- candidate stop intent and independently verified empty candidate scope;
+- acceptance execution and any runner-owned subprocesses while the workspace is still mounted;
+- watchdog lease cancellation without racing an active watchdog service;
+- freeze/write barrier and verified snapshot;
+- exact unmount and loop detach;
+- restore/publication and identity verification;
+- ordered cleanup with namespace witness removed last;
+- evidence publication as the final commit point.
+
+The existing Generic Runner runs acceptance during `finalize()`; the schema-v8 normal finalization actors expect a stopped candidate and a lease-stop/freeze sequence. The design must explicitly account for acceptance subprocesses so a watchdog cannot unmount the workspace while acceptance is still reading it. Do not merely call the cleanup actor from `finally`.
+
+### 5. Configuration and compatibility
+
+- Add `sandbox.workspace_image_bytes` and `sandbox.workspace_inode_limit` only with documented integer bounds and exact-type validation (`bool` must not pass as `int`).
+- Require `sandbox.mode: required` when ext4 workspace limits are supplied.
+- Preserve current behavior byte-for-byte when both new settings are absent.
+- Do not add these settings to shipped profiles.
+- Bind configuration digest, workspace path, run ID, schema version, and verified mount generation into prepared evidence. Keep the opaque run token in the protected root-owned journal only.
+- Decide how state directory and image paths are derived/authorized; do not accept arbitrary caller paths for privileged storage.
+
+## Implementation sequence
+
+- [ ] **Gate A — privileged boundary:** choose and document root-owned helper installation, request protocol, path allowlist, and authorization. Add negative tests proving a user-writable checkout cannot be executed as root.
+- [ ] **Gate B — access contract:** add a real Ubuntu 24.04 probe showing the host runner can safely populate the mounted filesystem and UID/GID 65534 can perform the intended candidate writes, while protected inputs and host paths remain isolated.
+- [ ] **Gate C — config contract:** add schema tests for absent/default settings, valid bounds, bool rejection, unknown keys, non-Linux behavior, and the requirement for `sandbox.mode: required`.
+- [ ] **Gate D — prepare integration:** mount and arm the watchdog before fixture copy; bind the exact schema-v8 journal identity into prepared evidence; prove all error paths preserve ambiguous state and never run an unsandboxed baseline.
+- [ ] **Gate E — normal finalization integration:** implement the complete ordering in section 4 with unit, process-crash/re-entry, and privileged live tests. Keep `HARNESS_PASS` unreachable until restore, cleanup, and evidence verification complete.
+- [ ] **Gate F — full acceptance:** run the complete repository validation and Linux privileged workflow on the final PR HEAD; inspect the full diff and update `PROJECT_STATUS.md`. Keep quotas disabled in shipped profiles until separate owner authorization.
+
+## Separate retained follow-ups
+
+These are not silently closed by this integration plan:
+- Decide whether Python 3.9 remains a supported validation target; PR #9 previously had a Python 3.9/latest matrix, while current validation uses the runner default Python.
+- Confirm equivalent coverage exists for the two historical profile-accounting regressions:
+  - `test_robustness_profile_accounts_for_all_eight_baseline_test_outcomes`
+  - `test_every_example_profile_accounts_for_each_baseline_test_outcome`
+- Continue to treat seccomp and additional kernel trust-boundary controls as separate security gates; Bubblewrap namespaces are not a VM or a separate seccomp layer.
+
+## Review result
+
+The existing schema-v8 controller/recovery work is reusable, and the latest CI is green. However, the current Generic Runner cannot safely invoke the privileged controller, populate the mounted filesystem, or complete normal finalization. The next code change must therefore begin with Gate A and Gate B, not by inserting a direct call to `prepare_ext4_workspace()` into the existing `prepare()` function.
