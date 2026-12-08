@@ -185,9 +185,15 @@ def _check_directory_chain(directory: Path, trusted_prefix: Path, owner_uid: int
         current = parent
 
 
+def _raise_walk_error(error: OSError) -> None:
+    raise ValueError("trusted library tree could not be completely verified") from error
+
+
 def _check_trusted_tree(root: Path, owner_uid: int) -> None:
     _check_owned_directory(root, owner_uid)
-    for directory, child_directories, files in os.walk(root, topdown=True, followlinks=False):
+    for directory, child_directories, files in os.walk(
+        root, topdown=True, followlinks=False, onerror=_raise_walk_error
+    ):
         for name in child_directories + files:
             child = Path(directory) / name
             try:
@@ -230,9 +236,15 @@ def verify_trusted_install(
 
     _check_directory_chain(library_root, trusted_prefix, owner_uid)
     _check_trusted_tree(library_root, owner_uid)
+    package_marker = library_root / "__init__.py"
     protocol_module = library_root / "workspace_helper_protocol.py"
-    if not protocol_module.is_file() or protocol_module.is_symlink():
-        raise ValueError("trusted request protocol module is missing")
+    if (
+        not package_marker.is_file()
+        or package_marker.is_symlink()
+        or not protocol_module.is_file()
+        or protocol_module.is_symlink()
+    ):
+        raise ValueError("trusted scripts package marker or request protocol module is missing")
 
 
 def dispatch_request(
@@ -245,6 +257,21 @@ def dispatch_request(
 ) -> dict:
     """Validate one request, call exactly one allowlisted handler, and bound output."""
     request = protocol_module.parse_request(payload)
+    return _dispatch_validated_request(
+        request,
+        invoker=invoker,
+        prepare_handler=prepare_handler,
+        inspect_handler=inspect_handler,
+    )
+
+
+def _dispatch_validated_request(
+    request: dict,
+    *,
+    invoker: dict,
+    prepare_handler,
+    inspect_handler,
+) -> dict:
     if (
         type(invoker) is not dict
         or set(invoker) != {"uid", "gid", "username"}
@@ -379,6 +406,7 @@ def redact_status(journal: dict, mount_observation: dict | None = None, lease_ob
 
 
 def _verify_storage_layout(paths: dict, owner_uid: int = 0) -> None:
+    _check_directory_chain(paths["root"], Path("/"), owner_uid)
     expected = {
         "root": paths["root"],
         "state_dir": paths["state_dir"],
@@ -563,6 +591,8 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         raise ValueError("controller result differs from the independently verified workspace")
     root_identity = _set_workspace_root_owner(paths["workspace"], invoker, mount_observation)
     status = redact_status(journal, mount_observation, lease_observation)
+    if status.get("ready") is not True:
+        raise ValueError("prepared workspace did not pass the complete readiness check")
     status["workspace"].update(root_identity)
     _write_public_status(paths["public_status"], status)
     return status
@@ -573,8 +603,11 @@ def _inspect_operation(request: dict, invoker: dict, modules) -> dict:
     paths = derive_storage_paths(request["run_id"])
     _verify_storage_layout(paths)
     journal = modules.workspace_helper.read_journal(paths["state_dir"], request["run_id"])
-    if journal.get("run_id") != request["run_id"]:
-        raise ValueError("workspace journal run identity differs from the request")
+    if (
+        journal.get("run_id") != request["run_id"]
+        or journal.get("identity", {}).get("workspace", {}).get("path") != str(paths["workspace"])
+    ):
+        raise ValueError("workspace journal identity differs from the fixed storage layout")
     if journal.get("state") != "lease_armed":
         return redact_status(journal)
     try:
@@ -610,11 +643,11 @@ def main(stdin=None, stdout=None, environ=None) -> int:
     input_stream = sys.stdin.buffer if stdin is None else stdin
     output_stream = sys.stdout if stdout is None else stdout
     environment = os.environ if environ is None else environ
-
     response = {"protocol_version": 1, "ok": False, "error": "operation_failed"}
+
     try:
-        if os.geteuid() != 0:
-            raise PermissionError("privileged helper must run as root")
+        if os.geteuid() != 0 or Path(__file__) != ENTRYPOINT_PATH:
+            raise PermissionError("privileged helper installation identity is invalid")
         if len(sys.argv) != 1:
             raise ValueError("command-line arguments are not supported")
         verify_trusted_install()
@@ -622,23 +655,32 @@ def main(stdin=None, stdout=None, environ=None) -> int:
         payload = input_stream.read(modules.protocol.MAX_REQUEST_BYTES + 1)
         if type(payload) is not bytes:
             raise ValueError("request stream must provide bytes")
-        invoker = resolve_invoker(environment)
-        response = dispatch_request(
-            payload,
-            protocol_module=modules.protocol,
-            invoker=invoker,
-            prepare_handler=lambda request, caller: _prepare_operation(request, caller, modules),
-            inspect_handler=lambda request, caller: _inspect_operation(request, caller, modules),
-        )
-    except (ValueError, TypeError, UnicodeError):
-        response = {"protocol_version": 1, "ok": False, "error": "invalid_request"}
     except Exception:
         response = {"protocol_version": 1, "ok": False, "error": "operation_failed"}
+    else:
+        try:
+            request = modules.protocol.parse_request(payload)
+        except Exception:
+            response = {"protocol_version": 1, "ok": False, "error": "invalid_request"}
+        else:
+            try:
+                invoker = resolve_invoker(environment)
+            except Exception:
+                response = {"protocol_version": 1, "ok": False, "error": "authorization_failed"}
+            else:
+                try:
+                    response = _dispatch_validated_request(
+                        request,
+                        invoker=invoker,
+                        prepare_handler=lambda item, caller: _prepare_operation(item, caller, modules),
+                        inspect_handler=lambda item, caller: _inspect_operation(item, caller, modules),
+                    )
+                except Exception:
+                    response = {"protocol_version": 1, "ok": False, "error": "operation_failed"}
 
-    output_stream.write(json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n")
+    output_stream.write(json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\\n")
     output_stream.flush()
     return 0 if response.get("ok") is True else 1
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
