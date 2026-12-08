@@ -59,13 +59,13 @@ sudo install -o root -g root -m 0440 \
 sudo visudo -cf /etc/sudoers.d/ai-development-standard-workspace-helper
 ```
 
-The rule authorizes only this isolated invocation, with no additional command-line arguments:
+The rule authorizes only this exact interpreter invocation and fixed helper path:
 
 ```text
 /usr/bin/python3 -I -B /usr/libexec/ai-development-standard/workspace_helper.py
 ```
 
-The runner must invoke it with `sudo -n` and send the bounded JSON request over standard input. It must not pass request data as command-line arguments or use a shell. The helper independently verifies `SUDO_UID`/`SUDO_GID` and membership in the dedicated group. If authorization or the installed trust boundary is absent, it fails closed.
+The sudoers entry pins the complete argument string (`-I -B` plus the fixed helper path); it must not use the special `""` no-arguments marker, and it must not omit the argument pattern (which would permit arbitrary arguments). The runner invokes this exact command with `sudo -n`, sends the bounded JSON request over standard input, and never passes request data as command-line arguments or uses a shell. The helper independently verifies `SUDO_UID`/`SUDO_GID` and membership in the dedicated group. If authorization or the installed trust boundary is absent, it fails closed.
 
 ## Security and lifecycle boundaries
 
