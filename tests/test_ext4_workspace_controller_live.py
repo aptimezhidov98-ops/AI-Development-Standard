@@ -5,6 +5,7 @@ and systemd watchdog lease. The watchdog must unmount the exact recorded mount
 while preserving the backing image and its contents.
 """
 import errno
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -167,6 +168,59 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         inode_stats = os.statvfs(inode_dir)
         self.assertEqual(inode_stats.f_favail, 0)
         self.assertGreater(inode_stats.f_bavail, 0)
+
+        # Keep one inode sentinel, then independently exhaust data blocks while
+        # leaving free inodes. The later recovery must snapshot the full image
+        # without requiring free blocks inside the exhausted ext4 filesystem.
+        for candidate in inode_files[1:]:
+            candidate.unlink()
+        inode_files = inode_files[:1]
+
+        data_file = workspace / "data-pressure.bin"
+        data_fd = os.open(
+            data_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
+        )
+        data_block = os.urandom(1024 * 1024)
+        data_digest = hashlib.sha256()
+        data_bytes = 0
+        data_exhausted = False
+        try:
+            while data_bytes < 128 * 1024 * 1024:
+                offset = 0
+                while offset < len(data_block):
+                    try:
+                        count = os.write(data_fd, data_block[offset:])
+                    except OSError as error:
+                        if error.errno != errno.ENOSPC:
+                            raise
+                        data_exhausted = True
+                        break
+                    if count <= 0:
+                        raise AssertionError("data-pressure write made no progress")
+                    data_digest.update(data_block[offset:offset + count])
+                    offset += count
+                    data_bytes += count
+                if data_exhausted:
+                    break
+            try:
+                os.fsync(data_fd)
+            except OSError as error:
+                if error.errno != errno.ENOSPC:
+                    raise
+                data_exhausted = True
+        finally:
+            os.close(data_fd)
+        self.assertGreater(data_bytes, 0)
+        self.assertTrue(
+            data_exhausted,
+            "the configured ext4 image did not reach data-block ENOSPC",
+        )
+        data_stats = os.statvfs(workspace)
+        self.assertEqual(data_stats.f_bavail, 0)
+        self.assertGreater(
+            data_stats.f_favail, 0,
+            "data blocks must be exhausted while free inodes remain",
+        )
 
         lease = journal["identity"]["lease"]
         token = journal["run_token"]
@@ -352,6 +406,12 @@ class Ext4WorkspaceControllerLiveTests(unittest.TestCase):
         restored_inode_files = list((workspace / "inode-pressure").iterdir())
         self.assertEqual(len(restored_inode_files), len(inode_files))
         self.assertTrue(all(path.is_file() for path in restored_inode_files))
+        self.assertEqual((workspace / "data-pressure.bin").stat().st_size, data_bytes)
+        restored_digest = hashlib.sha256()
+        with (workspace / "data-pressure.bin").open("rb") as restored_data:
+            for chunk in iter(lambda: restored_data.read(1024 * 1024), b""):
+                restored_digest.update(chunk)
+        self.assertEqual(restored_digest.hexdigest(), data_digest.hexdigest())
         displaced = recovery_restore_publish._displaced_path(str(workspace), run_id)
         self.assertFalse(displaced.exists())
         self.assertFalse(image.exists())

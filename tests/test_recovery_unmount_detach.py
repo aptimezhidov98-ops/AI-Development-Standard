@@ -182,6 +182,53 @@ class RecoveryUnmountDetachTests(unittest.TestCase):
         self.events.append("exact-unmount")
         session.transition("unmount_intent", "unmounted")
 
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fork"),
+        "requires POSIX process isolation",
+    )
+    def test_concurrent_recovery_actor_process_fails_closed_on_ownership_lock(self):
+        real_ownership_lock = helper.workspace_ownership_lock
+        values, attachment = self.dependencies()
+        unmount = mock.Mock()
+        values["unmount_operation"] = unmount
+        result_read, result_write = os.pipe()
+
+        try:
+            with mock.patch.object(
+                helper, "workspace_ownership_lock", real_ownership_lock
+            ):
+                with real_ownership_lock(self.state_dir):
+                    pid = os.fork()
+                    if pid == 0:
+                        os.close(result_read)
+                        try:
+                            actor.unmount_and_detach_recovery_workspace(
+                                self.state_dir, self.run_id, **values
+                            )
+                        except BlockingIOError:
+                            os.write(result_write, b"B")
+                            os._exit(0)
+                        except BaseException:
+                            os.write(result_write, b"E")
+                            os._exit(1)
+                        else:
+                            os.write(result_write, b"S")
+                            os._exit(0)
+                    os.close(result_write)
+                    result_write = -1
+                    outcome = os.read(result_read, 1)
+                    _, status = os.waitpid(pid, 0)
+                    self.assertTrue(os.WIFEXITED(status))
+                    self.assertEqual(os.WEXITSTATUS(status), 0)
+            self.assertEqual(outcome, b"B")
+            self.assertEqual(self.events, [])
+            unmount.assert_not_called()
+            self.assertFalse(attachment.closed)
+        finally:
+            for fd in (result_read, result_write):
+                if fd >= 0:
+                    os.close(fd)
+
     def test_detached_verifier_accepts_kernel_unbound_device_without_loop_sysfs_dir(self):
         sysfs_root = self.root / "sys"
         sysfs_block = sysfs_root / "block" / "loop17"
