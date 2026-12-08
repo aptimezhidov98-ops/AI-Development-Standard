@@ -456,5 +456,102 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
         self.assertNotIn("freeze", self.events)
 
 
+    def _prepare_normal_finalization(self):
+        identity = self.session.journal["identity"]
+        initial_generation = dict(
+            identity["mount_history"][0],
+            generation=1,
+        )
+        identity["mount_history"] = [initial_generation]
+        identity["current_mount"] = 1
+        self.session.journal["state"] = "lease_stopped"
+
+    def test_normal_finalization_freezes_and_snapshots_from_lease_stopped(self):
+        self._prepare_normal_finalization()
+        dependencies = self.dependencies()
+
+        result = actor.freeze_and_snapshot_recovery_workspace(
+            self.state_dir, self.run_id, **dependencies
+        )
+
+        self.assertEqual(result["state"], "snapshot_verified")
+        self.assertEqual(self.session.journal["state"], "snapshot_verified")
+        self.assertEqual(self.session.journal["identity"]["current_mount"], 1)
+        self.assertEqual(self.session.journal["identity"]["snapshot"], result["snapshot"])
+        transitions = [
+            event for event in self.events
+            if isinstance(event, tuple) and event[0] == "transition"
+        ]
+        self.assertEqual(
+            transitions,
+            [
+                ("transition", "lease_stopped", "freeze_intent"),
+                ("transition", "freeze_intent", "frozen"),
+                ("transition", "frozen", "snapshot_copying"),
+                ("transition", "snapshot_copying", "snapshot_verified"),
+            ],
+        )
+        self.assertLess(self.events.index("syncfs"), self.events.index("freeze"))
+        self.assertLess(self.events.index("freeze"), self.events.index("thaw"))
+        self.assertEqual(
+            (Path(result["snapshot"]["path"]) / "result.txt").read_text(encoding="utf-8"),
+            "durable candidate result",
+        )
+
+    def test_normal_finalization_retry_reuses_manifest_and_never_overwrites_partial_snapshot(self):
+        self._prepare_normal_finalization()
+        dependencies = self.dependencies()
+        real_creator = actor.workspace_snapshot.create_verified_snapshot
+
+        def create_then_interrupt(source, destination):
+            real_creator(source, destination)
+            raise RuntimeError("simulated process interruption after snapshot copy")
+
+        dependencies["snapshot_creator"] = create_then_interrupt
+        with self.assertRaisesRegex(RuntimeError, "simulated process interruption"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+        destination = actor._snapshot_path(str(self.workspace), self.run_id)
+        self.assertEqual(self.session.journal["state"], "snapshot_copying")
+
+        retry = self.dependencies()
+        retry["snapshot_creator"] = mock.Mock(
+            side_effect=AssertionError("existing snapshot must not be recopied")
+        )
+        result = actor.freeze_and_snapshot_recovery_workspace(
+            self.state_dir, self.run_id, **retry
+        )
+        self.assertEqual(result["state"], "snapshot_verified")
+        retry["snapshot_creator"].assert_not_called()
+        self.assertEqual(
+            (destination / "result.txt").read_text(encoding="utf-8"),
+            "durable candidate result",
+        )
+
+    def test_normal_finalization_requires_candidate_scope_to_be_inactive_and_empty(self):
+        self._prepare_normal_finalization()
+        self.session.journal["identity"]["candidate"] = {
+            "scope_unit": "candidate-test.scope",
+            "argv_sha256": "a" * 64,
+            "adapter_id": "test-agent",
+            "launch_intent_revision": 9,
+        }
+        dependencies = self.dependencies()
+        dependencies["candidate_inspector"] = lambda *args, **kwargs: {
+            "active_state": "inactive",
+            "sub_state": "dead",
+            "populated": False,
+            "empty": False,
+        }
+        with self.assertRaisesRegex(ValueError, "quiescent and empty"):
+            actor.freeze_and_snapshot_recovery_workspace(
+                self.state_dir, self.run_id, **dependencies
+            )
+        self.assertEqual(self.session.journal["state"], "lease_stopped")
+        self.assertNotIn("freeze", self.events)
+
+
+
 if __name__ == "__main__":
     unittest.main()
