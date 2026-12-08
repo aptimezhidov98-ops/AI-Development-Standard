@@ -1,0 +1,232 @@
+"""Security-boundary tests for the one-shot privileged workspace helper."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from scripts import workspace_helper as helper
+from scripts import workspace_helper_protocol as protocol
+
+
+class WorkspaceHelperIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.user = SimpleNamespace(pw_uid=1001, pw_gid=1002, pw_name="runner")
+        self.group = SimpleNamespace(gr_gid=2000, gr_mem=["runner"])
+
+    def lookup_user(self, uid):
+        if uid != self.user.pw_uid:
+            raise KeyError(uid)
+        return self.user
+
+    def lookup_group(self, name):
+        if name != helper.RUNNER_GROUP:
+            raise KeyError(name)
+        return self.group
+
+    def test_resolve_invoker_accepts_only_sudo_identity_in_authorized_group(self):
+        result = helper.resolve_invoker(
+            {"SUDO_UID": "1001", "SUDO_GID": "1002"},
+            user_lookup=self.lookup_user,
+            group_lookup=self.lookup_group,
+        )
+        self.assertEqual(result["uid"], 1001)
+        self.assertEqual(result["gid"], 1002)
+        self.assertEqual(result["username"], "runner")
+
+    def test_resolve_invoker_rejects_missing_or_malformed_sudo_identity(self):
+        for environ in (
+            {},
+            {"SUDO_UID": "1001"},
+            {"SUDO_UID": "not-a-number", "SUDO_GID": "1002"},
+            {"SUDO_UID": "1001", "SUDO_GID": "-1"},
+            {"SUDO_UID": "1001", "SUDO_GID": "1002x"},
+        ):
+            with self.subTest(environ=environ), self.assertRaises(ValueError):
+                helper.resolve_invoker(
+                    environ,
+                    user_lookup=self.lookup_user,
+                    group_lookup=self.lookup_group,
+                )
+
+    def test_resolve_invoker_rejects_primary_group_mismatch(self):
+        with self.assertRaises(ValueError):
+            helper.resolve_invoker(
+                {"SUDO_UID": "1001", "SUDO_GID": "2000"},
+                user_lookup=self.lookup_user,
+                group_lookup=self.lookup_group,
+            )
+
+    def test_resolve_invoker_rejects_user_outside_dedicated_runner_group(self):
+        self.group.gr_mem = ["someone-else"]
+        with self.assertRaises(ValueError):
+            helper.resolve_invoker(
+                {"SUDO_UID": "1001", "SUDO_GID": "1002"},
+                user_lookup=self.lookup_user,
+                group_lookup=self.lookup_group,
+            )
+
+
+class WorkspaceHelperPathTests(unittest.TestCase):
+    def test_storage_paths_are_derived_only_from_validated_run_id(self):
+        root = Path("/var/lib/test-workspace-helper")
+        paths = helper.derive_storage_paths("run-42.test_1", storage_root=root)
+        self.assertEqual(paths["state_dir"], root / "state")
+        self.assertEqual(paths["image"], root / "images" / "run-42.test_1.img")
+        self.assertEqual(paths["workspace"], root / "workspaces" / "run-42.test_1")
+        self.assertEqual(paths["public_status"], root / "public" / "run-42.test_1.json")
+
+    def test_storage_path_derivation_rejects_path_traversal_and_noncanonical_roots(self):
+        for run_id in ("../escape", "/absolute", "a/b", "a b", ".hidden", "-leading"):
+            with self.subTest(run_id=run_id), self.assertRaises(ValueError):
+                helper.derive_storage_paths(run_id, storage_root=Path("/var/lib/test"))
+        with self.assertRaises(ValueError):
+            helper.derive_storage_paths("run-1", storage_root=Path("relative-root"))
+
+
+class WorkspaceHelperTrustedInstallTests(unittest.TestCase):
+    def make_install_tree(self, root):
+        prefix = root / "usr"
+        entrypoint = prefix / "libexec" / "ai-development-standard" / "workspace_helper.py"
+        library = prefix / "lib" / "ai-development-standard" / "scripts"
+        entrypoint.parent.mkdir(parents=True)
+        library.mkdir(parents=True)
+        entrypoint.write_text("# trusted entry point\n", encoding="utf-8")
+        entrypoint.chmod(0o755)
+        (library / "workspace_helper_protocol.py").write_text(
+            "# trusted module\n", encoding="utf-8"
+        )
+        return prefix, entrypoint, library
+
+    def test_trusted_install_accepts_rooted_nonwritable_install_tree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prefix, entrypoint, library = self.make_install_tree(Path(temporary))
+            helper.verify_trusted_install(
+                entrypoint=entrypoint,
+                library_root=library,
+                trusted_prefix=prefix,
+                owner_uid=os.getuid(),
+            )
+
+    def test_trusted_install_rejects_symlinked_entrypoint(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prefix, entrypoint, library = self.make_install_tree(Path(temporary))
+            target = entrypoint.with_name("real-helper.py")
+            entrypoint.rename(target)
+            entrypoint.symlink_to(target)
+            with self.assertRaises(ValueError):
+                helper.verify_trusted_install(
+                    entrypoint=entrypoint,
+                    library_root=library,
+                    trusted_prefix=prefix,
+                    owner_uid=os.getuid(),
+                )
+
+    def test_trusted_install_rejects_group_or_world_writable_module(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            prefix, entrypoint, library = self.make_install_tree(Path(temporary))
+            module = library / "workspace_helper_protocol.py"
+            module.chmod(0o666)
+            with self.assertRaises(ValueError):
+                helper.verify_trusted_install(
+                    entrypoint=entrypoint,
+                    library_root=library,
+                    trusted_prefix=prefix,
+                    owner_uid=os.getuid(),
+                )
+
+
+class WorkspaceHelperDispatchTests(unittest.TestCase):
+    def inspect_request(self):
+        return {
+            "protocol_version": 1,
+            "operation": "inspect",
+            "run_id": "run-1",
+        }
+
+    def test_malformed_or_extended_requests_never_reach_an_operation_handler(self):
+        calls = []
+        handler = lambda request, invoker: calls.append((request, invoker))
+        payloads = [
+            b'{"protocol_version":1,"operation":"inspect","run_id":"run-1","shell":"id"}',
+            b'{"protocol_version":1,"operation":"inspect","run_id":"run-1","image_path":"/etc/shadow"}',
+            b'{"protocol_version":1,"operation":"inspect","run_id":"run-1","cleanup_target":"/"}',
+            b'{"protocol_version":1,"operation":"inspect","run_id":"run-1"}{}',
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload), self.assertRaises(ValueError):
+                helper.dispatch_request(
+                    payload,
+                    protocol_module=protocol,
+                    invoker={"uid": 1001, "gid": 1002, "username": "runner"},
+                    prepare_handler=handler,
+                    inspect_handler=handler,
+                )
+        self.assertEqual(calls, [])
+
+    def test_dispatch_calls_only_the_handler_for_the_validated_operation(self):
+        calls = []
+        def inspect_handler(request, invoker):
+            calls.append((request["operation"], request["run_id"], invoker["uid"]))
+            return {"state": "lease_armed"}
+
+        result = helper.dispatch_request(
+            json.dumps(self.inspect_request()).encode("utf-8"),
+            protocol_module=protocol,
+            invoker={"uid": 1001, "gid": 1002, "username": "runner"},
+            prepare_handler=lambda request, invoker: self.fail("prepare handler must not run"),
+            inspect_handler=inspect_handler,
+        )
+        self.assertEqual(calls, [("inspect", "run-1", 1001)])
+        self.assertEqual(result["status"], {"state": "lease_armed"})
+
+    def test_redacted_status_never_contains_journal_token_or_unapproved_fields(self):
+        journal = {
+            "schema_version": 8,
+            "run_id": "run-1",
+            "run_token": "SECRET-RUN-TOKEN",
+            "revision": 7,
+            "state": "lease_armed",
+            "credentials": {"password": "SECRET-PASSWORD"},
+            "identity": {
+                "workspace": {
+                    "path": "/var/lib/ai-development-standard/workspaces/run-1",
+                    "parent_device": 8,
+                    "parent_inode": 10,
+                    "target_device": 8,
+                    "target_inode": 11,
+                },
+                "current_mount": 1,
+            },
+        }
+        mount = {
+            "mount_id": "42",
+            "filesystem": "ext4",
+            "source": "/dev/loop7",
+            "major": 7,
+            "minor": 7,
+            "mount_namespace_device": 4,
+            "mount_namespace_inode": 99,
+        }
+        lease = {
+            "timer": {"active_state": "active", "unit": "secret.timer"},
+            "service": {"active_state": "inactive", "argv": ["--run-token", "SECRET-RUN-TOKEN"]},
+            "pending_jobs": [],
+        }
+
+        status = helper.redact_status(journal, mount, lease)
+        serialized = json.dumps(status, sort_keys=True)
+        self.assertNotIn("SECRET-RUN-TOKEN", serialized)
+        self.assertNotIn("SECRET-PASSWORD", serialized)
+        self.assertNotIn("credentials", serialized)
+        self.assertNotIn("journal", status)
+        self.assertEqual(status["run_id"], "run-1")
+        self.assertEqual(status["journal_schema_version"], 8)
+        self.assertEqual(status["mount"]["mount_id"], "42")
+        self.assertEqual(status["watchdog"]["timer_state"], "active")
+
+
+if __name__ == "__main__":
+    unittest.main()
