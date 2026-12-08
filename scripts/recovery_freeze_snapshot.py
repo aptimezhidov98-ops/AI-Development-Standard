@@ -444,7 +444,7 @@ def freeze_and_snapshot_recovery_workspace(
                 snapshot_identity = _verify_snapshot_directory(parent_fd, destination)
                 # Recheck source while still frozen; no writer can change it.
                 if inventory(Path(workspace["path"])) != entries:
-                    raise ValueError("frozen workspace changed during snapshot")
+                    raise ValueError("frozen workspace changed during recovery snapshot")
                 _verify_live_mount(mount_fd, Path(workspace["path"]), loop, generation, mount_observer)
 
                 # Release the write barrier before declaring snapshot success.
@@ -486,4 +486,4 @@ def freeze_and_snapshot_recovery_workspace(
                 if loop_attachment is not None:
                     loop_attachment.close()
                 if thaw_error is not None:
-                    raise RuntimeError("failed to release the filesystem freeze") from thaw_error
+                    raise RuntimeError("failed to release the recovery filesystem freeze") from thaw_error
