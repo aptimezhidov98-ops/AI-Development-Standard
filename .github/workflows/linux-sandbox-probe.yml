@@ -956,6 +956,17 @@ jobs:
           echo "Trusted probe commit: $(git rev-parse HEAD)"
           package="$RUNNER_TEMP/ai-development-standard-workspace-helper.deb"
           python3 packaging/build_deb.py --output "$package"
+          expected_commit="$(git rev-parse HEAD)"
+          build_info_dir="$RUNNER_TEMP/workspace-helper-package-info"
+          mkdir -p "$build_info_dir"
+          dpkg-deb --extract "$package" "$build_info_dir"
+          package_commit="$(sed -n 's/^Source-Commit: //p' "$build_info_dir/usr/share/doc/ai-development-standard-workspace-helper/BUILD-INFO")"
+          package_tree_clean="$(sed -n 's/^Source-Tree-Clean: //p' "$build_info_dir/usr/share/doc/ai-development-standard-workspace-helper/BUILD-INFO")"
+          if [[ "$package_commit" != "$expected_commit" || "$package_tree_clean" != "yes" ]]; then
+            echo "::error::Package source identity does not match the exact trusted checkout."
+            exit 1
+          fi
+          echo "Verified package source commit: $package_commit"
           sha256sum "$package"
           sudo -n dpkg -i "$package"
 
