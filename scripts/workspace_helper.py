@@ -44,6 +44,7 @@ _PUBLIC_FIELDS = {
     "watchdog",
     "ready",
     "verification",
+    "prepare_reused",
 }
 _PUBLIC_NESTED_FIELDS = {
     "workspace": {
@@ -632,6 +633,10 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
     if existing is not None and existing.get("state") == "lease_armed":
         existing_status = _inspect_operation(request, invoker, modules)
         if existing_status.get("ready") is True:
+            # The runner must distinguish a newly prepared workspace from an
+            # idempotent retry. Reuse is safe to inspect, but must not permit a
+            # second prepare process to populate the same mount concurrently.
+            existing_status["prepare_reused"] = True
             return existing_status
         raise ValueError("existing workspace is no longer at the verified ready boundary")
 
@@ -680,6 +685,7 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         if status.get("ready") is not True:
             raise ValueError("prepared workspace did not pass the complete readiness check")
         status["workspace"].update(root_identity)
+        status["prepare_reused"] = False
         _write_public_status(paths["public_status"], status)
         modules.diagnostic_stage = "prepare_final_journal_check"
         if session.read() != journal:
