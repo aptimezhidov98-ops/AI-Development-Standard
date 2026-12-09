@@ -156,6 +156,11 @@ The host process remains responsible for writing and verifying evidence after th
 By default, these are per-process/per-file/per-sandbox-UID ceilings. To require aggregate cgroup limits, set `cgroup_mode` to `required`. This launches the sandbox in a transient systemd scope using a privileged systemd manager, non-interactive `sudo`, `systemd-run`, and `runuser`; the latter drops to the invoking host user's ordinary identity before Bubblewrap starts. The scope enforces aggregate memory through `MemoryMax=memory_bytes`, CPU through `CPUQuota=cpu_quota_percent` (default 100%, one CPU), and scope-wide tasks through `TasksMax=processes+8`. A trusted launcher verifies the live cgroup values before executing Bubblewrap. Timeouts and output overflow kill the whole scope; the runner then stops the unit and verifies that no tasks remain. If cgroup mode is required but unavailable or cleanup cannot be verified, execution fails closed. `cgroup_mode` defaults to `disabled`; without it, aggregate CPU/memory quotas are not claimed. Total workspace disk quota remains unavailable. Use only profiles whose runtime dependencies are available in the read-only system mounts or in the candidate workspace; network installation is unavailable inside the sandbox.
 
 The limits can be adjusted per profile within validated bounds: `memory_bytes` is 64 MiB-8 GiB, `processes` is 16-1024, and `cpu_quota_percent` is 1-800. `cpu_quota_percent` is used only when `cgroup_mode` is `required`; 100% means one CPU. `cgroup_mode` defaults to `disabled`; when set to `required`, absence of the privileged systemd tools or inability to verify cleanup causes a hard failure. For example:
+
+#### Ext4-backed workspace limits — reserved contract, not yet enabled
+
+The planned ext4 workspace configuration uses both `sandbox.workspace_image_bytes` (16 MiB–16 GiB) and `sandbox.workspace_inode_limit` (128–1,000,000). Both must be exact JSON integers (booleans are rejected), must be supplied together, and require `sandbox.mode: required` on Linux. If either setting is supplied, the current Generic Runner deliberately fails before creating workspace or artifacts until the ext4 prepare lifecycle is integrated. Do not add these settings to shipped profiles yet. Their validation does not mean a workspace quota is active; no ext4 workspace quota is enabled.
+
 ```json
 {
   "sandbox": {
