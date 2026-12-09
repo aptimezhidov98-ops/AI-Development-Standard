@@ -343,6 +343,7 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
             },
             "ready": True,
             "verification": "verified",
+            "prepare_reused": False,
         }
         args = runner.argparse.Namespace(
             config=config_path,
