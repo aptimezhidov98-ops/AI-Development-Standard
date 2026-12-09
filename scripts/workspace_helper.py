@@ -654,6 +654,22 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         watchdog_script=LIBRARY_ROOT / "watchdog_expiry.py",
         diagnostic_callback=lambda stage: setattr(modules, "diagnostic_stage", stage),
     )
+    if (
+        not isinstance(controller_result, dict)
+        or controller_result.get("state") != "lease_armed"
+        or type(controller_result.get("created_by_this_call")) is not bool
+    ):
+        raise ValueError("controller did not identify the origin of the prepared workspace")
+    if controller_result["created_by_this_call"] is False:
+        # The controller may have resumed a journal created by a concurrent
+        # invocation after our initial read found no journal. Inspect it, but
+        # never transfer the reused mount to Generic Runner for population.
+        modules.diagnostic_stage = "prepare_concurrent_reuse_inspection"
+        existing_status = _inspect_operation(request, invoker, modules)
+        if existing_status.get("ready") is not True:
+            raise ValueError("concurrently prepared workspace is not at the verified ready boundary")
+        existing_status["prepare_reused"] = True
+        return existing_status
 
     # The controller releases its locks before returning. Reacquire the same
     # lifecycle lock before independent verification, ownership change, and
@@ -665,9 +681,7 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         modules.diagnostic_stage = "prepare_read_journal"
         journal = session.read()
         if (
-            not isinstance(controller_result, dict)
-            or controller_result.get("state") != "lease_armed"
-            or controller_result.get("journal") != journal
+            controller_result.get("journal") != journal
         ):
             raise ValueError("controller result differs from the durable workspace journal")
 
