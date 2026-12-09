@@ -88,6 +88,77 @@ class WorkspaceHelperPathTests(unittest.TestCase):
             helper.derive_storage_paths("run-1", storage_root=Path("relative-root"))
 
 
+class WorkspaceHelperMountpointTests(unittest.TestCase):
+    def make_paths(self, root):
+        parent = root / "workspaces"
+        parent.mkdir(mode=0o711)
+        parent.chmod(0o711)
+        return {
+            "workspace_dir": parent,
+            "workspace": parent / "run-1",
+        }
+
+    def test_mountpoint_is_created_rooted_and_private_relative_to_parent_fd(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            paths = self.make_paths(Path(temporary))
+            helper._ensure_workspace_mountpoint(paths, owner_uid=os.getuid())
+            info = paths["workspace"].lstat()
+            self.assertTrue(paths["workspace"].is_dir())
+            self.assertEqual(info.st_uid, os.getuid())
+            self.assertEqual(info.st_mode & 0o777, 0o700)
+
+    def test_mountpoint_creation_rejects_symlink_substitution(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            paths = self.make_paths(Path(temporary))
+            target = Path(temporary) / "target"
+            target.mkdir(mode=0o700)
+            paths["workspace"].symlink_to(target, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                helper._ensure_workspace_mountpoint(paths, owner_uid=os.getuid())
+            self.assertTrue(target.is_dir())
+
+    def test_mountpoint_creation_rejects_existing_directory_with_broad_mode(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            paths = self.make_paths(Path(temporary))
+            paths["workspace"].mkdir(mode=0o755)
+            paths["workspace"].chmod(0o755)
+            with self.assertRaises(ValueError):
+                helper._ensure_workspace_mountpoint(paths, owner_uid=os.getuid())
+
+    def test_prepare_retries_a_ready_workspace_through_read_only_inspection(self):
+        paths = helper.derive_storage_paths("run-1")
+        modules = SimpleNamespace(
+            workspace_helper=SimpleNamespace(
+                read_journal=lambda *args: {"state": "lease_armed"}
+            ),
+            controller=SimpleNamespace(
+                prepare_ext4_workspace=lambda **kwargs: self.fail(
+                    "a ready workspace must not be prepared a second time"
+                )
+            ),
+        )
+        expected = {"ready": True, "state": "lease_armed"}
+        with (
+            mock.patch.object(helper, "derive_storage_paths", return_value=paths),
+            mock.patch.object(helper, "_verify_storage_layout"),
+            mock.patch.object(helper, "_inspect_operation", return_value=expected),
+            mock.patch.object(
+                helper, "_ensure_workspace_mountpoint",
+                side_effect=AssertionError("ready retry must not recreate its mountpoint"),
+            ),
+        ):
+            result = helper._prepare_operation(
+                {
+                    "run_id": "run-1",
+                    "workspace_image_bytes": 64 * 1024 * 1024,
+                    "workspace_inode_limit": 1024,
+                },
+                {"uid": 1001, "gid": 1002, "username": "runner"},
+                modules,
+            )
+        self.assertEqual(result, expected)
+
+
 class WorkspaceHelperTrustedInstallTests(unittest.TestCase):
     def make_install_tree(self, root):
         prefix = root / "usr"
