@@ -28,20 +28,6 @@ import tempfile
 import time
 from pathlib import Path
 
-if __package__:
-    from .workspace_helper_protocol import (
-        MAX_WORKSPACE_IMAGE_BYTES,
-        MAX_WORKSPACE_INODE_LIMIT,
-        MIN_WORKSPACE_IMAGE_BYTES,
-        MIN_WORKSPACE_INODE_LIMIT,
-    )
-else:  # Running this file directly places scripts/, not the repository root, on sys.path.
-    from workspace_helper_protocol import (
-        MAX_WORKSPACE_IMAGE_BYTES,
-        MAX_WORKSPACE_INODE_LIMIT,
-        MIN_WORKSPACE_IMAGE_BYTES,
-        MIN_WORKSPACE_INODE_LIMIT,
-    )
 
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT_FILES = (
@@ -162,6 +148,14 @@ _SANDBOX_LIMITS = {
     "max_output_bytes": (1024, 64 * 1024 * 1024, 8 * 1024 * 1024),
 }
 
+# Keep these bounds aligned with workspace_helper_protocol.py. The runner is
+# deliberately launched with isolated Python (-I), so it must not import code
+# from its checkout or workspace just to validate configuration.
+_EXT4_WORKSPACE_LIMITS = {
+    "workspace_image_bytes": (16 * 1024 * 1024, 16 * 1024 * 1024 * 1024),
+    "workspace_inode_limit": (128, 1_000_000),
+}
+
 
 def _validate_sandbox_settings(sandbox: object) -> tuple[bool, str, dict[str, int]]:
     if not isinstance(sandbox, dict):
@@ -189,17 +183,7 @@ def _validate_sandbox_settings(sandbox: object) -> tuple[bool, str, dict[str, in
             )
         if not sys.platform.startswith("linux"):
             raise ValueError("ext4 workspace settings are supported only on Linux")
-        ext4_bounds = {
-            "workspace_image_bytes": (
-                MIN_WORKSPACE_IMAGE_BYTES,
-                MAX_WORKSPACE_IMAGE_BYTES,
-            ),
-            "workspace_inode_limit": (
-                MIN_WORKSPACE_INODE_LIMIT,
-                MAX_WORKSPACE_INODE_LIMIT,
-            ),
-        }
-        for field, (minimum, maximum) in ext4_bounds.items():
+        for field, (minimum, maximum) in _EXT4_WORKSPACE_LIMITS.items():
             value = sandbox[field]
             if type(value) is not int:
                 raise ValueError(f"sandbox.{field} must be an integer")
