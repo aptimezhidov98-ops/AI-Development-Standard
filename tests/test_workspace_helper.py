@@ -439,6 +439,11 @@ class WorkspaceHelperDispatchTests(unittest.TestCase):
         self.assertEqual(calls, [("inspect", "run-1", 1001)])
         self.assertEqual(result["status"], {"state": "lease_armed"})
 
+    def test_public_status_requires_boolean_prepare_reuse_marker(self):
+        for value in ("false", 0, 1, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                helper._validate_public_status({"prepare_reused": value})
+
     def test_redacted_status_never_contains_journal_token_or_unapproved_fields(self):
         journal = {
             "schema_version": 8,
