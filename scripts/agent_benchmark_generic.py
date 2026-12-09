@@ -327,12 +327,17 @@ def _validate_workspace_helper_response(
         raise ValueError("workspace helper journal is not at the verified ready boundary")
 
     workspace_status = status["workspace"]
-    workspace_fields = {
+    base_workspace_fields = {
         "path", "parent_device", "parent_inode", "target_device", "target_inode",
     }
+    root_identity_fields = {"mount_root_device", "mount_root_inode"}
+    allowed_workspace_fields = {frozenset(base_workspace_fields)}
     if operation == "prepare":
-        workspace_fields.update({"mount_root_device", "mount_root_inode"})
-    if type(workspace_status) is not dict or set(workspace_status) != workspace_fields:
+        allowed_workspace_fields.add(frozenset(base_workspace_fields | root_identity_fields))
+    if (
+        type(workspace_status) is not dict
+        or frozenset(workspace_status) not in allowed_workspace_fields
+    ):
         raise ValueError("workspace helper workspace identity is invalid")
     if (
         workspace_status["path"] != str(workspace)
@@ -343,7 +348,7 @@ def _validate_workspace_helper_response(
     for key in ("parent_device", "parent_inode", "target_device", "target_inode"):
         if type(workspace_status[key]) is not int or workspace_status[key] < 0:
             raise ValueError("workspace helper workspace identity is incomplete")
-    if operation == "prepare":
+    if operation == "prepare" and root_identity_fields.issubset(workspace_status):
         for key in ("mount_root_device", "mount_root_inode"):
             if type(workspace_status[key]) is not int or workspace_status[key] < 0:
                 raise ValueError("workspace helper mount-root identity is incomplete")
@@ -397,6 +402,26 @@ def _ext4_status_identity(status: dict) -> dict:
     }
 
 
+def _derive_ext4_workspace_root_identity(workspace: Path, mount: dict) -> dict:
+    """Capture the visible mount-root inode for idempotent helper prepare retries."""
+    try:
+        entry = workspace.lstat()
+        info = workspace.stat()
+    except OSError as error:
+        raise ValueError("verified ext4 workspace path is unavailable") from error
+    if (
+        stat.S_ISLNK(entry.st_mode)
+        or not stat.S_ISDIR(entry.st_mode)
+        or os.major(info.st_dev) != mount["major"]
+        or os.minor(info.st_dev) != mount["minor"]
+        or info.st_uid != os.getuid()
+        or info.st_gid != os.getgid()
+        or stat.S_IMODE(info.st_mode) != 0o755
+    ):
+        raise ValueError("workspace path does not expose the verified ext4 mount root")
+    return {"mount_root_device": info.st_dev, "mount_root_inode": info.st_ino}
+
+
 def _prepare_ext4_workspace(config: dict, workspace: Path) -> dict:
     """Prepare and independently inspect one fixed-path ext4 workspace."""
     if (
@@ -428,6 +453,16 @@ def _prepare_ext4_workspace(config: dict, workspace: Path) -> dict:
     prepared = _validate_workspace_helper_response(
         prepared_response, "prepare", run_id, workspace
     )
+    if {"mount_root_device", "mount_root_inode"}.issubset(prepared["workspace"]):
+        root_identity = {
+            "mount_root_device": prepared["workspace"]["mount_root_device"],
+            "mount_root_inode": prepared["workspace"]["mount_root_inode"],
+        }
+    else:
+        # A retry of an already-ready prepare is intentionally idempotent:
+        # the helper returns inspect's redacted status without root inode data.
+        # Capture the visible inode, then perform the independent inspect below.
+        root_identity = _derive_ext4_workspace_root_identity(workspace, prepared["mount"])
     inspected_response = _invoke_workspace_helper({
         "protocol_version": 1,
         "operation": "inspect",
@@ -440,8 +475,7 @@ def _prepare_ext4_workspace(config: dict, workspace: Path) -> dict:
         raise ValueError("workspace helper prepare and inspect identities differ")
     combined = dict(inspected)
     combined["workspace"] = dict(inspected["workspace"])
-    combined["workspace"]["mount_root_device"] = prepared["workspace"]["mount_root_device"]
-    combined["workspace"]["mount_root_inode"] = prepared["workspace"]["mount_root_inode"]
+    combined["workspace"].update(root_identity)
     return combined
 
 
@@ -449,29 +483,21 @@ def _verify_ext4_workspace_path(workspace: Path, status: dict) -> dict:
     """Bind the visible workspace path to the exact device and inode helper observed."""
     workspace_status = status.get("workspace", {}) if type(status) is dict else {}
     mount = status.get("mount", {}) if type(status) is dict else {}
-    try:
-        entry = workspace.lstat()
-        info = workspace.stat()
-    except OSError as error:
-        raise ValueError("verified ext4 workspace path is unavailable") from error
     if (
-        stat.S_ISLNK(entry.st_mode)
-        or not stat.S_ISDIR(entry.st_mode)
-        or workspace_status.get("path") != str(workspace)
-        or type(workspace_status.get("mount_root_device")) is not int
-        or type(workspace_status.get("mount_root_inode")) is not int
+        workspace_status.get("path") != str(workspace)
         or type(mount.get("major")) is not int
         or type(mount.get("minor")) is not int
-        or info.st_dev != workspace_status["mount_root_device"]
-        or info.st_ino != workspace_status["mount_root_inode"]
-        or os.major(info.st_dev) != mount["major"]
-        or os.minor(info.st_dev) != mount["minor"]
-        or info.st_uid != os.getuid()
-        or info.st_gid != os.getgid()
-        or stat.S_IMODE(info.st_mode) != 0o755
+        or type(workspace_status.get("mount_root_device")) is not int
+        or type(workspace_status.get("mount_root_inode")) is not int
+    ):
+        raise ValueError("workspace helper did not provide a complete mount-root identity")
+    identity = _derive_ext4_workspace_root_identity(workspace, mount)
+    if (
+        identity["mount_root_device"] != workspace_status["mount_root_device"]
+        or identity["mount_root_inode"] != workspace_status["mount_root_inode"]
     ):
         raise ValueError("workspace path no longer identifies the verified ext4 mount root")
-    return {"device": info.st_dev, "inode": info.st_ino}
+    return {"device": identity["mount_root_device"], "inode": identity["mount_root_inode"]}
 
 
 def _inspect_ext4_workspace(workspace: Path, expected_status: dict) -> dict:
