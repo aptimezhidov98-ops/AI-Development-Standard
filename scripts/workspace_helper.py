@@ -647,6 +647,7 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         inode_limit=request["workspace_inode_limit"],
         watchdog_executable=str(WATCHDOG_EXECUTABLE),
         watchdog_script=LIBRARY_ROOT / "watchdog_expiry.py",
+        diagnostic_callback=lambda stage: setattr(modules, "diagnostic_stage", stage),
     )
 
     # The controller releases its locks before returning. Reacquire the same
