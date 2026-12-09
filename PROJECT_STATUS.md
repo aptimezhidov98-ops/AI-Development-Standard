@@ -1,61 +1,69 @@
 # PROJECT STATUS — актуальная контрольная точка
 
-**Дата:** 2026-12-08  
-**Назначение:** актуальное проверяемое состояние проекта. Нижняя часть документа — исторический журнал решений; при расхождении источником истины являются этот раздел и свежие данные GitHub.
+**Дата:** 2026-12-09  
+**Назначение:** фактическое состояние GitHub и текущий этап. Исторический журнал ниже сохраняется; при расхождении приоритет у этого раздела и свежих данных GitHub.
 
 ## Актуальное состояние GitHub
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
-- PR #13: открыт, Draft, base `main`; ветка `feat/linux-bwrap-runner-integration`; не объединён.
-- Последний полностью проверенный HEAD перед этим status-only обновлением: `06a1e14e4462658c3d113371d0fa379eac4cf987`; последующее обновление этого файла не меняет код. PR содержит 168 изменённых файлов.
-- `main` не изменялась; текущий SHA: `be1a64777b1b85d1520908ff04589e49f7b5df49`.
-- Validate standard run `48139141845`: **SUCCESS** на точном HEAD `06a1e14e4462658c3d113371d0fa379eac4cf987`; полный repository suite — 688 тестов, также успешно завершились проверки документации, benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization locking.
-- Для PR #13 запускается только `Validate standard`; privileged Linux probe допускается исключительно вручную на `main`, от владельца репозитория и с явным подтверждением. У него установлены минимальные token permissions: `contents: read`.
-- Настройки branch protection GitHub API прочитать не удалось (HTTP 403); наличие защиты `main` не подтверждено.
-- Merge, release и deploy не выполнялись.
+- `main` HEAD: `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62`.
+- PR #13 — merged; merge commit `10961784b267232108526ac67d45c8104085fefb`.
+- PR #14 — merged; merge commit `b8b08023038c9a0d5d6884554dc262c89c4cabea`.
+- PR #15 — merged; merge commit и текущий `main` HEAD: `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62`.
+- PR #16 — открыт, Ready for review, не merged. Ветка `feat/generic-runner-ext4-config-contract`, base `main`, HEAD `9e3eb585b6bdef77669ae0688ac81614ca22a6ff`, отставание от main: 0. Слияние PR #16 отдельно не разрешено.
+- Последний CI на main: run `48343124823`, **SUCCESS** на merge commit `808fe5a...`; оба задания прошли, включая полный repository suite и Windows finalization fail-closed check.
+- Привилегированный Gate B: run `48336007703`, **SUCCESS**; все 21 рабочих шага завершились успешно на одноразовом Ubuntu 24.04 runner.
+- Graphify для PR #16 ещё не дал актуального ревью: текущий результат относится к устаревшему SHA `11d05a0e...`; обновление для HEAD `9e3eb585...` ожидает обработки. Не считать Graphify Review завершённым.
+- Доступ к настройкам branch protection ранее возвращал HTTP 403; наличие защиты `main` не подтверждено.
 
-## Текущий этап: безопасный workspace helper и пакет
+## Подтверждённые завершённые этапы
 
-Реализован кодовый Gate A для отдельного одноразового root helper:
+### Gate A — привилегированная граница
 
-- `scripts/workspace_helper_protocol.py`: протокол v1 со строгой JSON-схемой, ограничением размера запроса, проверкой duplicate keys, точных типов/полей, run ID и диапазонов лимитов.
-- `scripts/workspace_helper.py`: одноразовый root helper с операциями только `prepare` и read-only `inspect`; фиксированные пути, проверка SUDO identity и выделенной группы, проверка доверенного root-owned install tree, redacted JSON output и fail-closed обработка ошибок.
-- `scripts/__init__.py`: явный package marker для доверенной Python-библиотеки.
-- Helper независимо сверяет durable journal, mount identity и systemd watchdog lease. Проверка, изменение владельца корня workspace и публикация публичного статуса сериализованы той же lifecycle lock, что и watchdog expiry.
-- Helper меняет владельца/режим только корня смонтированного workspace; рекурсивный chown и mode 0777 не используются.
-- Протокол v1 не предоставляет `finalize`, `recover` или `cleanup`. Generic Runner пока не интегрирован с ext4.
+- PR #14 закрепил точную sudoers-команду для isolated Python invocation и фиксированного root-owned helper.
+- Helper устанавливается из root-owned пакета; произвольные команды, произвольные пути и пользовательский checkout как root не допускаются.
+- Протокол v1 ограничен операциями `prepare` и read-only `inspect`; произвольный cleanup/finalize API не добавлялся.
 
-## Debian package
+### Gate B — доступ к ext4 workspace
 
-- `packaging/build_deb.py` собирает пакет без root-привилегий из явного allowlist из 22 доверенных модулей.
-- `packaging/debian/control` и `sudoers.example` задают пакет и одну точную команду; sudoers пример остаётся неактивным.
-- Пакет устанавливает entry point в `/usr/libexec/ai-development-standard/`, библиотеки в `/usr/lib/ai-development-standard/scripts/` и фиксированные storage directories с ограниченными правами.
-- Архив проверяется на root ownership, ожидаемые modes, точный состав модулей и отсутствие maintainer scripts. Все установленные модули импортируются в isolated Python и проверяются на расположение внутри доверенного library root.
-- `BUILD-INFO` связывает пакет с точным Git commit и подтверждает чистоту tracked worktree.
-- Инструкция: `docs/benchmark-runs/PRIVILEGED-WORKSPACE-HELPER-INSTALL.md`.
-- Контакт maintainer в package control пока использует зарезервированный `.invalid` placeholder; заменить до выпуска.
+- Gate B run `48336007703` подтвердил установку пакета, ограниченный sudo-вызов, реальную подготовку ext4 workspace, независимую проверку mount/watchdog, доступ candidate UID/GID 65534 к workspace и отказ в посторонней root-команде.
+- Все 21 шага успешны. Постоянные ext4 quotas не включались.
 
-## Граница привилегированного CI
+## Текущий этап: Gate C — конфигурационный контракт Generic Runner
 
-- `.github/workflows/linux-sandbox-probe.yml` не имеет `pull_request` или автоматического `push` trigger.
-- Запуск возможен только через `workflow_dispatch` на `main`, от actor `aptimezhidov98-ops`, при явном `confirm_privileged_probe=true`.
-- PR validation остаётся обычным CI без запуска PR-controlled Python-кода с root-правами.
-- Привилегированный workflow подготовлен, но пока не запускался: PR #13 остаётся Draft и не находится в `main`.
+PR #16: [Define ext4 workspace configuration contract](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/16).
 
-## Профили и квоты
+В ветке PR реализовано:
 
-- В PR добавлены пять benchmark profile файлов. Проверка diff подтвердила, что ни один из них не содержит `workspace_image_bytes` или `workspace_inode_limit`.
-- Ext4 workspace quotas не включены в профили и остаются выключенными до отдельного разрешения владельца.
-- Проверка candidate write access к реальному ext4 mount ещё не выполнена; предложенный chown workspace root на runner UID/GID и mode 0755 остаётся гипотезой до Gate B live test.
+- `sandbox.workspace_image_bytes` и `sandbox.workspace_inode_limit` принимаются только вместе.
+- Оба значения должны быть exact integers (bool отклоняется); диапазоны совпадают с протоколом helper: image 16 MiB–16 GiB, inode limit 128–1,000,000.
+- Для этих настроек обязательно `sandbox.mode: required`; платформа должна быть Linux.
+- Если оба ключа отсутствуют, существующее поведение Generic Runner не меняется.
+- До Gate D `prepare` намеренно отклоняет ext4-настройки до создания workspace/artifacts. Это предотвращает опасный fallback на обычную директорию, пока настоящий ext4 lifecycle ещё не подключён.
+- Поставляемые профили не менялись; ext4 quotas не включены.
+
+### Проверки PR #16
+
+- Run `48344750065` — намеренный RED до реализации: новые контрактные тесты обнаружили отсутствующие проверки (12 failures, 2 errors); Windows job прошёл.
+- Run `48345155664` — выявил регрессию промежуточного исправления: импорт helper-модуля ломал запуск runner с Python `-I`. Корневая причина установлена; импорт удалён, лимиты локальны для runner, parity test сверяет их с helper.
+- Run `48345600749` был отменён после продвижения ветки. Эти результаты не подтверждают текущий HEAD.
+- На текущем HEAD `9e3eb585...` окончательная CI-проверка ещё не завершена. Gate C не отмечать завершённым до успешного CI на точном HEAD.
 
 ## Незавершённое и следующий шаг
 
-1. Владелец репозитория должен перенести проверенный код в `main` (PR #13 сейчас Draft; merge не выполнялся).
-2. На `main` владелец вручную запускает `linux-sandbox-probe.yml` с подтверждением `confirm_privileged_probe=true`.
-3. Live gate проверит package install/ownership, `visudo`, отказ в произвольном sudo и лишних аргументах, helper `prepare/inspect`, redaction публичного статуса, скрытие helper из Bubblewrap и запись candidate UID 65534 в ext4 workspace.
-4. Если candidate write test не проходит, остановиться и разработать узкий ACL/ownership contract. Не интегрировать Generic Runner до успешного Gate B.
-5. Только после успешного live gate переходить к интеграции ext4 в Generic Runner. Finalization/recovery/cleanup остаются отдельным lifecycle этапом.
-6. Не включать ext4 quotas в shipped profiles без отдельного разрешения владельца.
+1. Получить полный успешный CI на актуальном HEAD PR #16, включая полный unittest suite и Windows проверки.
+2. Проверить итоговый diff и Graphify review, если он завершится на актуальном SHA.
+3. После успешных проверок запросить отдельное разрешение владельца на merge PR #16.
+4. После merge перейти к Gate D — интеграции ext4 lifecycle в Generic Runner `prepare`: trusted helper invocation, exact journal/mount identity verification, безопасное заполнение mounted filesystem и fail-closed обработка ошибок.
+5. Затем отдельно спроектировать и реализовать Gate E — normal finalization/recovery ordering. Не считать Gate D достаточным для включения workspace quota.
+6. Gate F — полный privileged acceptance и финальная проверка diff/CI на новом main HEAD.
+
+## Постоянные ограничения
+
+- Не запускать privileged workflow из PR-controlled кода; только вручную на main с явным owner confirmation.
+- Не включать постоянные ext4 quotas и не добавлять ext4-настройки в shipped profiles без отдельного разрешения владельца после полного lifecycle acceptance.
+- Не запускать runner или candidate без обязательной изоляции там, где профиль требует sandbox.
+- До выпуска заменить зарезервированный `.invalid` maintainer contact в Debian package metadata.
 
 ## Normal finalization unmount/detach — completed checkpoint (2026-12-08)
 
