@@ -221,10 +221,13 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
             workspace.mkdir(mode=0o700)
             info = workspace.stat()
             status = self.status(workspace)
+            parent = workspace.parent.stat()
+            status["workspace"]["parent_device"] = parent.st_dev
+            status["workspace"]["parent_inode"] = parent.st_ino
             status["workspace"]["mount_root_device"] = info.st_dev
             status["workspace"]["mount_root_inode"] = info.st_ino
-            status["mount"]["major"] = 0
-            status["mount"]["minor"] = 0
+            status["mount"]["major"] = os.major(info.st_dev)
+            status["mount"]["minor"] = os.minor(info.st_dev)
             with self.assertRaises(ValueError):
                 verify(workspace, status)
 
@@ -259,6 +262,9 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
             workspace.chmod(0o755)
             info = workspace.stat()
             prepare_status = self.status(workspace, prepare=False)
+            parent = workspace.parent.stat()
+            prepare_status["workspace"]["parent_device"] = parent.st_dev
+            prepare_status["workspace"]["parent_inode"] = parent.st_ino
             prepare_status["mount"]["major"] = os.major(info.st_dev)
             prepare_status["mount"]["minor"] = os.minor(info.st_dev)
             inspect_status = dict(prepare_status)
