@@ -1,6 +1,7 @@
 """TDD coverage for Generic Runner's ext4 prepare adapter."""
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -181,8 +182,8 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
             status = self.status(workspace)
             status["workspace"]["mount_root_device"] = info.st_dev
             status["workspace"]["mount_root_inode"] = info.st_ino
-            status["mount"]["major"] = 0
-            status["mount"]["minor"] = 0
+            status["mount"]["major"] = os.major(info.st_dev)
+            status["mount"]["minor"] = os.minor(info.st_dev)
             verify(workspace, status)
 
             status["workspace"]["mount_root_inode"] = info.st_ino + 1
