@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from scripts.agent_benchmark_generic import _validate_sandbox_settings
@@ -96,7 +97,7 @@ class Ext4WorkspaceConfigContractTests(unittest.TestCase):
 
     def test_rejects_ext4_settings_on_non_linux_hosts(self):
         settings = self.valid_settings()
-        with unittest.mock.patch("scripts.agent_benchmark_generic.sys.platform", "win32"):
+        with mock.patch("scripts.agent_benchmark_generic.sys.platform", "win32"):
             with self.assertRaisesRegex(ValueError, "supported only on Linux"):
                 _validate_sandbox_settings(settings)
 
