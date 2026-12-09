@@ -512,7 +512,6 @@ def _verify_ext4_workspace_path(workspace: Path, status: dict) -> dict:
         or type(workspace_status.get("mount_root_inode")) is not int
     ):
         raise ValueError("workspace helper did not provide a complete mount-root identity")
-    _verify_ext4_workspace_parent(workspace, workspace_status)
     identity = _derive_ext4_workspace_root_identity(workspace, mount, workspace_status)
     if (
         identity["mount_root_device"] != workspace_status["mount_root_device"]
