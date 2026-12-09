@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import agent_benchmark_generic as runner
+from scripts import workspace_helper as privileged_workspace_helper
 
 
 class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
@@ -69,6 +70,10 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
             "run_id": workspace.name,
             "status": status,
         }
+
+    def test_runner_workspace_root_matches_privileged_helper_storage_layout(self):
+        paths = privileged_workspace_helper.derive_storage_paths("path-parity-check")
+        self.assertEqual(runner._EXT4_WORKSPACE_ROOT, paths["workspace"].parent)
 
     def test_helper_invocation_uses_only_the_fixed_sudo_authorized_command(self):
         invoke = self.require("_invoke_workspace_helper")
