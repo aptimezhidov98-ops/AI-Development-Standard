@@ -180,6 +180,8 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
             workspace.chmod(0o755)
             info = workspace.stat()
             status = self.status(workspace)
+            status["workspace"]["parent_device"] = os.stat(workspace.parent).st_dev
+            status["workspace"]["parent_inode"] = os.stat(workspace.parent).st_ino
             status["workspace"]["mount_root_device"] = info.st_dev
             status["workspace"]["mount_root_inode"] = info.st_ino
             status["mount"]["major"] = os.major(info.st_dev)
@@ -187,6 +189,28 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
             verify(workspace, status)
 
             status["workspace"]["mount_root_inode"] = info.st_ino + 1
+            with self.assertRaises(ValueError):
+                verify(workspace, status)
+
+
+    def test_workspace_path_verification_rejects_replaced_parent_identity(self):
+        verify = self.require("_verify_ext4_workspace_path")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary) / "workspace"
+            workspace.mkdir()
+            workspace.chmod(0o755)
+            info = workspace.stat()
+            parent = workspace.parent.stat()
+            status = self.status(workspace)
+            status["workspace"]["parent_device"] = parent.st_dev
+            status["workspace"]["parent_inode"] = parent.st_ino
+            status["workspace"]["mount_root_device"] = info.st_dev
+            status["workspace"]["mount_root_inode"] = info.st_ino
+            status["mount"]["major"] = os.major(info.st_dev)
+            status["mount"]["minor"] = os.minor(info.st_dev)
+            verify(workspace, status)
+
+            status["workspace"]["parent_inode"] = parent.st_ino + 1
             with self.assertRaises(ValueError):
                 verify(workspace, status)
 
