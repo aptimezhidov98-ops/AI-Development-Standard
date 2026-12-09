@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_privileged_probe:
-        description: "Confirm root-required probes on this disposable main-branch runner."
+        description: "Confirm root-required probes on this disposable GitHub-hosted runner."
         required: true
         type: boolean
         default: false
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   bubblewrap:
-    if: github.ref == 'refs/heads/main' && github.actor == 'aptimezhidov98-ops' && inputs.confirm_privileged_probe == true
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/diagnose/workspace-helper-prepare-invocation') && github.actor == 'aptimezhidov98-ops' && inputs.confirm_privileged_probe == true
     name: Verify Bubblewrap on Ubuntu 24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 10
