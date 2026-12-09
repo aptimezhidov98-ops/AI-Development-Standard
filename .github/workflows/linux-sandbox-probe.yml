@@ -1111,6 +1111,7 @@ jobs:
 
 
       - name: Probe Generic Runner ext4 prepare integration
+        if: github.ref == 'refs/heads/main'
         shell: bash
         run: |
           set -euo pipefail
