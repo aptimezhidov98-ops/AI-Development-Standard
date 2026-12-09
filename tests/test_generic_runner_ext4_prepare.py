@@ -75,6 +75,33 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
         paths = privileged_workspace_helper.derive_storage_paths("path-parity-check")
         self.assertEqual(runner._EXT4_WORKSPACE_ROOT, paths["workspace"].parent)
 
+    def test_helper_invocation_rejects_boolean_protocol_version(self):
+        with mock.patch.object(runner.subprocess, "run") as subprocess_run:
+            with self.assertRaises(ValueError):
+                runner._invoke_workspace_helper({
+                    "protocol_version": True,
+                    "operation": "inspect",
+                    "run_id": "run-1",
+                })
+        subprocess_run.assert_not_called()
+
+    def test_prepare_adapter_rejects_non_loop_mount_source(self):
+        prepare = self.require("_prepare_ext4_workspace")
+        workspace = self.workspace("run-1")
+        response = self.response("prepare", workspace)
+        response["status"]["mount"]["source"] = "/dev/sda"
+        response["status"]["mount"]["major"] = 8
+        config = {
+            "sandbox": {
+                "workspace_image_bytes": 64 * 1024 * 1024,
+                "workspace_inode_limit": 1024,
+            }
+        }
+        with mock.patch.object(runner, "_invoke_workspace_helper", return_value=response) as invoke:
+            with self.assertRaisesRegex(ValueError, "loop"):
+                prepare(config, workspace)
+        self.assertEqual(invoke.call_count, 1)
+
     def test_helper_invocation_uses_only_the_fixed_sudo_authorized_command(self):
         invoke = self.require("_invoke_workspace_helper")
         workspace = self.workspace("run-1")
@@ -396,8 +423,8 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertLess(events.index("helper"), events.index("copy"))
             self.assertLess(events.index("copy"), events.index("baseline"))
-            self.assertEqual(inspect_mock.call_count, 2)
-            self.assertGreaterEqual(verify.call_count, 3)
+            self.assertEqual(inspect_mock.call_count, 3)
+            self.assertGreaterEqual(verify.call_count, 4)
             run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(run["status"], "PREPARED")
             self.assertEqual(run["workspace_ext4"], status)
