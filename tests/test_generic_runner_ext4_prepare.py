@@ -437,6 +437,31 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
             self.assertNotIn("run_token", json.dumps(run))
             self.assertEqual(runner.run_identity(run)["workspace_ext4"], status)
 
+    def test_prepare_preserves_nonempty_ext4_workspace_without_copying_fixture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            args, config, fixture, workspace_root, workspace, artifacts, status = self.make_inputs(temporary)
+
+            def prepare_helper(_config, path):
+                path.mkdir()
+                (path / "preexisting").write_text("preserve for recovery", encoding="utf-8")
+                return status
+
+            with (
+                mock.patch.object(runner, "_EXT4_WORKSPACE_ROOT", workspace_root),
+                mock.patch.object(runner, "load_config", return_value=(config, fixture, "a" * 64)),
+                mock.patch.object(runner, "_prepare_ext4_workspace", side_effect=prepare_helper),
+                mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 1, "inode": 2}),
+                mock.patch.object(runner.shutil, "copytree") as copytree,
+                mock.patch.object(runner, "run_command") as run_command,
+            ):
+                result = runner.prepare(args)
+
+            self.assertEqual(result, 2)
+            self.assertEqual((workspace / "preexisting").read_text(encoding="utf-8"), "preserve for recovery")
+            self.assertFalse(artifacts.exists())
+            copytree.assert_not_called()
+            run_command.assert_not_called()
+
     def test_prepare_preserves_ext4_workspace_when_helper_fails_after_side_effect(self):
         with tempfile.TemporaryDirectory() as temporary:
             args, config, fixture, workspace_root, workspace, artifacts, _ = self.make_inputs(temporary)
