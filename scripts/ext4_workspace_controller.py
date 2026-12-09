@@ -326,6 +326,7 @@ def prepare_ext4_workspace(
     watchdog_delay_seconds: int = 3600,
     watchdog_executable: str | None = None,
     watchdog_script: Path | None = None,
+    diagnostic_callback=None,
 ) -> dict:
     """Prepare and lease one ext4 workspace; never start an external agent.
 
@@ -333,6 +334,11 @@ def prepare_ext4_workspace(
     available for a future reconciler. This function intentionally performs no
     best-effort rollback after an intent may correspond to a real side effect.
     """
+    def mark(stage: str) -> None:
+        if diagnostic_callback is not None:
+            diagnostic_callback(stage)
+
+    mark("controller_preflight")
     state_dir = Path(state_dir)
     workspace = Path(workspace)
     image = Path(image)
@@ -533,6 +539,7 @@ def prepare_ext4_workspace(
         raise ValueError("existing journal is not at a supported initial preparation recovery boundary")
 
     if existing is None:
+        mark("controller_create_initial_journal")
         try:
             initial = helper.create_initial_workspace_journal(
                 state_dir, run_id, workspace, image, byte_limit, inode_limit
@@ -547,6 +554,7 @@ def prepare_ext4_workspace(
                 raise
             initial = resume_known_journal(concurrent)
     else:
+        mark("controller_resume_existing_journal")
         initial = resume_known_journal(existing)
 
     if initial.get("schema_version") != 8:
@@ -554,6 +562,7 @@ def prepare_ext4_workspace(
     if initial.get("state") in {"mounted", "lease_arm_intent", "lease_armed"}:
         return finish_watchdog_lease(initial)
     if initial.get("state") == "image_create_intent":
+        mark("controller_create_sparse_image")
         image_identity = helper.create_sparse_image(image, byte_limit)
         journal = helper.transition_journal(
             state_dir, run_id, "image_create_intent", "image_created",
@@ -574,6 +583,7 @@ def prepare_ext4_workspace(
             raise RuntimeError("filesystem-format intent was not persisted")
 
         image_record = journal["identity"]["image"]
+        mark("controller_format_ext4_image")
         helper.format_image(image, image_record, inode_limit)
         helper.verify_formatted_image(image, image_record, inode_limit)
         journal = helper.transition_journal(
@@ -594,6 +604,7 @@ def prepare_ext4_workspace(
         )
         if journal.get("state") != "loop_attach_intent":
             raise RuntimeError("loop-attach intent was not persisted")
+        mark("controller_attach_loop_device")
         attachment = helper.attach_loop_device(image, image_record)
     elif journal.get("state") == "loop_attached" and recovered_attachment is not None:
         attachment = recovered_attachment
@@ -615,6 +626,7 @@ def prepare_ext4_workspace(
         # Publish and read back the exact namespace witness before the
         # durable mount_intent transition. The witness helper owns the
         # ownership-lock -> per-run-lock order and performs no mount.
+        mark("controller_prepare_mount_namespace_witness")
         witness = mount_namespace_witness.prepare_mount_namespace_witness(
             state_dir, run_id
         )
@@ -645,12 +657,14 @@ def prepare_ext4_workspace(
 
         # mount_image_and_record owns its lifecycle lock. Never wrap it in an
         # outer lifecycle_session, which would deadlock on the non-reentrant lock.
+        mark("controller_mount_image")
         journal = helper.mount_image_and_record(
             state_dir, run_id, image, workspace, attachment
         )
         if journal.get("state") != "mounted":
             raise RuntimeError("mount was not independently observed and journaled")
 
+        mark("controller_finish_watchdog_lease")
         return finish_watchdog_lease(journal)
     finally:
         # Closing the descriptor does not detach the loop device. The journal
