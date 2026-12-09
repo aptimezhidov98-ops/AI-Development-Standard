@@ -225,6 +225,45 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
 
 
 
+
+    def test_prepare_adapter_handles_idempotent_ready_response_without_root_inode_fields(self):
+        prepare = self.require("_prepare_ext4_workspace")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace_root = Path(temporary)
+            workspace = workspace_root / "run-1"
+            workspace.mkdir()
+            workspace.chmod(0o755)
+            info = workspace.stat()
+            prepare_status = self.status(workspace, prepare=False)
+            prepare_status["mount"]["major"] = os.major(info.st_dev)
+            prepare_status["mount"]["minor"] = os.minor(info.st_dev)
+            inspect_status = dict(prepare_status)
+            responses = [
+                {
+                    "protocol_version": 1, "ok": True, "operation": "prepare",
+                    "run_id": workspace.name, "status": prepare_status,
+                },
+                {
+                    "protocol_version": 1, "ok": True, "operation": "inspect",
+                    "run_id": workspace.name, "status": inspect_status,
+                },
+            ]
+            config = {
+                "sandbox": {
+                    "workspace_image_bytes": 64 * 1024 * 1024,
+                    "workspace_inode_limit": 1024,
+                }
+            }
+
+            with (
+                mock.patch.object(runner, "_EXT4_WORKSPACE_ROOT", workspace_root),
+                mock.patch.object(runner, "_invoke_workspace_helper", side_effect=responses),
+            ):
+                result = prepare(config, workspace)
+
+            self.assertEqual(result["workspace"]["mount_root_device"], info.st_dev)
+            self.assertEqual(result["workspace"]["mount_root_inode"], info.st_ino)
+
 class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
     def make_inputs(self, root):
         root = Path(root)
