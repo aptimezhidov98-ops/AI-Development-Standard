@@ -97,7 +97,12 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
                 "workspace_inode_limit": 1024,
             }
         }
-        with mock.patch.object(runner, "_invoke_workspace_helper", return_value=response) as invoke:
+        inspect_response = self.response("inspect", workspace, prepare=False)
+        inspect_response["status"]["mount"]["source"] = "/dev/sda"
+        inspect_response["status"]["mount"]["major"] = 8
+        with mock.patch.object(
+            runner, "_invoke_workspace_helper", side_effect=[response, inspect_response]
+        ) as invoke:
             with self.assertRaisesRegex(ValueError, "loop"):
                 prepare(config, workspace)
         self.assertEqual(invoke.call_count, 1)
@@ -423,6 +428,7 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
             self.assertEqual(result, 0)
             self.assertLess(events.index("helper"), events.index("copy"))
             self.assertLess(events.index("copy"), events.index("baseline"))
+            self.assertEqual(events[-1], "inspect")
             self.assertEqual(inspect_mock.call_count, 3)
             self.assertGreaterEqual(verify.call_count, 4)
             run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
