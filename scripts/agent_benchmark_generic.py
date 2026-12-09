@@ -402,8 +402,29 @@ def _ext4_status_identity(status: dict) -> dict:
     }
 
 
-def _derive_ext4_workspace_root_identity(workspace: Path, mount: dict) -> dict:
+def _verify_ext4_workspace_parent(workspace: Path, workspace_status: dict) -> None:
+    """Require the fixed workspace parent to retain the journaled directory identity."""
+    try:
+        entry = workspace.parent.lstat()
+        info = workspace.parent.stat()
+    except OSError as error:
+        raise ValueError("ext4 workspace parent is unavailable") from error
+    if (
+        stat.S_ISLNK(entry.st_mode)
+        or not stat.S_ISDIR(entry.st_mode)
+        or type(workspace_status.get("parent_device")) is not int
+        or type(workspace_status.get("parent_inode")) is not int
+        or info.st_dev != workspace_status["parent_device"]
+        or info.st_ino != workspace_status["parent_inode"]
+    ):
+        raise ValueError("ext4 workspace parent no longer matches the journaled identity")
+
+
+def _derive_ext4_workspace_root_identity(
+    workspace: Path, mount: dict, workspace_status: dict
+) -> dict:
     """Capture the visible mount-root inode for idempotent helper prepare retries."""
+    _verify_ext4_workspace_parent(workspace, workspace_status)
     try:
         entry = workspace.lstat()
         info = workspace.stat()
@@ -462,7 +483,7 @@ def _prepare_ext4_workspace(config: dict, workspace: Path) -> dict:
         # A retry of an already-ready prepare is intentionally idempotent:
         # the helper returns inspect's redacted status without root inode data.
         # Capture the visible inode, then perform the independent inspect below.
-        root_identity = _derive_ext4_workspace_root_identity(workspace, prepared["mount"])
+        root_identity = _derive_ext4_workspace_root_identity(workspace, prepared["mount"], prepared["workspace"])
     inspected_response = _invoke_workspace_helper({
         "protocol_version": 1,
         "operation": "inspect",
@@ -491,7 +512,8 @@ def _verify_ext4_workspace_path(workspace: Path, status: dict) -> dict:
         or type(workspace_status.get("mount_root_inode")) is not int
     ):
         raise ValueError("workspace helper did not provide a complete mount-root identity")
-    identity = _derive_ext4_workspace_root_identity(workspace, mount)
+    _verify_ext4_workspace_parent(workspace, workspace_status)
+    identity = _derive_ext4_workspace_root_identity(workspace, mount, workspace_status)
     if (
         identity["mount_root_device"] != workspace_status["mount_root_device"]
         or identity["mount_root_inode"] != workspace_status["mount_root_inode"]
