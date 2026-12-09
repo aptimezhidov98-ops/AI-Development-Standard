@@ -212,6 +212,7 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
             "workspace_ext4": {"run_id": "run-1", "mount": {"mount_id": "42"}},
         }
         identity = runner.run_identity(run)
+        self.assertIn("workspace_ext4", identity)
         self.assertEqual(identity["workspace_ext4"], run["workspace_ext4"])
 
     def test_ordinary_run_identity_remains_backward_compatible(self):
