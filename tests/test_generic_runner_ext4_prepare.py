@@ -171,6 +171,56 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prepare(config, workspace)
 
+    def test_workspace_path_verification_rejects_replaced_mount_root(self):
+        verify = self.require("_verify_ext4_workspace_path")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary) / "workspace"
+            workspace.mkdir()
+            workspace.chmod(0o755)
+            info = workspace.stat()
+            status = self.status(workspace)
+            status["workspace"]["mount_root_device"] = info.st_dev
+            status["workspace"]["mount_root_inode"] = info.st_ino
+            status["mount"]["major"] = 0
+            status["mount"]["minor"] = 0
+            verify(workspace, status)
+
+            status["workspace"]["mount_root_inode"] = info.st_ino + 1
+            with self.assertRaises(ValueError):
+                verify(workspace, status)
+
+    def test_workspace_path_verification_rejects_wrong_owner_or_mode(self):
+        verify = self.require("_verify_ext4_workspace_path")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary) / "workspace"
+            workspace.mkdir(mode=0o700)
+            info = workspace.stat()
+            status = self.status(workspace)
+            status["workspace"]["mount_root_device"] = info.st_dev
+            status["workspace"]["mount_root_inode"] = info.st_ino
+            status["mount"]["major"] = 0
+            status["mount"]["minor"] = 0
+            with self.assertRaises(ValueError):
+                verify(workspace, status)
+
+    def test_run_identity_includes_ext4_mount_identity_when_present(self):
+        run = {
+            "profile": "p", "agent": "a", "model": "m",
+            "source_fixture": "/fixture", "config_sha256": "a" * 64,
+            "workspace": "/workspace", "artifacts": "/artifacts",
+            "workspace_ext4": {"run_id": "run-1", "mount": {"mount_id": "42"}},
+        }
+        identity = runner.run_identity(run)
+        self.assertEqual(identity["workspace_ext4"], run["workspace_ext4"])
+
+    def test_ordinary_run_identity_remains_backward_compatible(self):
+        run = {
+            "profile": "p", "agent": "a", "model": "m",
+            "source_fixture": "/fixture", "config_sha256": "a" * 64,
+            "workspace": "/workspace", "artifacts": "/artifacts",
+        }
+        self.assertNotIn("workspace_ext4", runner.run_identity(run))
+
 
 if __name__ == "__main__":
     unittest.main()
