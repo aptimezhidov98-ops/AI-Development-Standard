@@ -1117,8 +1117,8 @@ jobs:
           probe_user="workspace-helper-probe"
           probe_group="workspace-helper-probe"
           run_id="gate-d-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          workspace="/var/lib/ai-development-standard/workspaces/\${run_id}"
-          image="/var/lib/ai-development-standard/images/\${run_id}.img"
+          workspace="/var/lib/ai-development-standard/workspaces/${run_id}"
+          image="/var/lib/ai-development-standard/images/${run_id}.img"
           probe_root="$RUNNER_TEMP/generic-runner-gate-d-${GITHUB_RUN_ID}"
           fixture="$GITHUB_WORKSPACE/.gate-d-fixture-${GITHUB_RUN_ID}"
           trap 'rm -rf "$fixture"' EXIT
