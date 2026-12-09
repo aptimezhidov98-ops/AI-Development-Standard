@@ -569,8 +569,10 @@ def _observe_ready_run(journal: dict, paths: dict, modules) -> tuple[dict, dict]
 
 
 def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
+    modules.diagnostic_stage = "prepare_storage_layout"
     paths = derive_storage_paths(request["run_id"])
     _verify_storage_layout(paths)
+    modules.diagnostic_stage = "prepare_controller"
     controller_result = modules.controller.prepare_ext4_workspace(
         state_dir=paths["state_dir"],
         run_id=request["run_id"],
@@ -585,9 +587,11 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
     # The controller releases its locks before returning. Reacquire the same
     # lifecycle lock before independent verification, ownership change, and
     # public-status publication so watchdog expiry cannot race this boundary.
+    modules.diagnostic_stage = "prepare_post_controller_lock"
     with modules.workspace_helper.lifecycle_session(
         paths["state_dir"], request["run_id"]
     ) as session:
+        modules.diagnostic_stage = "prepare_read_journal"
         journal = session.read()
         if (
             not isinstance(controller_result, dict)
@@ -596,18 +600,22 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         ):
             raise ValueError("controller result differs from the durable workspace journal")
 
+        modules.diagnostic_stage = "prepare_independent_verification"
         mount_observation, lease_observation = _observe_ready_run(journal, paths, modules)
         if controller_result.get("mount_observation") != mount_observation:
             raise ValueError("controller mount observation differs from the independent observation")
 
+        modules.diagnostic_stage = "prepare_workspace_ownership"
         root_identity = _set_workspace_root_owner(
             paths["workspace"], invoker, mount_observation
         )
+        modules.diagnostic_stage = "prepare_public_status"
         status = redact_status(journal, mount_observation, lease_observation)
         if status.get("ready") is not True:
             raise ValueError("prepared workspace did not pass the complete readiness check")
         status["workspace"].update(root_identity)
         _write_public_status(paths["public_status"], status)
+        modules.diagnostic_stage = "prepare_final_journal_check"
         if session.read() != journal:
             raise ValueError("workspace journal changed during helper preparation")
         return status
@@ -693,6 +701,7 @@ def main(stdin=None, stdout=None, environ=None) -> int:
                 response = {"protocol_version": 1, "ok": False, "error": "authorization_failed"}
             else:
                 try:
+                    modules.diagnostic_stage = "dispatch_handler"
                     response = _dispatch_validated_request(
                         request,
                         invoker=invoker,
@@ -700,7 +709,12 @@ def main(stdin=None, stdout=None, environ=None) -> int:
                         inspect_handler=lambda item, caller: _inspect_operation(item, caller, modules),
                     )
                 except Exception:
-                    response = {"protocol_version": 1, "ok": False, "error": "operation_failed"}
+                    response = {
+                        "protocol_version": 1,
+                        "ok": False,
+                        "error": "operation_failed",
+                        "stage": getattr(modules, "diagnostic_stage", "dispatch_handler"),
+                    }
 
     output_stream.write(json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False) + chr(10))
     output_stream.flush()
