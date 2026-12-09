@@ -159,7 +159,7 @@ The limits can be adjusted per profile within validated bounds: `memory_bytes` i
 
 #### Ext4-backed workspace limits — reserved contract, not yet enabled
 
-The planned ext4 workspace configuration uses both `sandbox.workspace_image_bytes` (16 MiB–16 GiB) and `sandbox.workspace_inode_limit` (128–1,000,000). Both must be exact JSON integers (booleans are rejected), must be supplied together, and require `sandbox.mode: required` on Linux. If either setting is supplied, the current Generic Runner deliberately fails before creating workspace or artifacts until the ext4 prepare lifecycle is integrated. Do not add these settings to shipped profiles yet. Their validation does not mean a workspace quota is active; no ext4 workspace quota is enabled.
+The planned ext4 workspace configuration uses both `sandbox.workspace_image_bytes` (16 MiB–16 GiB) and `sandbox.workspace_inode_limit` (128–1,000,000). Both must be exact JSON integers (booleans are rejected), must be supplied together, and require `sandbox.mode: required` on Linux. If either setting is supplied, both `prepare` and `finalize` deliberately fail closed before workspace creation or evidence/acceptance processing until the ext4 prepare/finalize lifecycle is integrated. Do not add these settings to shipped profiles yet. Their validation does not mean a workspace quota is active; no ext4 workspace quota is enabled.
 
 ```json
 {
