@@ -1202,85 +1202,173 @@ def prepare(args: argparse.Namespace) -> int:
     created_directories: list[tuple[Path, int, int]] = []
     try:
         config, fixture, config_hash = load_config(args.config)
-        _reject_unintegrated_ext4_workspace_settings(config)
-        workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
+        sandbox_settings = config.get("sandbox", {})
+        ext4_enabled = (
+            type(sandbox_settings) is dict
+            and (
+                "workspace_image_bytes" in sandbox_settings
+                or "workspace_inode_limit" in sandbox_settings
+            )
+        )
+        if not ext4_enabled:
+            _reject_unintegrated_ext4_workspace_settings(config)
+
+        workspace = external_dir(args.workspace, "workspace")
+        artifacts = external_dir(args.artifacts, "artifacts")
         plan = args.plan_file.expanduser().resolve(strict=True)
-        if not plan.is_file() or workspace.exists() or artifacts.exists():
+        if not plan.is_file() or artifacts.exists() or (workspace.exists() and not ext4_enabled):
             raise ValueError("plan must exist and workspace/artifacts must not already exist")
+        if ext4_enabled and (
+            workspace.parent != _EXT4_WORKSPACE_ROOT
+            or not workspace.is_absolute()
+            or str(workspace) != os.path.normpath(str(workspace))
+            or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+        ):
+            raise ValueError(
+                "ext4 workspace must be a canonical child of /var/lib/ai-development-standard/workspaces"
+            )
         if workspace == artifacts or workspace in artifacts.parents or artifacts in workspace.parents:
             raise ValueError("workspace and artifacts must be separate, non-nested directories")
         if workspace == fixture or fixture in workspace.parents or workspace in fixture.parents:
             raise ValueError("workspace must be separate from the source fixture")
-        workspace.parent.mkdir(parents=True, exist_ok=True)
+
+        # The ext4 parent is created and protected by the installed package.
+        # Generic Runner must never create or replace that privileged storage path.
+        if not ext4_enabled:
+            workspace.parent.mkdir(parents=True, exist_ok=True)
         artifacts.mkdir(parents=True, exist_ok=False)
         artifact_stat = artifacts.lstat()
         created_directories.append((artifacts, artifact_stat.st_dev, artifact_stat.st_ino))
-        workspace.mkdir(parents=True, exist_ok=False)
-        workspace_stat = workspace.lstat()
-        created_directories.append((workspace, workspace_stat.st_dev, workspace_stat.st_ino))
+
+        ext4_status = None
+        if ext4_enabled:
+            # From this point onward helper side effects may have happened.
+            # Never add this workspace to created_directories: ambiguous mount,
+            # loop, and journal state belongs to the privileged recovery path.
+            ext4_status = _prepare_ext4_workspace(config, workspace)
+            _verify_ext4_workspace_path(workspace, ext4_status)
+            if any(workspace.iterdir()):
+                raise ValueError("prepared ext4 workspace is not empty; preserving it for recovery")
+        else:
+            workspace.mkdir(parents=True, exist_ok=False)
+            workspace_stat = workspace.lstat()
+            created_directories.append((workspace, workspace_stat.st_dev, workspace_stat.st_ino))
+
         shutil.copytree(fixture, workspace, symlinks=True, dirs_exist_ok=True)
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
+            _inspect_ext4_workspace(workspace, ext4_status)
+
         before = manifest(workspace, config["protected_files"])
         write_json(artifacts / "manifest-before.json", before)
         shutil.copy2(plan, artifacts / "plan-before-run.md")
         shutil.copy2(args.config.resolve(), artifacts / "config.json")
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
+
         baseline = run_command(config, workspace)
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
+            _inspect_ext4_workspace(workspace, ext4_status)
         atomic_write(artifacts / "baseline.stdout.txt", baseline.stdout)
         after_baseline = manifest(workspace, config["protected_files"])
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
         baseline_changes = [
             name for name in sorted(set(before["files"]) | set(after_baseline["files"]))
             if before["files"].get(name) != after_baseline["files"].get(name)
         ]
-        write_json(artifacts / "baseline.json", {"command": config["command"],
-                    "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"],
-                    "timed_out": getattr(baseline, "timed_out", False)})
-        identity = {"profile": config["name"], "agent": args.agent, "model": args.model,
-                    "source_fixture": str(fixture), "config_sha256": config_hash,
-                    "workspace": str(workspace), "artifacts": str(artifacts)}
+        write_json(artifacts / "baseline.json", {
+            "command": config["command"],
+            "exit_code": baseline.returncode,
+            "expected_exit_code": config["expected_baseline_exit_code"],
+            "timed_out": getattr(baseline, "timed_out", False),
+        })
+
+        identity = {
+            "profile": config["name"],
+            "agent": args.agent,
+            "model": args.model,
+            "source_fixture": str(fixture),
+            "config_sha256": config_hash,
+            "workspace": str(workspace),
+            "artifacts": str(artifacts),
+        }
+        if ext4_enabled:
+            identity["workspace_ext4"] = ext4_status
         prepare_seal = prepared_evidence_hash(artifacts, identity)
-        write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
-                    **identity, "prepare_evidence_sha256": prepare_seal})
-        matched = [pattern for pattern in config["baseline_required_patterns"]
-                   if re.search(pattern, baseline.stdout, re.MULTILINE)]
-        print(f"Profile: {config['name']}\nWorkspace: {workspace}\nBaseline exit code: {baseline.returncode}")
-        if baseline_changes:
-            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
-            run.update({"status": "BLOCKED", "evidence_complete": False,
-                        "integrity_errors": ["Baseline command modified protected files: " + ", ".join(baseline_changes)]})
-            write_json(artifacts / "run.json", run)
-            print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
-            return 1
+
+        matched = [
+            pattern for pattern in config["baseline_required_patterns"]
+            if re.search(pattern, baseline.stdout, re.MULTILINE)
+        ]
         status_errors = baseline_status_errors(config, baseline.stdout)
         declared_tests = config["baseline_expected_failures"] + config["baseline_expected_passes"]
-        summary = re.search(r"(?m)^Ran (\d+) tests? in ", baseline.stdout)
+        summary = re.search(r"(?m)^Ran (\\d+) tests? in ", baseline.stdout)
         if not declared_tests:
             status_errors.append("profile must declare at least one expected baseline test outcome")
         if not summary or int(summary.group(1)) != len(declared_tests):
-            status_errors.append(f"baseline test count mismatch: expected {len(declared_tests)}, got {summary.group(1) if summary else 'missing'}")
-        if (getattr(baseline, "timed_out", False)
-                or baseline.returncode != config["expected_baseline_exit_code"]
-                or len(matched) != len(config["baseline_required_patterns"]) or status_errors):
-            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
-            run.update({"status": "BLOCKED", "evidence_complete": False,
-                        "integrity_errors": ["Baseline did not match its configured failure contract"
-                                             + (" (timeout)" if getattr(baseline, "timed_out", False) else "")]
-                                             + status_errors})
-            write_json(artifacts / "run.json", run)
+            status_errors.append(
+                f"baseline test count mismatch: expected {len(declared_tests)}, "
+                f"got {summary.group(1) if summary else 'missing'}"
+            )
+
+        baseline_failed = (
+            getattr(baseline, "timed_out", False)
+            or baseline.returncode != config["expected_baseline_exit_code"]
+            or len(matched) != len(config["baseline_required_patterns"])
+            or bool(status_errors)
+        )
+        run_record = {
+            "schema_version": 1,
+            "status": "BLOCKED" if baseline_changes or baseline_failed else "PREPARED",
+            **identity,
+            "prepare_evidence_sha256": prepare_seal,
+        }
+        if baseline_changes:
+            run_record.update({
+                "evidence_complete": False,
+                "integrity_errors": [
+                    "Baseline command modified protected files: " + ", ".join(baseline_changes)
+                ],
+            })
+        elif baseline_failed:
+            run_record.update({
+                "evidence_complete": False,
+                "integrity_errors": [
+                    "Baseline did not match its configured failure contract"
+                    + (" (timeout)" if getattr(baseline, "timed_out", False) else "")
+                ] + status_errors,
+            })
+
+        # Publish one terminal prepare decision only after every mount and
+        # baseline check has completed; PREPARED is never visible prematurely.
+        write_json(artifacts / "run.json", run_record)
+        print(
+            f"Profile: {config['name']}\\nWorkspace: {workspace}\\n"
+            f"Baseline exit code: {baseline.returncode}"
+        )
+        if baseline_changes:
+            print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
+            return 1
+        if baseline_failed:
             print("Baseline did not match its configured failure contract; do not start an agent run.", file=sys.stderr)
             for status_error in status_errors:
                 print("- " + status_error, file=sys.stderr)
             return 1
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
-        # A failed prepare has not handed control to an external agent. Remove
-        # only directories this invocation created and whose inode identity is
-        # still the one recorded immediately after mkdir. Never follow a
-        # replacement symlink or recursively delete an unrelated directory.
+        # A failed ordinary prepare may remove only directories created by this
+        # invocation. An ext4 workspace is never in this list: helper invocation
+        # may already have created a loop device, mount, or durable journal.
         cleanup_errors = []
         for directory, device, inode in reversed(created_directories):
             try:
                 current = directory.lstat()
-                if (stat.S_ISDIR(current.st_mode)
-                        and (current.st_dev, current.st_ino) == (device, inode)):
+                if (
+                    stat.S_ISDIR(current.st_mode)
+                    and (current.st_dev, current.st_ino) == (device, inode)
+                ):
                     shutil.rmtree(directory)
             except FileNotFoundError:
                 pass
