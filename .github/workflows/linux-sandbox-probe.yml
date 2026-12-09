@@ -980,7 +980,10 @@ jobs:
           set -e
           if [[ "$helper_status" -ne 0 ]]; then
             echo "::error::Privileged workspace helper invocation failed with exit $helper_status."
+            echo "Helper stderr:"
             cat "$RUNNER_TEMP/workspace-helper-prepare.stderr"
+            echo "Helper response (redacted protocol error only):"
+            cat "$RUNNER_TEMP/workspace-helper-prepare-response.json"
             exit "$helper_status"
           fi
 
