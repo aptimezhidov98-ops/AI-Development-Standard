@@ -1144,7 +1144,7 @@ jobs:
           raise SystemExit(1)
           PY
 
-          sudo -n install -d -o "$probe_user" -g "$probe_group" -m 0755 "$probe_root"
+          install -d -m 0755 "$probe_root"
           cat > "$probe_root/config.json" <<EOF
           {
             "schema_version": 1,
@@ -1167,7 +1167,8 @@ jobs:
           cat > "$probe_root/plan.md" <<'EOF'
           Gate D disposable privileged prepare smoke test. No external agent is launched.
           EOF
-          sudo -n chown "$probe_user:$probe_group" "$probe_root/config.json" "$probe_root/plan.md"
+          sudo -n chown "$probe_user:$probe_group" "$probe_root" "$probe_root/config.json" "$probe_root/plan.md"
+          sudo -n chmod 0755 "$probe_root"
           sudo -n chmod 0644 "$probe_root/config.json" "$probe_root/plan.md"
 
           echo "Generic Runner source commit: $(git rev-parse HEAD)"
