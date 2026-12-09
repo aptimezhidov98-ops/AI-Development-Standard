@@ -886,9 +886,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          # This workflow is restricted to trusted main-branch execution. The
-          # package is built from this exact checked-out commit and installed
-          # only on this disposable GitHub-hosted runner.
+          # This workflow is restricted to the repository owner on main or
+          # the exact diagnostic branch. The package is built from this exact
+          # checked-out commit and installed only on this disposable runner.
           echo "Trusted probe commit: $(git rev-parse HEAD)"
           package="$RUNNER_TEMP/ai-development-standard-workspace-helper.deb"
           python3 packaging/build_deb.py --output "$package"
