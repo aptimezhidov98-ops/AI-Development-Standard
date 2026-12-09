@@ -10,13 +10,13 @@
 - PR #13 — merged; merge commit `10961784b267232108526ac67d45c8104085fefb`.
 - PR #14 — merged; merge commit `b8b08023038c9a0d5d6884554dc262c89c4cabea`.
 - PR #15 — merged; merge commit и текущий `main` HEAD: `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62`.
-- PR #16 — открыт, Ready for review, не merged. Ветка `feat/generic-runner-ext4-config-contract`, base `main`, проверенный code/docs HEAD `707c0890761c55ba2d16a77eb653ee41caa33d3c`, отставание от main: 0. Слияние PR #16 отдельно не разрешено.
-- CI PR #16: run `48346218844`, **SUCCESS** на точном HEAD `707c089...`; оба задания прошли. Полный repository suite: 703 теста, 14 skipped, 0 failures; benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization checks прошли.
+- PR #16 — открыт, Ready for review, не merged. Ветка `feat/generic-runner-ext4-config-contract`, base `main`, проверенный code HEAD `199aa1aa425a8fcc1aaaca9bce6f1fc4df707f0b`, отставание от main: 0. Слияние PR #16 отдельно не разрешено.
+- CI PR #16: run `48347326558`, **SUCCESS** на точном HEAD `199aa1a...`; оба задания прошли. Полный repository suite: 704 теста, 14 skipped, 0 failures; benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization checks прошли.
 - CI на main после PR #15: run `48343124823`, **SUCCESS** на main HEAD `808fe5a...`.
 - Привилегированный Gate B: run `48336007703`, **SUCCESS**; все 21 рабочих шага завершились успешно на одноразовом Ubuntu 24.04 runner.
-- Graphify для PR #16 не дал ревью актуального HEAD: последнее состояние относилось к старому SHA `11d05a0e...`; pending update для более позднего SHA ещё не подтверждает review. Не считать Graphify Review завершённым.
+- Graphify review для PR #16 всё ещё относится к устаревшему SHA `11d05a0e...`; его замечание о неработающем validator относится к старой версии кода. Запрос обновления на HEAD `199aa1a...` ожидает обработки. Не считать Graphify Review завершённым.
 - Доступ к настройкам branch protection ранее возвращал HTTP 403; наличие защиты `main` не подтверждено.
-- После этого snapshot в PR #16 добавляется status-only документация; итоговый CI должен быть проверен на новом HEAD после её commit.
+- После этого snapshot в PR #16 добавляется status-only документация; итоговый CI нужно повторно проверить на новом HEAD после её commit.
 
 ## Подтверждённые завершённые этапы
 
@@ -33,27 +33,26 @@
 
 ### Gate C — конфигурационный контракт Generic Runner
 
-PR #16: [Define ext4 workspace configuration contract](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/16).
+PR #16: [Add ext4 workspace configuration contract and fail-closed guard](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/16).
 
 - `sandbox.workspace_image_bytes` и `sandbox.workspace_inode_limit` принимаются только вместе.
 - Оба значения должны быть exact integers (bool отклоняется); диапазоны совпадают с протоколом helper: image 16 MiB–16 GiB, inode limit 128–1,000,000.
 - Для этих настроек обязательно `sandbox.mode: required`; платформа должна быть Linux.
 - Если оба ключа отсутствуют, существующее поведение Generic Runner не меняется.
-- До Gate D `prepare` намеренно отклоняет ext4-настройки до создания workspace/artifacts. Это предотвращает fallback на обычную директорию, пока настоящий ext4 lifecycle ещё не подключён.
-- Поставляемые профили не менялись; ext4 quotas не включены.
+- Общий guard блокирует неподдерживаемые ext4-настройки и в `prepare`, и в `finalize`: prepare не создаёт workspace/artifacts; finalize не переходит к acceptance и не изменяет evidence.
 - Лимиты локально заданы в runner, чтобы не нарушать Python `-I` import isolation; отдельный тест сверяет их с privileged helper protocol constants.
-- Руководство и implementation plan обновлены.
+- Руководство и implementation plan обновлены; shipped profiles не менялись, ext4 quotas не включены.
 
 ### Проверки PR #16
 
-- Run `48344750065` — намеренный RED до реализации: новые контрактные тесты обнаружили отсутствующие проверки (12 failures, 2 errors); Windows job прошёл.
-- Run `48345155664` — обнаружил регрессию промежуточного исправления: импорт helper-модуля ломал запуск runner с Python `-I`. Корневая причина устранена; импорт удалён.
-- Run `48345600749` был отменён после продвижения ветки и не используется как доказательство.
-- Run `48346218844` — **SUCCESS** на проверенном HEAD `707c089...`; все шаги Validate standard прошли.
+- Run `48344750065` — намеренный RED до реализации: новые контрактные тесты обнаружили отсутствующие проверки (12 failures, 2 errors).
+- Run `48345155664` — обнаружил регрессию промежуточного исправления: импорт helper-модуля ломал запуск runner с Python `-I`; корневая причина устранена.
+- Run `48346976373` — новый тест обнаружил отсутствие fail-closed guard в `finalize` (1 failure); guard добавлен в общий pre-finalization path.
+- Run `48347326558` — **SUCCESS** на HEAD `199aa1a...`; 704 теста, 14 skipped, все CI jobs прошли.
 
 ## Незавершённое и следующий шаг
 
-1. Проверить итоговый diff PR #16 и статус Graphify; stale review не засчитывать.
+1. Проверить итоговый diff PR #16 и дождаться актуального Graphify review либо зафиксировать, что он не завершился на текущем HEAD.
 2. Запросить отдельное разрешение владельца на merge PR #16. Не объединять его без такого разрешения.
 3. После merge перейти к Gate D — интеграции ext4 lifecycle в Generic Runner `prepare`: trusted helper invocation, exact journal/mount identity verification, безопасное заполнение mounted filesystem и fail-closed обработка ошибок.
 4. Затем отдельно спроектировать и реализовать Gate E — normal finalization/recovery ordering. Не считать Gate D достаточным для включения workspace quota.
