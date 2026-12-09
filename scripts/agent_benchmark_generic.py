@@ -312,8 +312,17 @@ def _validate_workspace_helper_response(
         "journal_schema_version", "run_id", "state", "journal_revision",
         "workspace", "mount", "watchdog", "ready", "verification",
     }
+    if operation == "prepare":
+        status_fields.add("prepare_reused")
     if set(status) != status_fields:
         raise ValueError("workspace helper status fields are invalid")
+    if operation == "prepare":
+        if type(status["prepare_reused"]) is not bool:
+            raise ValueError("workspace helper reuse marker is invalid")
+        if status["prepare_reused"] is True:
+            raise ValueError(
+                "workspace is already prepared; choose a new run ID or recover it before retrying"
+            )
     if (
         type(status["journal_schema_version"]) is not int
         or status["journal_schema_version"] != 8
@@ -331,13 +340,10 @@ def _validate_workspace_helper_response(
         "path", "parent_device", "parent_inode", "target_device", "target_inode",
     }
     root_identity_fields = {"mount_root_device", "mount_root_inode"}
-    allowed_workspace_fields = {frozenset(base_workspace_fields)}
-    if operation == "prepare":
-        allowed_workspace_fields.add(frozenset(base_workspace_fields | root_identity_fields))
-    if (
-        type(workspace_status) is not dict
-        or frozenset(workspace_status) not in allowed_workspace_fields
-    ):
+    expected_workspace_fields = base_workspace_fields | (
+        root_identity_fields if operation == "prepare" else set()
+    )
+    if type(workspace_status) is not dict or set(workspace_status) != expected_workspace_fields:
         raise ValueError("workspace helper workspace identity is invalid")
     if (
         workspace_status["path"] != str(workspace)
@@ -348,7 +354,7 @@ def _validate_workspace_helper_response(
     for key in ("parent_device", "parent_inode", "target_device", "target_inode"):
         if type(workspace_status[key]) is not int or workspace_status[key] < 0:
             raise ValueError("workspace helper workspace identity is incomplete")
-    if operation == "prepare" and root_identity_fields.issubset(workspace_status):
+    if operation == "prepare":
         for key in ("mount_root_device", "mount_root_inode"):
             if type(workspace_status[key]) is not int or workspace_status[key] < 0:
                 raise ValueError("workspace helper mount-root identity is incomplete")
@@ -474,16 +480,10 @@ def _prepare_ext4_workspace(config: dict, workspace: Path) -> dict:
     prepared = _validate_workspace_helper_response(
         prepared_response, "prepare", run_id, workspace
     )
-    if {"mount_root_device", "mount_root_inode"}.issubset(prepared["workspace"]):
-        root_identity = {
-            "mount_root_device": prepared["workspace"]["mount_root_device"],
-            "mount_root_inode": prepared["workspace"]["mount_root_inode"],
-        }
-    else:
-        # A retry of an already-ready prepare is intentionally idempotent:
-        # the helper returns inspect's redacted status without root inode data.
-        # Capture the visible inode, then perform the independent inspect below.
-        root_identity = _derive_ext4_workspace_root_identity(workspace, prepared["mount"], prepared["workspace"])
+    root_identity = {
+        "mount_root_device": prepared["workspace"]["mount_root_device"],
+        "mount_root_inode": prepared["workspace"]["mount_root_inode"],
+    }
     inspected_response = _invoke_workspace_helper({
         "protocol_version": 1,
         "operation": "inspect",
