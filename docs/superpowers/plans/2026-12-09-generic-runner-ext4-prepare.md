@@ -89,8 +89,8 @@
 ## Verified checkpoint (2026-12-09)
 
 - PR #16 is merged as `0a56b1a75badf09395db35302cd4726d61c5381a`; main CI run `48352498278` passed.
-- PR #17 current HEAD: `70c9af63695af64d78b98d67ffb9aa98fa38f96b`.
-- Full CI run `48364351889` passed on that exact HEAD: 729 repository tests, 14 skipped; both jobs successful.
+- PR #17 current HEAD: `916efc268c9e11bc2e83db0b3832bff6ccfd8ed2`.
+- Full CI run `48365813189` passed on that exact HEAD: 729 repository tests, 14 skipped; both jobs successful.
 - The full PR diff was reviewed. PR #17 remains Draft and unmerged pending explicit owner approval.
 - Disposable privileged acceptance has not been dispatched. It must run manually on `main` after merge and separate owner confirmation.
 - Permanent ext4 quotas remain disabled; shipped profiles remain unchanged.
