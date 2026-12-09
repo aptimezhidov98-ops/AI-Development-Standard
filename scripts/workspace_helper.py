@@ -303,6 +303,8 @@ def _validate_public_status(status: object) -> dict:
             type(value) is not dict or not set(value).issubset(allowed)
         ):
             raise ValueError("operation handler returned an unsafe nested status shape")
+    if "prepare_reused" in status and type(status["prepare_reused"]) is not bool:
+        raise ValueError("operation handler returned an invalid prepare reuse marker")
     try:
         json.dumps(status, ensure_ascii=True, allow_nan=False)
     except (TypeError, ValueError) as error:
