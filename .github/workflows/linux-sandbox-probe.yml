@@ -967,10 +967,22 @@ jobs:
           }, sys.stdout, separators=(",", ":"))
           PY
 
+          echo "Probe account identity: $(id "$probe_user")"
+          sudo -n -l -U "$probe_user" || true
+
+          set +e
           sudo -n /usr/sbin/runuser -u "$probe_user" -- \
             /usr/bin/sudo -n /usr/bin/python3 -I -B "$entrypoint" \
             < "$RUNNER_TEMP/workspace-helper-prepare-request.json" \
-            > "$RUNNER_TEMP/workspace-helper-prepare-response.json"
+            > "$RUNNER_TEMP/workspace-helper-prepare-response.json" \
+            2> "$RUNNER_TEMP/workspace-helper-prepare.stderr"
+          helper_status=$?
+          set -e
+          if [[ "$helper_status" -ne 0 ]]; then
+            echo "::error::Privileged workspace helper invocation failed with exit $helper_status."
+            cat "$RUNNER_TEMP/workspace-helper-prepare.stderr"
+            exit "$helper_status"
+          fi
 
           python3 - "$RUNNER_TEMP/workspace-helper-prepare-response.json" "$run_id" <<'PY'
           import json
