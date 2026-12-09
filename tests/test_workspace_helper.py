@@ -137,7 +137,7 @@ class WorkspaceHelperMountpointTests(unittest.TestCase):
                 )
             ),
         )
-        expected = {"ready": True, "state": "lease_armed"}
+        expected = {"ready": True, "state": "lease_armed", "prepare_reused": True}
         with (
             mock.patch.object(helper, "derive_storage_paths", return_value=paths),
             mock.patch.object(helper, "_verify_storage_layout"),
