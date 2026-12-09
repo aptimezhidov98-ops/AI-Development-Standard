@@ -30,6 +30,23 @@ class Ext4WorkspaceConfigContractTests(unittest.TestCase):
             "workspace_inode_limit": inode_limit,
         }
 
+    def test_runner_ext4_limits_match_privileged_helper_protocol(self):
+        from scripts import agent_benchmark_generic as runner
+
+        self.assertEqual(
+            getattr(runner, "_EXT4_WORKSPACE_LIMITS", None),
+            {
+                "workspace_image_bytes": (
+                    MIN_WORKSPACE_IMAGE_BYTES,
+                    MAX_WORKSPACE_IMAGE_BYTES,
+                ),
+                "workspace_inode_limit": (
+                    MIN_WORKSPACE_INODE_LIMIT,
+                    MAX_WORKSPACE_INODE_LIMIT,
+                ),
+            },
+        )
+
     def test_absent_ext4_settings_preserve_existing_sandbox_defaults(self):
         required, cgroup_mode, limits = _validate_sandbox_settings({"mode": "required"})
 
