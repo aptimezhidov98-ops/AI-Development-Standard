@@ -175,6 +175,7 @@ class WorkspaceHelperMountpointTests(unittest.TestCase):
             "state": "lease_armed",
             "journal": journal,
             "mount_observation": mount,
+            "created_by_this_call": True,
         }
         session = SimpleNamespace(read=lambda: journal)
 
@@ -216,6 +217,48 @@ class WorkspaceHelperMountpointTests(unittest.TestCase):
             )
 
         self.assertIs(result["prepare_reused"], False)
+
+    def test_prepare_marks_a_controller_resume_as_reused_without_reownership(self):
+        paths = helper.derive_storage_paths("run-1")
+        controller_result = {
+            "state": "lease_armed",
+            "created_by_this_call": False,
+        }
+        inspected = {"ready": True, "state": "lease_armed", "workspace": {"path": str(paths["workspace"])}}
+        modules = SimpleNamespace(
+            diagnostic_stage=None,
+            workspace_helper=SimpleNamespace(
+                read_journal=mock.Mock(side_effect=FileNotFoundError),
+            ),
+            controller=SimpleNamespace(
+                prepare_ext4_workspace=mock.Mock(return_value=controller_result)
+            ),
+        )
+        with (
+            mock.patch.object(helper, "derive_storage_paths", return_value=paths),
+            mock.patch.object(helper, "_verify_storage_layout"),
+            mock.patch.object(helper, "_ensure_workspace_mountpoint"),
+            mock.patch.object(helper, "_inspect_operation", return_value=inspected),
+            mock.patch.object(
+                helper, "_set_workspace_root_owner",
+                side_effect=AssertionError("a reused workspace must not be re-owned"),
+            ),
+            mock.patch.object(
+                helper, "_write_public_status",
+                side_effect=AssertionError("a reused workspace must not republish prepare status"),
+            ),
+        ):
+            result = helper._prepare_operation(
+                {
+                    "run_id": "run-1",
+                    "workspace_image_bytes": 64 * 1024 * 1024,
+                    "workspace_inode_limit": 1024,
+                },
+                {"uid": 1001, "gid": 1002, "username": "runner"},
+                modules,
+            )
+
+        self.assertIs(result["prepare_reused"], True)
 
 
 class WorkspaceHelperTrustedInstallTests(unittest.TestCase):
