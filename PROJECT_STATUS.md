@@ -10,13 +10,13 @@
 - PR #13 — merged; merge commit `10961784b267232108526ac67d45c8104085fefb`.
 - PR #14 — merged; merge commit `b8b08023038c9a0d5d6884554dc262c89c4cabea`.
 - PR #15 — merged; merge commit и текущий `main` HEAD: `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62`.
-- PR #16 — открыт, Ready for review, не merged. Ветка `feat/generic-runner-ext4-config-contract`, base `main`, проверенный code HEAD `199aa1aa425a8fcc1aaaca9bce6f1fc4df707f0b`, последний docs HEAD `64520a52849af7048096755330ad07838f780913`, отставание от main: 0. Слияние PR #16 отдельно не разрешено.
-- CI PR #16: run `48347798376`, **SUCCESS** на точном docs HEAD `64520a5...`; оба задания прошли. Полный repository suite: 704 теста, 14 skipped, 0 failures; benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization checks прошли. Предыдущий code-head run `48347326558` также прошёл на `199aa1a...`.
+- PR #16 — открыт, Ready for review, не merged. Ветка `feat/generic-runner-ext4-config-contract`, base `main`, проверенный code HEAD `199aa1aa425a8fcc1aaaca9bce6f1fc4df707f0b`, последний проверенный docs HEAD `c26e55a32f2c43a24d6cf6bf18b323fbce6e3181`, отставание от main: 0. Слияние PR #16 отдельно не разрешено.
+- CI PR #16: run `48348112308`, **SUCCESS** на точном docs HEAD `c26e55a...`; оба задания прошли. Полный repository suite: 704 теста, 14 skipped, 0 failures; benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization checks прошли. Предыдущий docs-head run `48347798376` также прошёл на `64520a5...`.
 - CI на main после PR #15: run `48343124823`, **SUCCESS** на main HEAD `808fe5a...`.
 - Привилегированный Gate B: run `48336007703`, **SUCCESS**; все 21 рабочих шага завершились успешно на одноразовом Ubuntu 24.04 runner.
 - Graphify review для PR #16 всё ещё относится к устаревшему SHA `11d05a0e...`; его замечание о неработающем validator относится к старой версии кода. Запрос обновления на HEAD `199aa1a...` ожидает обработки. Не считать Graphify Review завершённым.
 - Доступ к настройкам branch protection ранее возвращал HTTP 403; наличие защиты `main` не подтверждено.
-- Status/plan documentation обновлены после code checkpoint; итоговый CI повторно прошёл на docs HEAD `64520a5...`.
+- Status/plan documentation обновлены после code checkpoint; итоговый CI повторно прошёл на docs HEAD `c26e55a...`.
 
 ## Подтверждённые завершённые этапы
 
@@ -48,7 +48,7 @@ PR #16: [Add ext4 workspace configuration contract and fail-closed guard](https:
 - Run `48344750065` — намеренный RED до реализации: новые контрактные тесты обнаружили отсутствующие проверки (12 failures, 2 errors).
 - Run `48345155664` — обнаружил регрессию промежуточного исправления: импорт helper-модуля ломал запуск runner с Python `-I`; корневая причина устранена.
 - Run `48346976373` — новый тест обнаружил отсутствие fail-closed guard в `finalize` (1 failure); guard добавлен в общий pre-finalization path.
-- Run `48347326558` — **SUCCESS** на code HEAD `199aa1a...`; 704 теста, 14 skipped. Run `48347798376` — **SUCCESS** на последнем docs HEAD `64520a5...`; оба CI jobs прошли.
+- Run `48347326558` — **SUCCESS** на code HEAD `199aa1a...`; 704 теста, 14 skipped. Run `48347798376` — **SUCCESS** на docs HEAD `64520a5...`; run `48348112308` — **SUCCESS** на последнем docs HEAD `c26e55a...`, оба CI jobs прошли.
 
 ## Незавершённое и следующий шаг
 
