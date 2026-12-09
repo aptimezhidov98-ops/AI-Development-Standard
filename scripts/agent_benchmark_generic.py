@@ -230,7 +230,11 @@ def _reject_unintegrated_ext4_workspace_settings(config: dict) -> None:
 
 def _invoke_workspace_helper(request: dict) -> dict:
     """Invoke only the installed, root-owned helper through its exact sudo rule."""
-    if type(request) is not dict or request.get("protocol_version") != 1:
+    if (
+        type(request) is not dict
+        or type(request.get("protocol_version")) is not int
+        or request["protocol_version"] != 1
+    ):
         raise ValueError("workspace helper request is invalid")
     operation = request.get("operation")
     expected_fields = (
@@ -366,13 +370,20 @@ def _validate_workspace_helper_response(
     }
     if type(mount) is not dict or set(mount) != mount_fields:
         raise ValueError("workspace helper mount identity is invalid")
+    source_match = (
+        re.fullmatch(r"/dev/loop([0-9]+)", mount["source"])
+        if type(mount["source"]) is str else None
+    )
     if (
         type(mount["generation"]) is not int or mount["generation"] != 1
         or type(mount["mount_id"]) is not str or not mount["mount_id"].isdecimal()
         or mount["filesystem"] != "ext4"
-        or type(mount["source"]) is not str or not mount["source"]
+        or source_match is None
+        or type(mount["major"]) is not int or mount["major"] != 7
+        or type(mount["minor"]) is not int
+        or mount["minor"] != int(source_match.group(1))
     ):
-        raise ValueError("workspace helper mount is not the expected first ext4 generation")
+        raise ValueError("workspace helper mount is not the expected first ext4 loop-device generation")
     for key in ("major", "minor", "mount_namespace_device", "mount_namespace_inode"):
         if type(mount[key]) is not int or mount[key] < 0:
             raise ValueError("workspace helper live mount identity is incomplete")
@@ -429,7 +440,7 @@ def _verify_ext4_workspace_parent(workspace: Path, workspace_status: dict) -> No
 def _derive_ext4_workspace_root_identity(
     workspace: Path, mount: dict, workspace_status: dict
 ) -> dict:
-    """Capture the visible mount-root inode for idempotent helper prepare retries."""
+    """Capture the visible mount-root inode and verify its journaled parent."""
     _verify_ext4_workspace_parent(workspace, workspace_status)
     try:
         entry = workspace.lstat()
@@ -1263,7 +1274,7 @@ def prepare(args: argparse.Namespace) -> int:
         workspace = external_dir(args.workspace, "workspace")
         artifacts = external_dir(args.artifacts, "artifacts")
         plan = args.plan_file.expanduser().resolve(strict=True)
-        if not plan.is_file() or artifacts.exists() or (workspace.exists() and not ext4_enabled):
+        if not plan.is_file() or workspace.exists() or artifacts.exists():
             raise ValueError("plan must exist and workspace/artifacts must not already exist")
         if ext4_enabled and (
             workspace.parent != _EXT4_WORKSPACE_ROOT
@@ -1388,8 +1399,12 @@ def prepare(args: argparse.Namespace) -> int:
                 ] + status_errors,
             })
 
-        # Publish one terminal prepare decision only after every mount and
-        # baseline check has completed; PREPARED is never visible prematurely.
+        # Make the final live helper observation immediately before publishing
+        # the terminal prepare decision. PREPARED is never visible if the lease
+        # expired or the mount identity changed during evidence construction.
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
+            _inspect_ext4_workspace(workspace, ext4_status)
         write_json(artifacts / "run.json", run_record)
         print(
             f"Profile: {config['name']}\nWorkspace: {workspace}\n"
