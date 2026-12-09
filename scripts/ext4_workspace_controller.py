@@ -356,6 +356,7 @@ def prepare_ext4_workspace(
 
     recovered_attachment = None
     watchdog_arguments = (str(script), "--state-dir", str(state_dir))
+    created_by_this_call = False
 
     if existing is not None and existing.get("state") in _WATCHDOG_RECOVERY_STATES:
         recovery = recover_interrupted_watchdog_expiry(
@@ -479,6 +480,7 @@ def prepare_ext4_workspace(
             "journal": final_journal,
             "lease_observation": lease_result["observation"],
             "mount_observation": mount_verification["mount"],
+            "created_by_this_call": created_by_this_call,
         }
 
     def resume_known_journal(record):
@@ -544,6 +546,7 @@ def prepare_ext4_workspace(
             initial = helper.create_initial_workspace_journal(
                 state_dir, run_id, workspace, image, byte_limit, inode_limit
             )
+            created_by_this_call = True
         except (FileExistsError, ValueError):
             # Recheck after a concurrent creator may have won the initial
             # journal race. Never reinterpret the constructor error without
@@ -553,9 +556,11 @@ def prepare_ext4_workspace(
             except FileNotFoundError:
                 raise
             initial = resume_known_journal(concurrent)
+            created_by_this_call = False
     else:
         mark("controller_resume_existing_journal")
         initial = resume_known_journal(existing)
+        created_by_this_call = False
 
     if initial.get("schema_version") != 8:
         raise RuntimeError("initial schema-v8 journal was not durably verified")
