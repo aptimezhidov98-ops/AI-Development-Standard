@@ -1066,7 +1066,7 @@ jobs:
             --ro-bind /lib64 /lib64 \
             --proc /proc \
             --dev /dev \
-            --size 64M \
+            --size 67108864 \
             --tmpfs /tmp \
             --tmpfs /usr/libexec/ai-development-standard \
             --tmpfs /usr/lib/ai-development-standard \
