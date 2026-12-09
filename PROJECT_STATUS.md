@@ -13,8 +13,8 @@
 - PR #16 — merged; merge commit и текущий `main` HEAD: `0a56b1a75badf09395db35302cd4726d61c5381a`.
 - CI после merge PR #16: run `48352498278`, **SUCCESS** на точном merge commit; Linux validation и Windows finalization checks прошли. Полный suite: 704 теста, 14 skipped.
 - Привилегированный Gate B: run `48336007703`, **SUCCESS**; все 21 рабочих шага завершились успешно на одноразовом Ubuntu runner.
-- PR #17 — Draft, open, не merged: [Integrate ext4 workspace preparation into Generic Runner](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/17). Ветка `feat/generic-runner-ext4-prepare`; последний документированный HEAD до обновления status-файла: `56288d076c661708f52205bab1b67e160e4dfe2f`.
-- Последняя завершённая CI-проверка PR #17: run `48360157114`, **SUCCESS** на code HEAD `863073fbc006630db4b68ff44e6573da0af63ac2`; 724 теста, 14 skipped, оба задания прошли. Более поздние docs commits требуют повторного CI на актуальном HEAD.
+- PR #17 — Draft, open, не merged: [Integrate ext4 workspace preparation into Generic Runner](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/17). Ветка `feat/generic-runner-ext4-prepare`; текущий HEAD: `70c9af63695af64d78b98d67ffb9aa98fa38f96b`.
+- Последняя завершённая CI-проверка PR #17: run `48364351889`, **SUCCESS** на точном текущем HEAD `70c9af63695af64d78b98d67ffb9aa98fa38f96b`; полный набор: 729 тестов, 14 skipped, оба CI jobs прошли. Включены документация, Python compilation, installer/benchmark checks, consumer acceptance/unit tests и Windows finalization checks.
 - Privileged Generic Runner Gate D acceptance ещё не запускался. Его разрешено запускать только вручную на `main` с явным owner confirmation; workflow не запускается из PR-controlled кода.
 - Постоянные ext4 quotas не включались; shipped profiles не менялись.
 
@@ -50,14 +50,14 @@
 - Проверки повторяются после fixture copy и baseline; redacted `workspace_ext4` включён в prepared-evidence identity/hash; run token не раскрывается.
 - Если helper invocation мог создать mount/loop/journal, runner сохраняет workspace и journal. Удалять разрешено только собственные artifacts; runner не выполняет unmount/detach/recursive ext4 cleanup.
 - `finalize` остаётся fail closed до Gate E.
-- Unit/repository CI прошёл на code HEAD `863073f...`: 724 теста, 14 skipped. Актуальный PR HEAD после документации должен получить повторный полный CI.
+- Unit/repository CI run `48364351889` прошёл на точном PR HEAD `70c9af6...`: 729 тестов, 14 skipped, оба jobs успешны.
 - Остаётся обязательная disposable privileged acceptance на `main`. До неё Gate D не объявляется завершённым.
 
 ## Незавершённое и следующий шаг
 
-1. Завершить документацию и подготовить manual-only Gate D acceptance в `.github/workflows/linux-sandbox-probe.yml`; не запускать workflow автоматически и не запускать его из PR branch.
-2. Проверить полный diff PR #17, повторно выполнить focused и полный CI на точном финальном HEAD.
-3. Запросить отдельное разрешение на перевод PR #17 из Draft и merge. Не объединять PR #17 без такого разрешения.
+1. Документация и manual-only Gate D acceptance step подготовлены в `.github/workflows/linux-sandbox-probe.yml`; workflow не запускался и не запускается из PR branch.
+2. Полный diff PR #17 просмотрен; CI run `48364351889` подтвердил точный HEAD `70c9af6...` (729 тестов, 14 skipped).
+3. PR #17 остаётся Draft и не объединён. Требуется отдельное разрешение владельца на перевод PR #17 из Draft и merge.
 4. После merge запросить отдельное подтверждение для privileged Gate D acceptance на `main`; проверить, что Generic Runner prepare проходит через установленный helper и candidate UID/GID 65534 может записывать в ext4 workspace.
 5. Затем отдельно спроектировать Gate E — normal finalization/recovery ordering; Gate F — полный privileged acceptance и финальная проверка CI на новом main HEAD.
 
