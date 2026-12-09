@@ -157,9 +157,17 @@ By default, these are per-process/per-file/per-sandbox-UID ceilings. To require 
 
 The limits can be adjusted per profile within validated bounds: `memory_bytes` is 64 MiB-8 GiB, `processes` is 16-1024, and `cpu_quota_percent` is 1-800. `cpu_quota_percent` is used only when `cgroup_mode` is `required`; 100% means one CPU. `cgroup_mode` defaults to `disabled`; when set to `required`, absence of the privileged systemd tools or inability to verify cleanup causes a hard failure. For example:
 
-#### Ext4-backed workspace limits — reserved contract, not yet enabled
+#### Ext4-backed workspace — Gate D prepare integration (PR #17)
 
-The planned ext4 workspace configuration uses both `sandbox.workspace_image_bytes` (16 MiB–16 GiB) and `sandbox.workspace_inode_limit` (128–1,000,000). Both must be exact JSON integers (booleans are rejected), must be supplied together, and require `sandbox.mode: required` on Linux. If either setting is supplied, both `prepare` and `finalize` deliberately fail closed before workspace creation or evidence/acceptance processing until the ext4 prepare/finalize lifecycle is integrated. Do not add these settings to shipped profiles yet. Their validation does not mean a workspace quota is active; no ext4 workspace quota is enabled.
+The ext4 configuration requires both `sandbox.workspace_image_bytes` (16 MiB–16 GiB) and `sandbox.workspace_inode_limit` (128–1,000,000). Both are exact JSON integers (booleans are rejected), must be supplied together, and require `sandbox.mode: required` on Linux. The image size bounds the workspace filesystem capacity; the inode setting fixes the filesystem inode count at format time. Neither setting enables user or project quota accounting.
+
+Gate D's Generic Runner `prepare` integration is implemented in Draft PR #17 and is awaiting review and privileged acceptance. For ext4 profiles, `--workspace` must be a canonical path of the form `/var/lib/ai-development-standard/workspaces/<run_id>`; the final component is validated against the helper's run-ID grammar. Use a new run ID for each run. The runner invokes only the installed root-owned helper through the fixed non-interactive sudo command; it never executes checkout-controlled Python as root.
+
+The runner requires a fresh helper prepare response (`prepare_reused: false`), then independently calls read-only `inspect`. It verifies schema-v8 journal state `lease_armed`, mount generation 1, ext4 mount identity, watchdog readiness, the journaled parent-directory identity, and the visible mount-root device/inode. It repeats live checks after fixture copy and baseline execution. The redacted `workspace_ext4` identity is included in the prepared-evidence hash; the run token remains in the root-owned journal.
+
+A reused or concurrently prepared run ID is rejected so two runner invocations cannot populate the same workspace. If helper invocation or a later check fails, the runner preserves the ext4 workspace and journal for the trusted recovery path; it may remove only runner-owned artifacts. It does not unmount, detach, or recursively delete ext4 resources.
+
+**Gate D is not yet complete:** the disposable privileged acceptance must still exercise Generic Runner prepare through the installed package on `main`. Normal ext4 finalization/recovery remains fail closed until Gate E. Do not add ext4 settings to shipped profiles. Permanent ext4 quotas remain disabled and are not part of this integration.
 
 ```json
 {
