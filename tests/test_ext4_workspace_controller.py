@@ -250,6 +250,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
     def test_completes_prepare_in_intent_first_order_without_launching_agent(self):
         result = self.prepare()
         self.assertEqual(result["state"], "lease_armed")
+        self.assertIs(result["created_by_this_call"], True)
         self.assertEqual(
             self.h.calls,
             ["journal", "create_image", "image_created", "filesystem_format_intent",
@@ -264,6 +265,23 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
             3600,
         ))
         self.assertNotIn("launch_agent", self.h.calls)
+
+    def test_concurrent_initial_journal_winner_is_reported_as_reused_prepare(self):
+        def concurrent_creator(*args, **kwargs):
+            self.h.create_journal(*args, **kwargs)
+            raise FileExistsError("another prepare invocation created the journal")
+
+        with mock.patch.object(
+            controller.helper,
+            "create_initial_workspace_journal",
+            side_effect=concurrent_creator,
+        ):
+            result = self.prepare()
+
+        self.assertEqual(result["state"], "lease_armed")
+        self.assertIs(result["created_by_this_call"], False)
+        self.assertIn("resume_image", self.h.calls)
+        self.assertNotIn("create_image", self.h.calls)
 
     def test_mount_intent_uses_exact_namespace_recovery_before_arming_lease(self):
         self.h.state = "mount_intent"
@@ -347,6 +365,7 @@ class Ext4WorkspaceControllerTests(unittest.TestCase):
         ):
             result = self.prepare()
         self.assertEqual(result["state"], "lease_armed")
+        self.assertIs(result["created_by_this_call"], False)
         self.assertEqual(self.h.calls, ["verify_mount", "inspect_lease"])
         self.assertEqual(self.h.journal(), before)
         self.assertNotIn("arm_lease", self.h.calls)
