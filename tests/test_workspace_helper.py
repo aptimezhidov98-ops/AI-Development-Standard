@@ -158,6 +158,65 @@ class WorkspaceHelperMountpointTests(unittest.TestCase):
             )
         self.assertEqual(result, expected)
 
+    def test_prepare_marks_a_new_workspace_as_not_reused(self):
+        paths = helper.derive_storage_paths("run-1")
+        journal = {"state": "lease_armed", "run_id": "run-1"}
+        mount = {
+            "mount_id": "42", "filesystem": "ext4", "source": "/dev/loop7",
+            "major": 7, "minor": 7,
+            "mount_namespace_device": 4, "mount_namespace_inode": 99,
+        }
+        lease = {
+            "timer": {"active_state": "active"},
+            "service": {"active_state": "inactive"},
+            "pending_jobs": [],
+        }
+        controller_result = {
+            "state": "lease_armed",
+            "journal": journal,
+            "mount_observation": mount,
+        }
+        session = SimpleNamespace(read=lambda: journal)
+
+        @contextmanager
+        def lifecycle_session(state_dir, run_id):
+            yield session
+
+        modules = SimpleNamespace(
+            diagnostic_stage=None,
+            workspace_helper=SimpleNamespace(
+                read_journal=mock.Mock(side_effect=FileNotFoundError),
+                lifecycle_session=lifecycle_session,
+            ),
+            controller=SimpleNamespace(
+                prepare_ext4_workspace=mock.Mock(return_value=controller_result)
+            ),
+        )
+        public_status = {"ready": True, "workspace": {}}
+        with (
+            mock.patch.object(helper, "derive_storage_paths", return_value=paths),
+            mock.patch.object(helper, "_verify_storage_layout"),
+            mock.patch.object(helper, "_ensure_workspace_mountpoint"),
+            mock.patch.object(helper, "_observe_ready_run", return_value=(mount, lease)),
+            mock.patch.object(
+                helper, "_set_workspace_root_owner",
+                return_value={"mount_root_device": 1793, "mount_root_inode": 99},
+            ),
+            mock.patch.object(helper, "redact_status", return_value=public_status),
+            mock.patch.object(helper, "_write_public_status"),
+        ):
+            result = helper._prepare_operation(
+                {
+                    "run_id": "run-1",
+                    "workspace_image_bytes": 64 * 1024 * 1024,
+                    "workspace_inode_limit": 1024,
+                },
+                {"uid": 1001, "gid": 1002, "username": "runner"},
+                modules,
+            )
+
+        self.assertIs(result["prepare_reused"], False)
+
 
 class WorkspaceHelperTrustedInstallTests(unittest.TestCase):
     def make_install_tree(self, root):
