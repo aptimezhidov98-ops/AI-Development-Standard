@@ -19,7 +19,7 @@
 - Only `prepare` and read-only `inspect` are available in protocol v1.
 - No caller-controlled paths, commands, executable names, environment maps, cleanup targets, or module names.
 - Root execution may use only root-owned, non-group/world-writable installed code and fixed absolute paths.
-- Sudo authorization is restricted to the exact isolated interpreter/helper invocation with no extra arguments; runner uses `sudo -n`.
+- Sudo authorization uses an anchored POSIX ERE to restrict the interpreter argument string to the exact isolated helper invocation; runner uses `sudo -n`.
 - Never return a run token, full journal, credentials, or raw traceback.
 - Ambiguous failures preserve journal and recoverable resources; never run generic recursive cleanup.
 - Existing runs/profiles without ext4 limits retain their current behavior.
@@ -151,3 +151,23 @@
 
 **Task 5 verification status:** The trusted live-probe steps are authored and the workflow definition passes PR validation, but no root-required live probe has been executed. The PR remains Draft; do not integrate ext4 into Generic Runner until the owner manually dispatches the workflow on `main` and the live gate passes.
 
+
+
+## Gate B live-probe follow-up — 2026-12-08
+
+- [x] Confirmed the owner-triggered run executed on `main` at `10961784b267232108526ac67d45c8104085fefb`.
+- [x] Confirmed the complete unit-test suite and live sandbox/systemd/ext4/watchdog checks passed before the installed-helper probe.
+- [x] Located the failure: the sudoers example used the special `""` no-arguments marker, while the helper is invoked with fixed Python arguments `-I -B` and its fixed script path. The syntax passed `visudo`, but sudo authorization did not match the real invocation.
+- [x] Corrected the sudoers rule to pin the exact fixed interpreter arguments and helper path; updated package test and installation documentation.
+- [ ] Run focused package tests and full validation CI on the fix branch.
+- [ ] Re-run owner-confirmed privileged Gate B on the merged `main` commit; do not mark Gate B complete before the installed-helper and candidate-boundary checks pass.
+- [x] No ext4 workspace quotas were enabled or added.
+
+
+### Gate B sudoers correction follow-up
+
+- [x] Confirmed Graphify P1: omitting the sudoers argument pattern permits arbitrary Python options such as `-c`.
+- [x] Confirmed the original `""` marker means no arguments and does not match the fixed Python flags/helper invocation.
+- [x] Replaced the ambiguous rule with an anchored sudo 1.9.10+ POSIX ERE that matches only `-I -B /usr/libexec/ai-development-standard/workspace_helper.py`.
+- [x] Updated the package test and installation guide to assert/document the anchored exact argument pattern.
+- [ ] Verify sudoers syntax and negative/positive authorization cases on Ubuntu 24.04 in CI and privileged Gate B.
