@@ -208,6 +208,18 @@ def _validate_sandbox_settings(sandbox: object) -> tuple[bool, str, dict[str, in
     return sandbox_mode == "required", cgroup_mode, limits
 
 
+def _reject_unintegrated_ext4_workspace_settings(config: dict) -> None:
+    sandbox_settings = config.get("sandbox", {})
+    if (
+        "workspace_image_bytes" in sandbox_settings
+        or "workspace_inode_limit" in sandbox_settings
+    ):
+        raise ValueError(
+            "ext4 workspace settings are not yet integrated with Generic Runner; "
+            "refusing to fall back to an ordinary directory workspace"
+        )
+
+
 def load_config(path: Path) -> tuple[dict, Path, str]:
     config_path = path.expanduser().resolve(strict=True)
     raw = config_path.read_bytes()
@@ -917,15 +929,7 @@ def prepare(args: argparse.Namespace) -> int:
     created_directories: list[tuple[Path, int, int]] = []
     try:
         config, fixture, config_hash = load_config(args.config)
-        sandbox_settings = config.get("sandbox", {})
-        if (
-            "workspace_image_bytes" in sandbox_settings
-            or "workspace_inode_limit" in sandbox_settings
-        ):
-            raise ValueError(
-                "ext4 workspace settings are not yet integrated with Generic Runner; "
-                "refusing to fall back to an ordinary directory workspace"
-            )
+        _reject_unintegrated_ext4_workspace_settings(config)
         workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
         plan = args.plan_file.expanduser().resolve(strict=True)
         if not plan.is_file() or workspace.exists() or artifacts.exists():
@@ -1036,6 +1040,7 @@ def _finalize_locked(
 ) -> int:
     try:
         config, fixture, config_hash = load_config(args.config)
+        _reject_unintegrated_ext4_workspace_settings(config)
         workspace = external_dir(args.workspace, "workspace")
         artifacts = artifacts if artifacts is not None else external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, True, root_fd=artifacts_fd)
