@@ -28,6 +28,7 @@ import tempfile
 import time
 from pathlib import Path
 
+
 ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT_FILES = (
     "run.json", "config.json", "manifest-before.json", "baseline.json",
@@ -147,6 +148,14 @@ _SANDBOX_LIMITS = {
     "max_output_bytes": (1024, 64 * 1024 * 1024, 8 * 1024 * 1024),
 }
 
+# Keep these bounds aligned with workspace_helper_protocol.py. The runner is
+# deliberately launched with isolated Python (-I), so it must not import code
+# from its checkout or workspace just to validate configuration.
+_EXT4_WORKSPACE_LIMITS = {
+    "workspace_image_bytes": (16 * 1024 * 1024, 16 * 1024 * 1024 * 1024),
+    "workspace_inode_limit": (128, 1_000_000),
+}
+
 
 def _validate_sandbox_settings(sandbox: object) -> tuple[bool, str, dict[str, int]]:
     if not isinstance(sandbox, dict):
@@ -160,7 +169,33 @@ def _validate_sandbox_settings(sandbox: object) -> tuple[bool, str, dict[str, in
     if cgroup_mode == "required" and sandbox_mode != "required":
         raise ValueError("sandbox.cgroup_mode='required' requires sandbox.mode='required'")
 
-    unknown = set(sandbox) - {"mode", "cgroup_mode"} - set(_SANDBOX_LIMITS)
+    ext4_fields = {"workspace_image_bytes", "workspace_inode_limit"}
+    supplied_ext4_fields = ext4_fields.intersection(sandbox)
+    if supplied_ext4_fields and supplied_ext4_fields != ext4_fields:
+        raise ValueError(
+            "sandbox.workspace_image_bytes and sandbox.workspace_inode_limit "
+            "must be supplied together"
+        )
+    if supplied_ext4_fields:
+        if sandbox_mode != "required":
+            raise ValueError(
+                "sandbox.mode='required' is mandatory when ext4 workspace limits are supplied"
+            )
+        if not sys.platform.startswith("linux"):
+            raise ValueError("ext4 workspace settings are supported only on Linux")
+        for field, (minimum, maximum) in _EXT4_WORKSPACE_LIMITS.items():
+            value = sandbox[field]
+            if type(value) is not int:
+                raise ValueError(f"sandbox.{field} must be an integer")
+            if not minimum <= value <= maximum:
+                raise ValueError(f"sandbox.{field} is outside the supported range")
+
+    unknown = (
+        set(sandbox)
+        - {"mode", "cgroup_mode"}
+        - set(_SANDBOX_LIMITS)
+        - ext4_fields
+    )
     if unknown:
         raise ValueError("unsupported sandbox settings: " + ", ".join(sorted(unknown)))
 
@@ -171,6 +206,18 @@ def _validate_sandbox_settings(sandbox: object) -> tuple[bool, str, dict[str, in
             raise ValueError(f"sandbox.{field} must be an integer from {minimum} to {maximum}")
         limits[field] = value
     return sandbox_mode == "required", cgroup_mode, limits
+
+
+def _reject_unintegrated_ext4_workspace_settings(config: dict) -> None:
+    sandbox_settings = config.get("sandbox", {})
+    if (
+        "workspace_image_bytes" in sandbox_settings
+        or "workspace_inode_limit" in sandbox_settings
+    ):
+        raise ValueError(
+            "ext4 workspace settings are not yet integrated with Generic Runner; "
+            "refusing to fall back to an ordinary directory workspace"
+        )
 
 
 def load_config(path: Path) -> tuple[dict, Path, str]:
@@ -882,6 +929,7 @@ def prepare(args: argparse.Namespace) -> int:
     created_directories: list[tuple[Path, int, int]] = []
     try:
         config, fixture, config_hash = load_config(args.config)
+        _reject_unintegrated_ext4_workspace_settings(config)
         workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
         plan = args.plan_file.expanduser().resolve(strict=True)
         if not plan.is_file() or workspace.exists() or artifacts.exists():
@@ -992,6 +1040,7 @@ def _finalize_locked(
 ) -> int:
     try:
         config, fixture, config_hash = load_config(args.config)
+        _reject_unintegrated_ext4_workspace_settings(config)
         workspace = external_dir(args.workspace, "workspace")
         artifacts = artifacts if artifacts is not None else external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, True, root_fd=artifacts_fd)
