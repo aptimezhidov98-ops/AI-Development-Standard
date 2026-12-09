@@ -224,5 +224,160 @@ class GenericRunnerExt4PrepareAdapterTests(unittest.TestCase):
         self.assertNotIn("workspace_ext4", runner.run_identity(run))
 
 
+
+class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
+    def make_inputs(self, root):
+        root = Path(root)
+        fixture = root / "fixture"
+        fixture.mkdir()
+        (fixture / "TASK.md").write_text("Protected task instructions.\n", encoding="utf-8")
+        plan = root / "plan.md"
+        plan.write_text("Approved plan.\n", encoding="utf-8")
+        config_path = root / "config.json"
+        config_path.write_text("{}", encoding="utf-8")
+        workspace_root = root / "ext4-workspaces"
+        workspace_root.mkdir()
+        workspace = workspace_root / "run-1"
+        artifacts = root / "artifacts"
+        config = {
+            "schema_version": 1,
+            "name": "ext4-test-profile",
+            "fixture": "tests/fixtures/unused-for-mocked-load",
+            "command": ["{python}", "-m", "unittest"],
+            "timeout_seconds": 30,
+            "expected_baseline_exit_code": 1,
+            "baseline_required_patterns": ["FAIL: case"],
+            "baseline_expected_failures": ["case"],
+            "baseline_expected_passes": [],
+            "protected_files": ["TASK.md"],
+            "sandbox": {
+                "mode": "required",
+                "workspace_image_bytes": 64 * 1024 * 1024,
+                "workspace_inode_limit": 1024,
+            },
+        }
+        status = {
+            "journal_schema_version": 8,
+            "run_id": "run-1",
+            "state": "lease_armed",
+            "journal_revision": 9,
+            "workspace": {
+                "path": str(workspace),
+                "parent_device": 8,
+                "parent_inode": 10,
+                "target_device": 8,
+                "target_inode": 11,
+                "mount_root_device": 1793,
+                "mount_root_inode": 99,
+            },
+            "mount": {
+                "generation": 1,
+                "mount_id": "42",
+                "filesystem": "ext4",
+                "source": "/dev/loop7",
+                "major": 7,
+                "minor": 1,
+                "mount_namespace_device": 4,
+                "mount_namespace_inode": 4026531840,
+            },
+            "watchdog": {
+                "timer_state": "active",
+                "service_state": "inactive",
+                "pending_jobs_clear": True,
+            },
+            "ready": True,
+            "verification": "verified",
+        }
+        args = runner.argparse.Namespace(
+            config=config_path,
+            workspace=workspace,
+            artifacts=artifacts,
+            plan_file=plan,
+            agent="test-agent",
+            model="test-model",
+        )
+        return args, config, fixture, workspace_root, workspace, artifacts, status
+
+    def test_prepare_calls_helper_before_copy_and_binds_redacted_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            args, config, fixture, workspace_root, workspace, artifacts, status = self.make_inputs(temporary)
+            events = []
+            original_copytree = runner.shutil.copytree
+
+            def prepare_helper(_config, path):
+                events.append("helper")
+                path.mkdir()
+                return status
+
+            def copytree(*copy_args, **copy_kwargs):
+                events.append("copy")
+                return original_copytree(*copy_args, **copy_kwargs)
+
+            def inspect(path, expected):
+                events.append("inspect")
+                return expected
+
+            baseline_output = "FAIL: case (Suite.case) ...\nRan 1 test in 0.001s\n"
+            baseline = subprocess.CompletedProcess(args=[], returncode=1, stdout=baseline_output)
+
+            with (
+                mock.patch.object(runner, "_EXT4_WORKSPACE_ROOT", workspace_root),
+                mock.patch.object(runner, "load_config", return_value=(config, fixture, "a" * 64)),
+                mock.patch.object(runner, "_prepare_ext4_workspace", side_effect=prepare_helper),
+                mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 1793, "inode": 99}) as verify,
+                mock.patch.object(runner, "_inspect_ext4_workspace", side_effect=inspect) as inspect_mock,
+                mock.patch.object(runner.shutil, "copytree", side_effect=copytree),
+                mock.patch.object(runner, "run_command", side_effect=lambda *a, **k: (events.append("baseline") or baseline)),
+            ):
+                result = runner.prepare(args)
+
+            self.assertEqual(result, 0)
+            self.assertLess(events.index("helper"), events.index("copy"))
+            self.assertLess(events.index("copy"), events.index("baseline"))
+            self.assertEqual(inspect_mock.call_count, 2)
+            self.assertGreaterEqual(verify.call_count, 3)
+            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(run["status"], "PREPARED")
+            self.assertEqual(run["workspace_ext4"], status)
+            self.assertNotIn("run_token", json.dumps(run))
+            self.assertEqual(runner.run_identity(run)["workspace_ext4"], status)
+
+    def test_prepare_preserves_ext4_workspace_when_helper_fails_after_side_effect(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            args, config, fixture, workspace_root, workspace, artifacts, _ = self.make_inputs(temporary)
+
+            def failed_prepare(_config, path):
+                path.mkdir()
+                raise RuntimeError("helper response lost after possible mount creation")
+
+            with (
+                mock.patch.object(runner, "_EXT4_WORKSPACE_ROOT", workspace_root),
+                mock.patch.object(runner, "load_config", return_value=(config, fixture, "a" * 64)),
+                mock.patch.object(runner, "_prepare_ext4_workspace", side_effect=failed_prepare),
+            ):
+                result = runner.prepare(args)
+
+            self.assertEqual(result, 2)
+            self.assertTrue(workspace.is_dir(), "ambiguous ext4 workspace must be preserved")
+            self.assertFalse(artifacts.exists(), "runner-owned partial artifacts may be removed")
+
+    def test_prepare_rejects_workspace_outside_fixed_ext4_root_before_side_effects(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            args, config, fixture, workspace_root, workspace, artifacts, _ = self.make_inputs(temporary)
+            args.workspace = Path(temporary) / "other-root" / "run-1"
+            args.workspace.parent.mkdir()
+            with (
+                mock.patch.object(runner, "_EXT4_WORKSPACE_ROOT", workspace_root),
+                mock.patch.object(runner, "load_config", return_value=(config, fixture, "a" * 64)),
+                mock.patch.object(runner, "_prepare_ext4_workspace") as helper,
+            ):
+                result = runner.prepare(args)
+
+            self.assertEqual(result, 2)
+            helper.assert_not_called()
+            self.assertFalse(artifacts.exists())
+            self.assertFalse(args.workspace.exists())
+
+
 if __name__ == "__main__":
     unittest.main()
