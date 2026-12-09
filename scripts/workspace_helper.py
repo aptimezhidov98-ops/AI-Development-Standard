@@ -428,6 +428,52 @@ def _verify_storage_layout(paths: dict, owner_uid: int = 0) -> None:
             raise ValueError("workspace helper storage directory ownership or mode is unsafe")
 
 
+def _ensure_workspace_mountpoint(paths: dict, owner_uid: int = 0) -> None:
+    """Create the per-run mountpoint without following or replacing filesystem entries.
+
+    The workspace parent is root-owned and not writable by the runner group.
+    Creation is relative to an already-open parent directory descriptor so a
+    path substitution cannot redirect mkdir or the subsequent identity check.
+    """
+    parent = Path(paths["workspace_dir"])
+    workspace = Path(paths["workspace"])
+    if (
+        not parent.is_absolute()
+        or not workspace.is_absolute()
+        or workspace.parent != parent
+        or workspace.name in {"", ".", ".."}
+    ):
+        raise ValueError("workspace mountpoint is outside its fixed storage parent")
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    parent_fd = os.open(parent, flags)
+    try:
+        parent_stat = os.fstat(parent_fd)
+        if (
+            not stat.S_ISDIR(parent_stat.st_mode)
+            or parent_stat.st_uid != owner_uid
+            or stat.S_IMODE(parent_stat.st_mode) != _STORAGE_MODES["workspace_dir"]
+        ):
+            raise ValueError("workspace parent ownership or mode is unsafe")
+
+        try:
+            os.mkdir(workspace.name, 0o700, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+
+        workspace_stat = os.stat(
+            workspace.name, dir_fd=parent_fd, follow_symlinks=False
+        )
+        if (
+            not stat.S_ISDIR(workspace_stat.st_mode)
+            or workspace_stat.st_uid != owner_uid
+            or stat.S_IMODE(workspace_stat.st_mode) != 0o700
+        ):
+            raise ValueError("workspace mountpoint ownership or mode is unsafe")
+    finally:
+        os.close(parent_fd)
+
+
 def _open_workspace_root(path: Path) -> int:
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     return os.open(path, flags)
@@ -569,8 +615,29 @@ def _observe_ready_run(journal: dict, paths: dict, modules) -> tuple[dict, dict]
 
 
 def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
+    modules.diagnostic_stage = "prepare_storage_layout"
     paths = derive_storage_paths(request["run_id"])
     _verify_storage_layout(paths)
+
+    # A completed prepare may be retried if the caller did not receive its
+    # response. Inspect that exact ready journal instead of re-entering the
+    # controller with an already-mounted filesystem owned by the invoker.
+    modules.diagnostic_stage = "prepare_existing_ready_check"
+    try:
+        existing = modules.workspace_helper.read_journal(
+            paths["state_dir"], request["run_id"]
+        )
+    except FileNotFoundError:
+        existing = None
+    if existing is not None and existing.get("state") == "lease_armed":
+        existing_status = _inspect_operation(request, invoker, modules)
+        if existing_status.get("ready") is True:
+            return existing_status
+        raise ValueError("existing workspace is no longer at the verified ready boundary")
+
+    modules.diagnostic_stage = "prepare_workspace_mountpoint"
+    _ensure_workspace_mountpoint(paths)
+    modules.diagnostic_stage = "prepare_controller"
     controller_result = modules.controller.prepare_ext4_workspace(
         state_dir=paths["state_dir"],
         run_id=request["run_id"],
@@ -580,14 +647,17 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         inode_limit=request["workspace_inode_limit"],
         watchdog_executable=str(WATCHDOG_EXECUTABLE),
         watchdog_script=LIBRARY_ROOT / "watchdog_expiry.py",
+        diagnostic_callback=lambda stage: setattr(modules, "diagnostic_stage", stage),
     )
 
     # The controller releases its locks before returning. Reacquire the same
     # lifecycle lock before independent verification, ownership change, and
     # public-status publication so watchdog expiry cannot race this boundary.
+    modules.diagnostic_stage = "prepare_post_controller_lock"
     with modules.workspace_helper.lifecycle_session(
         paths["state_dir"], request["run_id"]
     ) as session:
+        modules.diagnostic_stage = "prepare_read_journal"
         journal = session.read()
         if (
             not isinstance(controller_result, dict)
@@ -596,18 +666,22 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         ):
             raise ValueError("controller result differs from the durable workspace journal")
 
+        modules.diagnostic_stage = "prepare_independent_verification"
         mount_observation, lease_observation = _observe_ready_run(journal, paths, modules)
         if controller_result.get("mount_observation") != mount_observation:
             raise ValueError("controller mount observation differs from the independent observation")
 
+        modules.diagnostic_stage = "prepare_workspace_ownership"
         root_identity = _set_workspace_root_owner(
             paths["workspace"], invoker, mount_observation
         )
+        modules.diagnostic_stage = "prepare_public_status"
         status = redact_status(journal, mount_observation, lease_observation)
         if status.get("ready") is not True:
             raise ValueError("prepared workspace did not pass the complete readiness check")
         status["workspace"].update(root_identity)
         _write_public_status(paths["public_status"], status)
+        modules.diagnostic_stage = "prepare_final_journal_check"
         if session.read() != journal:
             raise ValueError("workspace journal changed during helper preparation")
         return status
@@ -693,6 +767,7 @@ def main(stdin=None, stdout=None, environ=None) -> int:
                 response = {"protocol_version": 1, "ok": False, "error": "authorization_failed"}
             else:
                 try:
+                    modules.diagnostic_stage = "dispatch_handler"
                     response = _dispatch_validated_request(
                         request,
                         invoker=invoker,
@@ -700,7 +775,12 @@ def main(stdin=None, stdout=None, environ=None) -> int:
                         inspect_handler=lambda item, caller: _inspect_operation(item, caller, modules),
                     )
                 except Exception:
-                    response = {"protocol_version": 1, "ok": False, "error": "operation_failed"}
+                    response = {
+                        "protocol_version": 1,
+                        "ok": False,
+                        "error": "operation_failed",
+                        "stage": getattr(modules, "diagnostic_stage", "dispatch_handler"),
+                    }
 
     output_stream.write(json.dumps(response, sort_keys=True, separators=(",", ":"), allow_nan=False) + chr(10))
     output_stream.flush()

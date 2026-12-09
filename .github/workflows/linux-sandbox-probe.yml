@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_privileged_probe:
-        description: "Confirm root-required probes on this disposable main-branch runner."
+        description: "Confirm root-required probes on this disposable GitHub-hosted runner."
         required: true
         type: boolean
         default: false
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   bubblewrap:
-    if: github.ref == 'refs/heads/main' && github.actor == 'aptimezhidov98-ops' && inputs.confirm_privileged_probe == true
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/diagnose/workspace-helper-prepare-invocation') && github.actor == 'aptimezhidov98-ops' && inputs.confirm_privileged_probe == true
     name: Verify Bubblewrap on Ubuntu 24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -886,9 +886,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          # This workflow is restricted to trusted main-branch execution. The
-          # package is built from this exact checked-out commit and installed
-          # only on this disposable GitHub-hosted runner.
+          # This workflow is restricted to the repository owner on main or
+          # the exact diagnostic branch. The package is built from this exact
+          # checked-out commit and installed only on this disposable runner.
           echo "Trusted probe commit: $(git rev-parse HEAD)"
           package="$RUNNER_TEMP/ai-development-standard-workspace-helper.deb"
           python3 packaging/build_deb.py --output "$package"
@@ -967,10 +967,25 @@ jobs:
           }, sys.stdout, separators=(",", ":"))
           PY
 
+          echo "Probe account identity: $(id "$probe_user")"
+          sudo -n -l -U "$probe_user" || true
+
+          set +e
           sudo -n /usr/sbin/runuser -u "$probe_user" -- \
             /usr/bin/sudo -n /usr/bin/python3 -I -B "$entrypoint" \
             < "$RUNNER_TEMP/workspace-helper-prepare-request.json" \
-            > "$RUNNER_TEMP/workspace-helper-prepare-response.json"
+            > "$RUNNER_TEMP/workspace-helper-prepare-response.json" \
+            2> "$RUNNER_TEMP/workspace-helper-prepare.stderr"
+          helper_status=$?
+          set -e
+          if [[ "$helper_status" -ne 0 ]]; then
+            echo "::error::Privileged workspace helper invocation failed with exit $helper_status."
+            echo "Helper stderr:"
+            cat "$RUNNER_TEMP/workspace-helper-prepare.stderr"
+            echo "Helper response (redacted protocol error only):"
+            cat "$RUNNER_TEMP/workspace-helper-prepare-response.json"
+            exit "$helper_status"
+          fi
 
           python3 - "$RUNNER_TEMP/workspace-helper-prepare-response.json" "$run_id" <<'PY'
           import json
@@ -1051,7 +1066,7 @@ jobs:
             --ro-bind /lib64 /lib64 \
             --proc /proc \
             --dev /dev \
-            --size 64M \
+            --size 67108864 \
             --tmpfs /tmp \
             --tmpfs /usr/libexec/ai-development-standard \
             --tmpfs /usr/lib/ai-development-standard \
