@@ -51,16 +51,16 @@
 - Если helper invocation мог создать mount/loop/journal, runner сохраняет workspace и journal. Удалять разрешено только собственные artifacts; runner не выполняет unmount/detach/recursive ext4 cleanup.
 - `finalize` остаётся fail closed до Gate E.
 - Manual-only privileged workflow требует одновременно `github.actor` и `github.triggering_actor` владельца репозитория и явный `confirm_privileged_probe=true`; Gate D probe выполняется только на `main`.
-- Последний unit/repository CI run `48370616331` прошёл на точном HEAD `a1047e105e352e14bc8d2cdf91549f7ab2e899e8`; оба jobs успешны. Подробности и результат на точном HEAD подтверждены через GitHub Actions.
+- Implementation code HEAD `a1047e105e352e14bc8d2cdf91549f7ab2e899e8` прошёл CI run `48370616331`. Документационный checkpoint `9fd9f998f121885cbc2c894b52ab61abf69a6932` прошёл run `48373649867`. Текущий PR HEAD `6d2effb1d21709c3a9a775f472f9ff23828364b7` прошёл полный required CI run `48374149376`: Linux validation (compile, documentation, installer, benchmark, consumer acceptance и unit tests) и Windows finalization locking — SUCCESS.
 - Остаётся обязательная disposable privileged acceptance на `main`. До неё Gate D не объявляется завершённым.
 
 ## Незавершённое и следующий шаг
 
-1. Документация и manual-only Gate D acceptance step подготовлены в `.github/workflows/linux-sandbox-probe.yml`; workflow не запускался и не запускается из PR branch.
-2. PR #17 повторно сверён с GitHub 2026-12-09: implementation code HEAD `a1047e105e352e14bc8d2cdf91549f7ab2e899e8`, documentation checkpoint HEAD `9fd9f998f121885cbc2c894b52ab61abf69a6932`, base `main` (`0a56b1a75badf09395db35302cd4726d61c5381a`), 12 изменённых файлов; CI run `48373649867` — SUCCESS на точном documentation checkpoint HEAD, оба jobs успешны.
-3. PR #17 остаётся Draft и не объединён. Требуется отдельное разрешение владельца на перевод PR #17 из Draft и merge.
-4. После merge запросить отдельное подтверждение для privileged Gate D acceptance на `main`; проверить, что Generic Runner prepare проходит через установленный helper и candidate UID/GID 65534 может записывать в ext4 workspace.
-5. Затем отдельно спроектировать Gate E — normal finalization/recovery ordering; Gate F — полный privileged acceptance и финальная проверка CI на новом main HEAD.
+1. Manual-only Gate D acceptance workflow подготовлен в `.github/workflows/linux-sandbox-probe.yml`; он не запускался из PR branch и допускает запуск только вручную на `main` с owner/triggering-actor checks и явным подтверждением.
+2. PR #17 сверён с GitHub 2026-12-09: head `6d2effb1d21709c3a9a775f472f9ff23828364b7`, base `main` (`0a56b1a75badf09395db35302cd4726d61c5381a`), 12 изменённых файлов, 54 коммита, mergeable; latest required CI run `48374149376` — SUCCESS на точном HEAD, оба jobs успешны.
+3. PR #17 остаётся Draft и не объединён. Для перевода из Draft и merge требуется отдельное разрешение владельца.
+4. После merge запросить отдельное подтверждение для privileged Gate D acceptance на `main`; проверить Generic Runner prepare через установленный helper и запись candidate UID/GID 65534 в ext4 workspace.
+5. После успешной Gate D acceptance продолжить Gate E — normal finalization/recovery ordering; затем Gate F — полный privileged acceptance и финальная проверка CI на новом `main` HEAD.
 
 ## Постоянные ограничения
 
