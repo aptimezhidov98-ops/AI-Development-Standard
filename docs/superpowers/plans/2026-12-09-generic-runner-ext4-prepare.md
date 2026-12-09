@@ -16,7 +16,7 @@
 - Only invoke `/usr/bin/python3 -I -B /usr/libexec/ai-development-standard/workspace_helper.py` through the exact sudoers rule.
 - Helper request is strict protocol v1; no arbitrary paths, commands, shell fragments, tokens, or cleanup targets.
 - Workspace paths must be canonical children of `/var/lib/ai-development-standard/workspaces`; run IDs must satisfy the helper's exact pattern.
-- Verify schema version 8, `lease_armed`, mount generation 1, ext4 identity, and active timer/inactive service/no pending jobs.
+- Verify `prepare_reused` is exactly false, schema version 8, `lease_armed`, mount generation 1, ext4 identity, journaled parent identity, and active timer/inactive service/no pending jobs.
 - Keep the run token inside the root-owned journal. Never write it to runner artifacts.
 - Keep existing behavior unchanged when ext4 settings are absent.
 - On any failure after helper invocation may have begun, do not recursively delete, unmount, detach, or otherwise clean ext4 resources from Generic Runner.
@@ -29,6 +29,7 @@
 - A helper timeout or malformed response may occur after the mount exists; the runner must preserve the workspace and journal.
 - The helper may return a valid prepare response while the mount is replaced or watchdog expires immediately afterward; live device/inode checks must catch this before evidence publication.
 - A ready journal from an older mount generation must not be accepted as a fresh generation-one prepare.
+- Two concurrent helper invocations can both observe no journal before one creates it; the controller's `created_by_this_call` result must identify the losing invocation so it cannot populate the same workspace.
 - Fixture copy or baseline failure must never fall back to an ordinary directory or publish PREPARED evidence.
 
 ---
@@ -64,7 +65,8 @@
 - Add a redacted `workspace_ext4` identity to `run.json` and include it in prepared-evidence identity hashing.
 
 - [ ] Test invalid workspace roots, path traversal, symlink paths, existing/non-empty workspace, and validation before side effects.
-- [ ] Test that helper invocation happens before fixture copy and that mount identity is checked before and after copy and baseline.
+- [ ] Test that helper invocation happens before fixture copy and that mount and parent identities are checked before and after copy and baseline.
+- [ ] Test that an existing ready journal and a concurrent initial-journal winner are marked reused and rejected before fixture population.
 - [ ] Test that an exception after helper invocation never removes the workspace or attempts generic recursive cleanup.
 - [ ] Test that PREPARED evidence is written last and contains the verified redacted ext4 identity, with no run token.
 - [ ] Implement the ext4 branch in `prepare()`; preserve the ordinary-directory branch unchanged when ext4 settings are absent.
