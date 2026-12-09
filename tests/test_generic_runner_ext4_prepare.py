@@ -423,6 +423,22 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
             self.assertTrue(workspace.is_dir(), "ambiguous ext4 workspace must be preserved")
             self.assertFalse(artifacts.exists(), "runner-owned partial artifacts may be removed")
 
+    def test_prepare_rejects_existing_ext4_workspace_before_helper_invocation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            args, config, fixture, workspace_root, workspace, artifacts, _ = self.make_inputs(temporary)
+            workspace.mkdir()
+            with (
+                mock.patch.object(runner, "_EXT4_WORKSPACE_ROOT", workspace_root),
+                mock.patch.object(runner, "load_config", return_value=(config, fixture, "a" * 64)),
+                mock.patch.object(runner, "_prepare_ext4_workspace") as helper,
+            ):
+                result = runner.prepare(args)
+
+            self.assertEqual(result, 2)
+            helper.assert_not_called()
+            self.assertTrue(workspace.is_dir(), "existing ext4 workspace must be preserved")
+            self.assertFalse(artifacts.exists())
+
     def test_prepare_rejects_workspace_outside_fixed_ext4_root_before_side_effects(self):
         with tempfile.TemporaryDirectory() as temporary:
             args, config, fixture, workspace_root, workspace, artifacts, _ = self.make_inputs(temporary)
