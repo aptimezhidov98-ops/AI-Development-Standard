@@ -165,5 +165,44 @@ class Ext4WorkspaceConfigContractTests(unittest.TestCase):
             self.assertFalse(artifacts.exists())
 
 
+    def test_finalize_fails_closed_before_acceptance_for_unintegrated_ext4_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config_path = root / "profile.json"
+            workspace = root / "workspace"
+            artifacts = root / "artifacts"
+            workspace.mkdir()
+            artifacts.mkdir()
+            config = {
+                "schema_version": 1,
+                "name": "ext4-finalize-contract-test",
+                "fixture": FIXTURE,
+                "command": [sys.executable, "-c", "raise SystemExit(99)"],
+                "protected_files": ["TASK.md"],
+                "expected_baseline_exit_code": 1,
+                "baseline_required_patterns": ["must-not-run"],
+                "baseline_expected_failures": [],
+                "baseline_expected_passes": [],
+                "sandbox": self.valid_settings(),
+            }
+            config_path.write_text(json.dumps(config), encoding="utf-8")
+
+            result = subprocess.run(
+                [
+                    sys.executable, str(RUNNER), "finalize",
+                    "--config", str(config_path),
+                    "--workspace", str(workspace),
+                    "--artifacts", str(artifacts),
+                ],
+                cwd=ROOT, text=True, capture_output=True, check=False,
+            )
+
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("not yet integrated", result.stderr)
+            self.assertFalse((artifacts / "run.json").exists())
+            self.assertFalse((artifacts / "final.json").exists())
+            self.assertEqual(list(workspace.iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()
