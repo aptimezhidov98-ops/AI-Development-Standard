@@ -1,10 +1,10 @@
 # Generic Runner ↔ ext4 workspace integration plan
 
 **Date:** 2026-12-08  
-**Status:** design/dependency review; implementation not started  
-**Target:** PR #13, `feat/linux-bwrap-runner-integration`  
-**Reviewed code baseline:** `6dd75dc3d5ea8069d8e9cc75af37ba3343014507`  
-**Reviewed documentation checkpoint:** `7a5e4c17ce942a4a52b28b9a18689052bdd38df3`
+**Status:** Gate A/B verified; Gate C implemented on PR #16; final-head CI pending  
+**Target:** PR #16, `feat/generic-runner-ext4-config-contract` (Gate C); Gates D–F follow in separate reviewed changes  
+**Reviewed code baseline:** `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62` (main)  
+**Reviewed documentation checkpoint:** `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62` (main)
 
 ## Goal
 
@@ -14,8 +14,8 @@ This document is a design gate, not a claim that the runner integration or works
 
 ## Confirmed repository facts
 
-1. `scripts/agent_benchmark_generic.py::_validate_sandbox_settings()` currently rejects all sandbox keys other than the existing Bubblewrap/cgroup limits. `sandbox.workspace_image_bytes` and `sandbox.workspace_inode_limit` are not accepted yet.
-2. `prepare()` currently creates an ordinary directory, copies the fixture into it, runs the baseline, and only then publishes `PREPARED`. It has no state-dir/run-id/watchdog integration.
+1. On the reviewed main baseline, `scripts/agent_benchmark_generic.py::_validate_sandbox_settings()` rejects ext4 workspace keys. PR #16 adds the Gate C validator; it is not merged yet.
+2. On main, `prepare()` still creates an ordinary directory. PR #16 adds a pre-side-effect fail-closed guard for ext4 keys; it does not yet integrate the helper or mount lifecycle.
 3. The ext4 controller already exposes `prepare_ext4_workspace(state_dir, run_id, workspace, image, byte_limit, inode_limit, ...)`. It creates/resumes the schema-v8 journal, creates and formats the image, attaches and verifies an explicit loop device, mounts the exact workspace, and arms/verifies the watchdog lease before returning `lease_armed`. It deliberately does not copy fixtures or launch an agent.
 4. Ext4 operations call `_require_root()`; the controller preflight and helper paths are privileged. The controller module currently has no narrow command-line entry point for the unprivileged Generic Runner.
 5. The existing Bubblewrap candidate process runs as UID/GID 65534 and receives the workspace as its writable `/workspace` bind mount. The mounted ext4 root's ownership/mode and the host runner's ability to populate it therefore need an explicit, tested contract.
@@ -92,8 +92,8 @@ The existing Generic Runner runs acceptance during `finalize()`; the schema-v8 n
 
 ## Implementation sequence
 
-- [ ] **Gate A — privileged boundary:** choose and document root-owned helper installation, request protocol, path allowlist, and authorization. Add negative tests proving a user-writable checkout cannot be executed as root.
-- [ ] **Gate B — access contract:** add a real Ubuntu 24.04 probe showing the host runner can safely populate the mounted filesystem and UID/GID 65534 can perform the intended candidate writes, while protected inputs and host paths remain isolated.
+- [x] **Gate A — privileged boundary:** root-owned helper installation, strict request protocol, fixed path allowlist and exact sudoers authorization are implemented and merged (PR #14 / main). Gate B's installed-helper probe also confirmed the boundary.
+- [x] **Gate B — access contract:** real Ubuntu 24.04 privileged probe passed on run `48336007703`; all 21 steps succeeded, including installed helper, ext4 preparation, candidate UID/GID 65534 writes, protected-path isolation and denial of unrelated sudo commands.
 - [ ] **Gate C — config contract:** add schema tests for absent/default settings, valid bounds, bool rejection, unknown keys, non-Linux behavior, and the requirement for `sandbox.mode: required`.
 - [ ] **Gate D — prepare integration:** mount and arm the watchdog before fixture copy; bind the exact schema-v8 journal identity into prepared evidence; prove all error paths preserve ambiguous state and never run an unsandboxed baseline.
 - [ ] **Gate E — normal finalization integration:** implement the complete ordering in section 4 with unit, process-crash/re-entry, and privileged live tests. Keep `HARNESS_PASS` unreachable until restore, cleanup, and evidence verification complete.
