@@ -1,7 +1,7 @@
 # Generic Runner ↔ ext4 workspace integration plan
 
 **Date:** 2026-12-08  
-**Status:** Gate A/B verified; Gate C implemented on PR #16; final-head CI pending  
+**Status:** Gates A–C verified; PR #16 awaits owner merge approval  
 **Target:** PR #16, `feat/generic-runner-ext4-config-contract` (Gate C); Gates D–F follow in separate reviewed changes  
 **Reviewed code baseline:** `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62` (main)  
 **Reviewed documentation checkpoint:** `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62` (main)
@@ -94,7 +94,7 @@ The existing Generic Runner runs acceptance during `finalize()`; the schema-v8 n
 
 - [x] **Gate A — privileged boundary:** root-owned helper installation, strict request protocol, fixed path allowlist and exact sudoers authorization are implemented and merged (PR #14 / main). Gate B's installed-helper probe also confirmed the boundary.
 - [x] **Gate B — access contract:** real Ubuntu 24.04 privileged probe passed on run `48336007703`; all 21 steps succeeded, including installed helper, ext4 preparation, candidate UID/GID 65534 writes, protected-path isolation and denial of unrelated sudo commands.
-- [ ] **Gate C — config contract:** add schema tests for absent/default settings, valid bounds, bool rejection, unknown keys, non-Linux behavior, and the requirement for `sandbox.mode: required`.
+- [x] **Gate C — config contract:** PR #16 implements schema tests for absent/default settings, valid bounds, bool rejection, paired limits, non-Linux behavior, and the requirement for `sandbox.mode: required`. `prepare` fails closed before side effects until Gate D. Validate standard run `48346218844` passed on HEAD `707c0890761c55ba2d16a77eb653ee41caa33d3c` (703 tests, 14 skipped; Windows job passed).
 - [ ] **Gate D — prepare integration:** mount and arm the watchdog before fixture copy; bind the exact schema-v8 journal identity into prepared evidence; prove all error paths preserve ambiguous state and never run an unsandboxed baseline.
 - [ ] **Gate E — normal finalization integration:** implement the complete ordering in section 4 with unit, process-crash/re-entry, and privileged live tests. Keep `HARNESS_PASS` unreachable until restore, cleanup, and evidence verification complete.
 - [ ] **Gate F — full acceptance:** run the complete repository validation and Linux privileged workflow on the final PR HEAD; inspect the full diff and update `PROJECT_STATUS.md`. Keep quotas disabled in shipped profiles until separate owner authorization.
