@@ -116,14 +116,13 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected entries"):
             _verify_ext4_workspace_initially_empty(workspace)
 
-    def test_ext4_workspace_rejects_nonempty_lost_found(self):
+    def test_ext4_workspace_rejects_lost_found_with_unexpected_mode(self):
         workspace = self.root / "ext4-workspace"
         workspace.mkdir()
         lost_found = workspace / "lost+found"
-        lost_found.mkdir(mode=0o700)
-        (lost_found / "orphan").write_text("unexpected", encoding="utf-8")
+        lost_found.mkdir(mode=0o755)
         original_lstat = Path.lstat
-        fake_root_stat = os.stat_result((stat.S_IFDIR | 0o700, 1, 1, 2, 0, 0, 0, 0, 0, 0))
+        fake_root_stat = os.stat_result((stat.S_IFDIR | 0o755, 1, 1, 2, 0, 0, 0, 0, 0, 0))
 
         def lstat_with_root_owned_lost_found(path):
             if path == lost_found:
