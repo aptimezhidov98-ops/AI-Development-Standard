@@ -1148,7 +1148,7 @@ jobs:
           PY
 
           sudo -n install -d -o root -g root -m 0711 /var/lib/ai-development-standard/probes
-          sudo -n install -d -o "$probe_user" -g "$probe_group" -m 0700 "$probe_root"
+          sudo -n install -d -o "$(id -u)" -g "$(id -g)" -m 0700 "$probe_root"
           cat > "$probe_root/config.json" <<EOF
           {
             "schema_version": 1,
