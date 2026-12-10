@@ -30,6 +30,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+_EXT4_WORKSPACE_ROOT = Path("/var/lib/ai-development-standard/workspaces")
+_EXT4_HELPER_COMMAND = [
+    "/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", "-B",
+    "/usr/libexec/ai-development-standard/workspace_helper.py",
+]
+_EXT4_HELPER_TIMEOUT_SECONDS = 30
+_EXT4_MAX_REQUEST_BYTES = 8 * 1024
+_EXT4_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 ARTIFACT_FILES = (
     "run.json", "config.json", "manifest-before.json", "baseline.json",
     "baseline.stdout.txt", "plan-before-run.md", "manifest-after.json",
@@ -218,6 +226,326 @@ def _reject_unintegrated_ext4_workspace_settings(config: dict) -> None:
             "ext4 workspace settings are not yet integrated with Generic Runner; "
             "refusing to fall back to an ordinary directory workspace"
         )
+
+
+def _invoke_workspace_helper(request: dict) -> dict:
+    """Invoke only the installed, root-owned helper through its exact sudo rule."""
+    if (
+        type(request) is not dict
+        or type(request.get("protocol_version")) is not int
+        or request["protocol_version"] != 1
+    ):
+        raise ValueError("workspace helper request is invalid")
+    operation = request.get("operation")
+    expected_fields = (
+        {"protocol_version", "operation", "run_id"}
+        if operation == "inspect"
+        else {
+            "protocol_version", "operation", "run_id",
+            "workspace_image_bytes", "workspace_inode_limit",
+        }
+        if operation == "prepare"
+        else set()
+    )
+    if not expected_fields or set(request) != expected_fields:
+        raise ValueError("workspace helper request fields are invalid")
+    run_id = request.get("run_id")
+    if type(run_id) is not str or _EXT4_RUN_ID.fullmatch(run_id) is None:
+        raise ValueError("workspace helper run ID is invalid")
+    if operation == "prepare":
+        image_bytes = request["workspace_image_bytes"]
+        inode_limit = request["workspace_inode_limit"]
+        if type(image_bytes) is not int or not (16 * 1024 * 1024 <= image_bytes <= 16 * 1024 * 1024 * 1024):
+            raise ValueError("workspace image size is outside the helper protocol range")
+        if type(inode_limit) is not int or not (128 <= inode_limit <= 1_000_000):
+            raise ValueError("workspace inode limit is outside the helper protocol range")
+
+    try:
+        payload = json.dumps(
+            request, ensure_ascii=True, allow_nan=False, sort_keys=True,
+            separators=(",", ":"),
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError("workspace helper request is not valid JSON") from error
+    if len(payload.encode("utf-8")) > _EXT4_MAX_REQUEST_BYTES:
+        raise ValueError("workspace helper request exceeds the protocol size limit")
+
+    try:
+        result = subprocess.run(
+            list(_EXT4_HELPER_COMMAND),
+            input=payload,
+            text=True,
+            capture_output=True,
+            check=False,
+            shell=False,
+            timeout=_EXT4_HELPER_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError("installed workspace helper invocation failed") from error
+    if result.returncode != 0:
+        raise RuntimeError("installed workspace helper returned a failure status")
+    if not isinstance(result.stdout, str) or len(result.stdout.encode("utf-8")) > _EXT4_MAX_REQUEST_BYTES:
+        raise RuntimeError("installed workspace helper returned an invalid response size")
+    try:
+        response = json.loads(result.stdout)
+    except (json.JSONDecodeError, RecursionError) as error:
+        raise RuntimeError("installed workspace helper returned malformed JSON") from error
+    if type(response) is not dict:
+        raise RuntimeError("installed workspace helper returned an invalid response")
+    return response
+
+
+def _validate_workspace_helper_response(
+    response: dict, operation: str, run_id: str, workspace: Path
+) -> dict:
+    """Validate the helper's redacted status without accepting extra fields."""
+    if (
+        type(response) is not dict
+        or set(response) != {"protocol_version", "ok", "operation", "run_id", "status"}
+        or type(response.get("protocol_version")) is not int
+        or response["protocol_version"] != 1
+        or response.get("ok") is not True
+        or response.get("operation") != operation
+        or response.get("run_id") != run_id
+        or type(response.get("status")) is not dict
+    ):
+        raise ValueError("workspace helper response envelope is invalid")
+
+    status = response["status"]
+    status_fields = {
+        "journal_schema_version", "run_id", "state", "journal_revision",
+        "workspace", "mount", "watchdog", "ready", "verification",
+    }
+    if operation == "prepare":
+        status_fields.add("prepare_reused")
+    if set(status) != status_fields:
+        raise ValueError("workspace helper status fields are invalid")
+    if operation == "prepare":
+        if type(status["prepare_reused"]) is not bool:
+            raise ValueError("workspace helper reuse marker is invalid")
+        if status["prepare_reused"] is True:
+            raise ValueError(
+                "workspace is already prepared; choose a new run ID or recover it before retrying"
+            )
+    if (
+        type(status["journal_schema_version"]) is not int
+        or status["journal_schema_version"] != 8
+        or status["run_id"] != run_id
+        or status["state"] != "lease_armed"
+        or type(status["journal_revision"]) is not int
+        or status["journal_revision"] < 0
+        or status["ready"] is not True
+        or status["verification"] != "verified"
+    ):
+        raise ValueError("workspace helper journal is not at the verified ready boundary")
+
+    workspace_status = status["workspace"]
+    base_workspace_fields = {
+        "path", "parent_device", "parent_inode", "target_device", "target_inode",
+    }
+    root_identity_fields = {"mount_root_device", "mount_root_inode"}
+    expected_workspace_fields = base_workspace_fields | (
+        root_identity_fields if operation == "prepare" else set()
+    )
+    if type(workspace_status) is not dict or set(workspace_status) != expected_workspace_fields:
+        raise ValueError("workspace helper workspace identity is invalid")
+    if (
+        workspace_status["path"] != str(workspace)
+        or not workspace.is_absolute()
+        or str(workspace) != os.path.normpath(str(workspace))
+    ):
+        raise ValueError("workspace helper returned a different or noncanonical workspace path")
+    for key in ("parent_device", "parent_inode", "target_device", "target_inode"):
+        if type(workspace_status[key]) is not int or workspace_status[key] < 0:
+            raise ValueError("workspace helper workspace identity is incomplete")
+    if operation == "prepare":
+        for key in ("mount_root_device", "mount_root_inode"):
+            if type(workspace_status[key]) is not int or workspace_status[key] < 0:
+                raise ValueError("workspace helper mount-root identity is incomplete")
+
+    mount = status["mount"]
+    mount_fields = {
+        "generation", "mount_id", "filesystem", "source", "major", "minor",
+        "mount_namespace_device", "mount_namespace_inode",
+    }
+    if type(mount) is not dict or set(mount) != mount_fields:
+        raise ValueError("workspace helper mount identity is invalid")
+    source_match = (
+        re.fullmatch(r"/dev/loop([0-9]+)", mount["source"])
+        if type(mount["source"]) is str else None
+    )
+    if (
+        type(mount["generation"]) is not int or mount["generation"] != 1
+        or type(mount["mount_id"]) is not str or not mount["mount_id"].isdecimal()
+        or mount["filesystem"] != "ext4"
+        or source_match is None
+        or type(mount["major"]) is not int or mount["major"] != 7
+        or type(mount["minor"]) is not int
+        or mount["minor"] != int(source_match.group(1))
+    ):
+        raise ValueError("workspace helper mount is not the expected first ext4 loop-device generation")
+    for key in ("major", "minor", "mount_namespace_device", "mount_namespace_inode"):
+        if type(mount[key]) is not int or mount[key] < 0:
+            raise ValueError("workspace helper live mount identity is incomplete")
+
+    watchdog = status["watchdog"]
+    if (
+        type(watchdog) is not dict
+        or set(watchdog) != {"timer_state", "service_state", "pending_jobs_clear"}
+        or watchdog["timer_state"] != "active"
+        or watchdog["service_state"] != "inactive"
+        or watchdog["pending_jobs_clear"] is not True
+    ):
+        raise ValueError("workspace helper watchdog is not in the ready state")
+    return status
+
+
+def _ext4_status_identity(status: dict) -> dict:
+    """Return fields that must remain identical across independent inspections."""
+    workspace_status = {
+        key: value for key, value in status["workspace"].items()
+        if key not in {"mount_root_device", "mount_root_inode"}
+    }
+    return {
+        "journal_schema_version": status["journal_schema_version"],
+        "run_id": status["run_id"],
+        "state": status["state"],
+        "journal_revision": status["journal_revision"],
+        "workspace": workspace_status,
+        "mount": status["mount"],
+        "watchdog": status["watchdog"],
+        "ready": status["ready"],
+        "verification": status["verification"],
+    }
+
+
+def _verify_ext4_workspace_parent(workspace: Path, workspace_status: dict) -> None:
+    """Require the fixed workspace parent to retain the journaled directory identity."""
+    try:
+        entry = workspace.parent.lstat()
+        info = workspace.parent.stat()
+    except OSError as error:
+        raise ValueError("ext4 workspace parent is unavailable") from error
+    if (
+        stat.S_ISLNK(entry.st_mode)
+        or not stat.S_ISDIR(entry.st_mode)
+        or type(workspace_status.get("parent_device")) is not int
+        or type(workspace_status.get("parent_inode")) is not int
+        or info.st_dev != workspace_status["parent_device"]
+        or info.st_ino != workspace_status["parent_inode"]
+    ):
+        raise ValueError("ext4 workspace parent no longer matches the journaled identity")
+
+
+def _derive_ext4_workspace_root_identity(
+    workspace: Path, mount: dict, workspace_status: dict
+) -> dict:
+    """Capture the visible mount-root inode and verify its journaled parent."""
+    _verify_ext4_workspace_parent(workspace, workspace_status)
+    try:
+        entry = workspace.lstat()
+        info = workspace.stat()
+    except OSError as error:
+        raise ValueError("verified ext4 workspace path is unavailable") from error
+    if (
+        stat.S_ISLNK(entry.st_mode)
+        or not stat.S_ISDIR(entry.st_mode)
+        or os.major(info.st_dev) != mount["major"]
+        or os.minor(info.st_dev) != mount["minor"]
+        or info.st_uid != os.getuid()
+        or info.st_gid != os.getgid()
+        or stat.S_IMODE(info.st_mode) != 0o755
+    ):
+        raise ValueError("workspace path does not expose the verified ext4 mount root")
+    return {"mount_root_device": info.st_dev, "mount_root_inode": info.st_ino}
+
+
+def _prepare_ext4_workspace(config: dict, workspace: Path) -> dict:
+    """Prepare and independently inspect one fixed-path ext4 workspace."""
+    if (
+        not isinstance(workspace, Path)
+        or not workspace.is_absolute()
+        or workspace.parent != _EXT4_WORKSPACE_ROOT
+        or str(workspace) != os.path.normpath(str(workspace))
+        or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+    ):
+        raise ValueError("ext4 workspace must be a canonical child of the fixed workspace root")
+    sandbox = config.get("sandbox", {})
+    image_bytes = sandbox.get("workspace_image_bytes") if type(sandbox) is dict else None
+    inode_limit = sandbox.get("workspace_inode_limit") if type(sandbox) is dict else None
+    if (
+        type(image_bytes) is not int or type(inode_limit) is not int
+        or not (16 * 1024 * 1024 <= image_bytes <= 16 * 1024 * 1024 * 1024)
+        or not (128 <= inode_limit <= 1_000_000)
+    ):
+        raise ValueError("ext4 workspace settings are incomplete or outside the supported range")
+
+    run_id = workspace.name
+    prepared_response = _invoke_workspace_helper({
+        "protocol_version": 1,
+        "operation": "prepare",
+        "run_id": run_id,
+        "workspace_image_bytes": image_bytes,
+        "workspace_inode_limit": inode_limit,
+    })
+    prepared = _validate_workspace_helper_response(
+        prepared_response, "prepare", run_id, workspace
+    )
+    root_identity = {
+        "mount_root_device": prepared["workspace"]["mount_root_device"],
+        "mount_root_inode": prepared["workspace"]["mount_root_inode"],
+    }
+    inspected_response = _invoke_workspace_helper({
+        "protocol_version": 1,
+        "operation": "inspect",
+        "run_id": run_id,
+    })
+    inspected = _validate_workspace_helper_response(
+        inspected_response, "inspect", run_id, workspace
+    )
+    if _ext4_status_identity(prepared) != _ext4_status_identity(inspected):
+        raise ValueError("workspace helper prepare and inspect identities differ")
+    combined = dict(inspected)
+    combined["workspace"] = dict(inspected["workspace"])
+    combined["workspace"].update(root_identity)
+    return combined
+
+
+def _verify_ext4_workspace_path(workspace: Path, status: dict) -> dict:
+    """Bind the visible workspace path to the exact device and inode helper observed."""
+    workspace_status = status.get("workspace", {}) if type(status) is dict else {}
+    mount = status.get("mount", {}) if type(status) is dict else {}
+    if (
+        workspace_status.get("path") != str(workspace)
+        or type(mount.get("major")) is not int
+        or type(mount.get("minor")) is not int
+        or type(workspace_status.get("mount_root_device")) is not int
+        or type(workspace_status.get("mount_root_inode")) is not int
+    ):
+        raise ValueError("workspace helper did not provide a complete mount-root identity")
+    identity = _derive_ext4_workspace_root_identity(workspace, mount, workspace_status)
+    if (
+        identity["mount_root_device"] != workspace_status["mount_root_device"]
+        or identity["mount_root_inode"] != workspace_status["mount_root_inode"]
+    ):
+        raise ValueError("workspace path no longer identifies the verified ext4 mount root")
+    return {"device": identity["mount_root_device"], "inode": identity["mount_root_inode"]}
+
+
+def _inspect_ext4_workspace(workspace: Path, expected_status: dict) -> dict:
+    """Re-inspect the live helper state and require the original mount identity."""
+    run_id = workspace.name
+    response = _invoke_workspace_helper({
+        "protocol_version": 1,
+        "operation": "inspect",
+        "run_id": run_id,
+    })
+    inspected = _validate_workspace_helper_response(
+        response, "inspect", run_id, workspace
+    )
+    if _ext4_status_identity(expected_status) != _ext4_status_identity(inspected):
+        raise ValueError("ext4 workspace identity changed after preparation")
+    return inspected
 
 
 def load_config(path: Path) -> tuple[dict, Path, str]:
@@ -923,91 +1251,186 @@ def run_identity(run: dict) -> dict:
     """Fields identifying the run that must remain unchanged after handoff."""
     keys = ("profile", "agent", "model", "source_fixture",
             "config_sha256", "workspace", "artifacts")
-    return {key: run[key] for key in keys}
+    identity = {key: run[key] for key in keys}
+    if "workspace_ext4" in run:
+        identity["workspace_ext4"] = run["workspace_ext4"]
+    return identity
 
 def prepare(args: argparse.Namespace) -> int:
     created_directories: list[tuple[Path, int, int]] = []
     try:
         config, fixture, config_hash = load_config(args.config)
-        _reject_unintegrated_ext4_workspace_settings(config)
-        workspace, artifacts = external_dir(args.workspace, "workspace"), external_dir(args.artifacts, "artifacts")
+        sandbox_settings = config.get("sandbox", {})
+        ext4_enabled = (
+            type(sandbox_settings) is dict
+            and (
+                "workspace_image_bytes" in sandbox_settings
+                or "workspace_inode_limit" in sandbox_settings
+            )
+        )
+        if not ext4_enabled:
+            _reject_unintegrated_ext4_workspace_settings(config)
+
+        workspace = external_dir(args.workspace, "workspace")
+        artifacts = external_dir(args.artifacts, "artifacts")
         plan = args.plan_file.expanduser().resolve(strict=True)
         if not plan.is_file() or workspace.exists() or artifacts.exists():
             raise ValueError("plan must exist and workspace/artifacts must not already exist")
+        if ext4_enabled and (
+            workspace.parent != _EXT4_WORKSPACE_ROOT
+            or not workspace.is_absolute()
+            or str(workspace) != os.path.normpath(str(workspace))
+            or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+        ):
+            raise ValueError(
+                "ext4 workspace must be a canonical child of /var/lib/ai-development-standard/workspaces"
+            )
         if workspace == artifacts or workspace in artifacts.parents or artifacts in workspace.parents:
             raise ValueError("workspace and artifacts must be separate, non-nested directories")
         if workspace == fixture or fixture in workspace.parents or workspace in fixture.parents:
             raise ValueError("workspace must be separate from the source fixture")
-        workspace.parent.mkdir(parents=True, exist_ok=True)
+
+        # The ext4 parent is created and protected by the installed package.
+        # Generic Runner must never create or replace that privileged storage path.
+        if not ext4_enabled:
+            workspace.parent.mkdir(parents=True, exist_ok=True)
         artifacts.mkdir(parents=True, exist_ok=False)
         artifact_stat = artifacts.lstat()
         created_directories.append((artifacts, artifact_stat.st_dev, artifact_stat.st_ino))
-        workspace.mkdir(parents=True, exist_ok=False)
-        workspace_stat = workspace.lstat()
-        created_directories.append((workspace, workspace_stat.st_dev, workspace_stat.st_ino))
+
+        ext4_status = None
+        if ext4_enabled:
+            # From this point onward helper side effects may have happened.
+            # Never add this workspace to created_directories: ambiguous mount,
+            # loop, and journal state belongs to the privileged recovery path.
+            ext4_status = _prepare_ext4_workspace(config, workspace)
+            _verify_ext4_workspace_path(workspace, ext4_status)
+            if any(workspace.iterdir()):
+                raise ValueError("prepared ext4 workspace is not empty; preserving it for recovery")
+        else:
+            workspace.mkdir(parents=True, exist_ok=False)
+            workspace_stat = workspace.lstat()
+            created_directories.append((workspace, workspace_stat.st_dev, workspace_stat.st_ino))
+
         shutil.copytree(fixture, workspace, symlinks=True, dirs_exist_ok=True)
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
+            _inspect_ext4_workspace(workspace, ext4_status)
+
         before = manifest(workspace, config["protected_files"])
         write_json(artifacts / "manifest-before.json", before)
         shutil.copy2(plan, artifacts / "plan-before-run.md")
         shutil.copy2(args.config.resolve(), artifacts / "config.json")
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
+
         baseline = run_command(config, workspace)
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
+            _inspect_ext4_workspace(workspace, ext4_status)
         atomic_write(artifacts / "baseline.stdout.txt", baseline.stdout)
         after_baseline = manifest(workspace, config["protected_files"])
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
         baseline_changes = [
             name for name in sorted(set(before["files"]) | set(after_baseline["files"]))
             if before["files"].get(name) != after_baseline["files"].get(name)
         ]
-        write_json(artifacts / "baseline.json", {"command": config["command"],
-                    "exit_code": baseline.returncode, "expected_exit_code": config["expected_baseline_exit_code"],
-                    "timed_out": getattr(baseline, "timed_out", False)})
-        identity = {"profile": config["name"], "agent": args.agent, "model": args.model,
-                    "source_fixture": str(fixture), "config_sha256": config_hash,
-                    "workspace": str(workspace), "artifacts": str(artifacts)}
+        write_json(artifacts / "baseline.json", {
+            "command": config["command"],
+            "exit_code": baseline.returncode,
+            "expected_exit_code": config["expected_baseline_exit_code"],
+            "timed_out": getattr(baseline, "timed_out", False),
+        })
+
+        identity = {
+            "profile": config["name"],
+            "agent": args.agent,
+            "model": args.model,
+            "source_fixture": str(fixture),
+            "config_sha256": config_hash,
+            "workspace": str(workspace),
+            "artifacts": str(artifacts),
+        }
+        if ext4_enabled:
+            identity["workspace_ext4"] = ext4_status
         prepare_seal = prepared_evidence_hash(artifacts, identity)
-        write_json(artifacts / "run.json", {"schema_version": 1, "status": "PREPARED",
-                    **identity, "prepare_evidence_sha256": prepare_seal})
-        matched = [pattern for pattern in config["baseline_required_patterns"]
-                   if re.search(pattern, baseline.stdout, re.MULTILINE)]
-        print(f"Profile: {config['name']}\nWorkspace: {workspace}\nBaseline exit code: {baseline.returncode}")
-        if baseline_changes:
-            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
-            run.update({"status": "BLOCKED", "evidence_complete": False,
-                        "integrity_errors": ["Baseline command modified protected files: " + ", ".join(baseline_changes)]})
-            write_json(artifacts / "run.json", run)
-            print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
-            return 1
+
+        matched = [
+            pattern for pattern in config["baseline_required_patterns"]
+            if re.search(pattern, baseline.stdout, re.MULTILINE)
+        ]
         status_errors = baseline_status_errors(config, baseline.stdout)
         declared_tests = config["baseline_expected_failures"] + config["baseline_expected_passes"]
         summary = re.search(r"(?m)^Ran (\d+) tests? in ", baseline.stdout)
         if not declared_tests:
             status_errors.append("profile must declare at least one expected baseline test outcome")
         if not summary or int(summary.group(1)) != len(declared_tests):
-            status_errors.append(f"baseline test count mismatch: expected {len(declared_tests)}, got {summary.group(1) if summary else 'missing'}")
-        if (getattr(baseline, "timed_out", False)
-                or baseline.returncode != config["expected_baseline_exit_code"]
-                or len(matched) != len(config["baseline_required_patterns"]) or status_errors):
-            run = json.loads((artifacts / "run.json").read_text(encoding="utf-8"))
-            run.update({"status": "BLOCKED", "evidence_complete": False,
-                        "integrity_errors": ["Baseline did not match its configured failure contract"
-                                             + (" (timeout)" if getattr(baseline, "timed_out", False) else "")]
-                                             + status_errors})
-            write_json(artifacts / "run.json", run)
+            status_errors.append(
+                f"baseline test count mismatch: expected {len(declared_tests)}, "
+                f"got {summary.group(1) if summary else 'missing'}"
+            )
+
+        baseline_failed = (
+            getattr(baseline, "timed_out", False)
+            or baseline.returncode != config["expected_baseline_exit_code"]
+            or len(matched) != len(config["baseline_required_patterns"])
+            or bool(status_errors)
+        )
+        run_record = {
+            "schema_version": 1,
+            "status": "BLOCKED" if baseline_changes or baseline_failed else "PREPARED",
+            **identity,
+            "prepare_evidence_sha256": prepare_seal,
+        }
+        if baseline_changes:
+            run_record.update({
+                "evidence_complete": False,
+                "integrity_errors": [
+                    "Baseline command modified protected files: " + ", ".join(baseline_changes)
+                ],
+            })
+        elif baseline_failed:
+            run_record.update({
+                "evidence_complete": False,
+                "integrity_errors": [
+                    "Baseline did not match its configured failure contract"
+                    + (" (timeout)" if getattr(baseline, "timed_out", False) else "")
+                ] + status_errors,
+            })
+
+        # Make the final live helper observation immediately before publishing
+        # the terminal prepare decision. PREPARED is never visible if the lease
+        # expired or the mount identity changed during evidence construction.
+        if ext4_enabled:
+            _verify_ext4_workspace_path(workspace, ext4_status)
+            _inspect_ext4_workspace(workspace, ext4_status)
+        write_json(artifacts / "run.json", run_record)
+        print(
+            f"Profile: {config['name']}\nWorkspace: {workspace}\n"
+            f"Baseline exit code: {baseline.returncode}"
+        )
+        if baseline_changes:
+            print("Baseline command modified protected files; do not start an agent run.", file=sys.stderr)
+            return 1
+        if baseline_failed:
             print("Baseline did not match its configured failure contract; do not start an agent run.", file=sys.stderr)
             for status_error in status_errors:
                 print("- " + status_error, file=sys.stderr)
             return 1
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
-        # A failed prepare has not handed control to an external agent. Remove
-        # only directories this invocation created and whose inode identity is
-        # still the one recorded immediately after mkdir. Never follow a
-        # replacement symlink or recursively delete an unrelated directory.
+        # A failed ordinary prepare may remove only directories created by this
+        # invocation. An ext4 workspace is never in this list: helper invocation
+        # may already have created a loop device, mount, or durable journal.
         cleanup_errors = []
         for directory, device, inode in reversed(created_directories):
             try:
                 current = directory.lstat()
-                if (stat.S_ISDIR(current.st_mode)
-                        and (current.st_dev, current.st_ino) == (device, inode)):
+                if (
+                    stat.S_ISDIR(current.st_mode)
+                    and (current.st_dev, current.st_ino) == (device, inode)
+                ):
                     shutil.rmtree(directory)
             except FileNotFoundError:
                 pass

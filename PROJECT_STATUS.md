@@ -6,17 +6,17 @@
 ## Актуальное состояние GitHub
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
-- `main` HEAD: `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62`.
+- `main` HEAD: `0a56b1a75badf09395db35302cd4726d61c5381a`.
 - PR #13 — merged; merge commit `10961784b267232108526ac67d45c8104085fefb`.
 - PR #14 — merged; merge commit `b8b08023038c9a0d5d6884554dc262c89c4cabea`.
-- PR #15 — merged; merge commit и текущий `main` HEAD: `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62`.
-- PR #16 — открыт, Ready for review, не merged. Ветка `feat/generic-runner-ext4-config-contract`, base `main`, проверенный code HEAD `199aa1aa425a8fcc1aaaca9bce6f1fc4df707f0b`, последний проверенный docs HEAD `c26e55a32f2c43a24d6cf6bf18b323fbce6e3181`, отставание от main: 0. Слияние PR #16 отдельно не разрешено.
-- CI PR #16: run `48348112308`, **SUCCESS** на точном docs HEAD `c26e55a...`; оба задания прошли. Полный repository suite: 704 теста, 14 skipped, 0 failures; benchmark baseline/reference, consumer acceptance/unit tests и Windows finalization checks прошли. Предыдущий docs-head run `48347798376` также прошёл на `64520a5...`.
-- CI на main после PR #15: run `48343124823`, **SUCCESS** на main HEAD `808fe5a...`.
-- Привилегированный Gate B: run `48336007703`, **SUCCESS**; все 21 рабочих шага завершились успешно на одноразовом Ubuntu 24.04 runner.
-- Graphify review для PR #16 всё ещё относится к устаревшему SHA `11d05a0e...`; его замечание о неработающем validator относится к старой версии кода. Запрос обновления на HEAD `199aa1a...` ожидает обработки. Не считать Graphify Review завершённым.
-- Доступ к настройкам branch protection ранее возвращал HTTP 403; наличие защиты `main` не подтверждено.
-- Status/plan documentation обновлены после code checkpoint; итоговый CI повторно прошёл на docs HEAD `c26e55a...`.
+- PR #15 — merged; merge commit `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62`.
+- PR #16 — merged; merge commit и текущий `main` HEAD: `0a56b1a75badf09395db35302cd4726d61c5381a`.
+- CI после merge PR #16: run `48352498278`, **SUCCESS** на точном merge commit; Linux validation и Windows finalization checks прошли. Полный suite: 704 теста, 14 skipped.
+- Привилегированный Gate B: run `48336007703`, **SUCCESS**; все 21 рабочих шага завершились успешно на одноразовом Ubuntu runner.
+- PR #17 — Draft, open, не merged: [Integrate ext4 workspace preparation into Generic Runner](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/17). Ветка `feat/generic-runner-ext4-prepare`; implementation code HEAD `a1047e105e352e14bc8d2cdf91549f7ab2e899e8`; последний проверенный PR HEAD перед контрольной документационной синхронизацией `6d2effb1d21709c3a9a775f472f9ff23828364b7`; актуальный контрольный commit `0f50180f396134517a2adfb0aa0f8e0e629b27e6`; base `main` — `0a56b1a75badf09395db35302cd4726d61c5381a`.
+- CI PR #17: run `48374149376`, **SUCCESS** на точном HEAD `6d2effb1d21709c3a9a775f472f9ff23828364b7`; Linux validation (compile, documentation, installer, benchmark, consumer acceptance и unit tests) и Windows finalization locking завершились успешно. CI для последнего документационного commit `0f50180f396134517a2adfb0aa0f8e0e629b27e6` ожидает выполнения: run `48383360625`.
+- Privileged Generic Runner Gate D acceptance ещё не запускался. Его разрешено запускать только вручную на `main` с явным owner confirmation; workflow не запускается из PR-controlled кода.
+- Постоянные ext4 quotas не включались; shipped profiles не менялись.
 
 ## Подтверждённые завершённые этапы
 
@@ -33,34 +33,38 @@
 
 ### Gate C — конфигурационный контракт Generic Runner
 
-PR #16: [Add ext4 workspace configuration contract and fail-closed guard](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/16).
+- PR #16 merged.
+- `sandbox.workspace_image_bytes` и `sandbox.workspace_inode_limit` принимаются только вместе; оба значения — exact integers (bool отклоняется).
+- Диапазоны: image 16 MiB–16 GiB, inode limit 128–1,000,000; требуется `sandbox.mode: required` на Linux.
+- Если ключи отсутствуют, существующее поведение Generic Runner не меняется.
+- В shipped profiles ext4-настройки не добавлены. Inode limit задаёт число inode при форматировании; это не user/project quota.
 
-- `sandbox.workspace_image_bytes` и `sandbox.workspace_inode_limit` принимаются только вместе.
-- Оба значения должны быть exact integers (bool отклоняется); диапазоны совпадают с протоколом helper: image 16 MiB–16 GiB, inode limit 128–1,000,000.
-- Для этих настроек обязательно `sandbox.mode: required`; платформа должна быть Linux.
-- Если оба ключа отсутствуют, существующее поведение Generic Runner не меняется.
-- Общий guard блокирует неподдерживаемые ext4-настройки и в `prepare`, и в `finalize`: prepare не создаёт workspace/artifacts; finalize не переходит к acceptance и не изменяет evidence.
-- Лимиты локально заданы в runner, чтобы не нарушать Python `-I` import isolation; отдельный тест сверяет их с privileged helper protocol constants.
-- Руководство и implementation plan обновлены; shipped profiles не менялись, ext4 quotas не включены.
+### Gate D — интеграция Generic Runner prepare (PR #17, в работе)
 
-### Проверки PR #16
+Реализовано в ветке PR #17:
 
-- Run `48344750065` — намеренный RED до реализации: новые контрактные тесты обнаружили отсутствующие проверки (12 failures, 2 errors).
-- Run `48345155664` — обнаружил регрессию промежуточного исправления: импорт helper-модуля ломал запуск runner с Python `-I`; корневая причина устранена.
-- Run `48346976373` — новый тест обнаружил отсутствие fail-closed guard в `finalize` (1 failure); guard добавлен в общий pre-finalization path.
-- Run `48347326558` — **SUCCESS** на code HEAD `199aa1a...`; 704 теста, 14 skipped. Run `48347798376` — **SUCCESS** на docs HEAD `64520a5...`; run `48348112308` — **SUCCESS** на последнем docs HEAD `c26e55a...`, оба CI jobs прошли.
+- Строгий runner adapter вызывает только установленный helper через фиксированную sudo-команду; checkout-код не запускается от root.
+- Workspace path — только canonical child `/var/lib/ai-development-standard/workspaces/<run_id>`; run ID проверяется.
+- Controller возвращает `created_by_this_call`; helper помечает `prepare_reused`. Повторный или конкурентный запуск с тем же run ID отклоняется до заполнения workspace.
+- Runner проверяет schema-v8, `lease_armed`, mount generation 1, ext4 identity, watchdog, journaled parent device/inode и видимые mount-root device/inode.
+- Проверки повторяются после fixture copy и baseline; redacted `workspace_ext4` включён в prepared-evidence identity/hash; run token не раскрывается.
+- Если helper invocation мог создать mount/loop/journal, runner сохраняет workspace и journal. Удалять разрешено только собственные artifacts; runner не выполняет unmount/detach/recursive ext4 cleanup.
+- `finalize` остаётся fail closed до Gate E.
+- Manual-only privileged workflow требует одновременно `github.actor` и `github.triggering_actor` владельца репозитория и явный `confirm_privileged_probe=true`; Gate D probe выполняется только на `main`.
+- Implementation code HEAD `a1047e105e352e14bc8d2cdf91549f7ab2e899e8` прошёл CI run `48370616331`. Документационный checkpoint `9fd9f998f121885cbc2c894b52ab61abf69a6932` прошёл run `48373649867`. Текущий PR HEAD `6d2effb1d21709c3a9a775f472f9ff23828364b7` прошёл полный required CI run `48374149376`: Linux validation (compile, documentation, installer, benchmark, consumer acceptance и unit tests) и Windows finalization locking — SUCCESS.
+- Остаётся обязательная disposable privileged acceptance на `main`. До неё Gate D не объявляется завершённым.
 
 ## Незавершённое и следующий шаг
 
-1. Проверить итоговый diff PR #16 и дождаться актуального Graphify review либо зафиксировать, что он не завершился на текущем HEAD.
-2. Запросить отдельное разрешение владельца на merge PR #16. Не объединять его без такого разрешения.
-3. После merge перейти к Gate D — интеграции ext4 lifecycle в Generic Runner `prepare`: trusted helper invocation, exact journal/mount identity verification, безопасное заполнение mounted filesystem и fail-closed обработка ошибок.
-4. Затем отдельно спроектировать и реализовать Gate E — normal finalization/recovery ordering. Не считать Gate D достаточным для включения workspace quota.
-5. Gate F — полный privileged acceptance и финальная проверка diff/CI на новом main HEAD.
+1. Manual-only Gate D acceptance workflow подготовлен в `.github/workflows/linux-sandbox-probe.yml`; он не запускался из PR branch и допускает запуск только вручную на `main` с owner/triggering-actor checks и явным подтверждением.
+2. PR #17 сверён с GitHub 2026-12-09: head `6d2effb1d21709c3a9a775f472f9ff23828364b7`, base `main` (`0a56b1a75badf09395db35302cd4726d61c5381a`), 12 изменённых файлов, 54 коммита, mergeable; latest required CI run `48374149376` — SUCCESS на точном HEAD, оба jobs успешны.
+3. PR #17 остаётся Draft и не объединён. Для перевода из Draft и merge требуется отдельное разрешение владельца.
+4. После merge запросить отдельное подтверждение для privileged Gate D acceptance на `main`; проверить Generic Runner prepare через установленный helper и запись candidate UID/GID 65534 в ext4 workspace.
+5. После успешной Gate D acceptance продолжить Gate E — normal finalization/recovery ordering; затем Gate F — полный privileged acceptance и финальная проверка CI на новом `main` HEAD.
 
 ## Постоянные ограничения
 
-- Не запускать privileged workflow из PR-controlled кода; только вручную на main с явным owner confirmation.
+- Не запускать privileged workflow из PR-controlled кода; только вручную на `main` с явным owner confirmation.
 - Не включать постоянные ext4 quotas и не добавлять ext4-настройки в shipped profiles без отдельного разрешения владельца после полного lifecycle acceptance.
 - Не запускать runner или candidate без обязательной изоляции там, где профиль требует sandbox.
 - До выпуска заменить зарезервированный `.invalid` maintainer contact в Debian package metadata.

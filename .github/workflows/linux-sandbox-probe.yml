@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   bubblewrap:
-    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/diagnose/workspace-helper-prepare-invocation') && github.actor == 'aptimezhidov98-ops' && inputs.confirm_privileged_probe == true
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/diagnose/workspace-helper-prepare-invocation') && github.actor == 'aptimezhidov98-ops' && github.triggering_actor == 'aptimezhidov98-ops' && inputs.confirm_privileged_probe == true
     name: Verify Bubblewrap on Ubuntu 24.04
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1108,3 +1108,131 @@ jobs:
           # This is deliberately the final step. The hosted runner is
           # disposable; do not bypass the journal with generic cleanup or add
           # a cleanup operation to protocol v1.
+
+
+      - name: Probe Generic Runner ext4 prepare integration
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          probe_user="workspace-helper-probe"
+          probe_group="workspace-helper-probe"
+          run_id="gate-d-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          workspace="/var/lib/ai-development-standard/workspaces/${run_id}"
+          image="/var/lib/ai-development-standard/images/${run_id}.img"
+          probe_root="$RUNNER_TEMP/generic-runner-gate-d-${GITHUB_RUN_ID}"
+          fixture="$GITHUB_WORKSPACE/.gate-d-fixture-${GITHUB_RUN_ID}"
+          trap 'rm -rf "$fixture"' EXIT
+
+          if [[ -e "$workspace" || -e "$image" ]]; then
+            echo "::error::Gate D run ID unexpectedly already exists."
+            exit 1
+          fi
+
+          install -d -m 0755 "$fixture"
+          cat > "$fixture/TASK.md" <<'EOF'
+          Disposable Gate D workspace write probe. This fixture is not a shipped profile.
+          EOF
+          cat > "$fixture/gate_d_probe.py" <<'PY'
+          from pathlib import Path
+
+          Path(".gate-d-write-probe").write_text(
+              "written-by-candidate-uid-65534\n",
+              encoding="utf-8",
+          )
+          print("FAIL: gate_d_smoke")
+          print("Ran 1 test in 0.001s")
+          raise SystemExit(1)
+          PY
+
+          install -d -m 0755 "$probe_root"
+          cat > "$probe_root/config.json" <<EOF
+          {
+            "schema_version": 1,
+            "name": "gate-d-ext4-prepare-smoke",
+            "fixture": ".gate-d-fixture-${GITHUB_RUN_ID}",
+            "command": ["{python}", "-I", "-S", "{workspace}/gate_d_probe.py"],
+            "timeout_seconds": 15,
+            "expected_baseline_exit_code": 1,
+            "baseline_required_patterns": ["FAIL: gate_d_smoke"],
+            "baseline_expected_failures": ["gate_d_smoke"],
+            "baseline_expected_passes": [],
+            "protected_files": ["TASK.md"],
+            "sandbox": {
+              "mode": "required",
+              "workspace_image_bytes": 67108864,
+              "workspace_inode_limit": 1024
+            }
+          }
+          EOF
+          cat > "$probe_root/plan.md" <<'EOF'
+          Gate D disposable privileged prepare smoke test. No external agent is launched.
+          EOF
+          sudo -n chown "$probe_user:$probe_group" "$probe_root" "$probe_root/config.json" "$probe_root/plan.md"
+          sudo -n chmod 0755 "$probe_root"
+          sudo -n chmod 0644 "$probe_root/config.json" "$probe_root/plan.md"
+
+          echo "Generic Runner source commit: $(git rev-parse HEAD)"
+          sudo -n /usr/sbin/runuser -u "$probe_user" -- \
+            /usr/bin/python3 -I -B "$GITHUB_WORKSPACE/scripts/agent_benchmark_generic.py" \
+            prepare \
+            --config "$probe_root/config.json" \
+            --workspace "$workspace" \
+            --artifacts "$probe_root/artifacts" \
+            --plan-file "$probe_root/plan.md" \
+            --agent "gate-d-probe" \
+            --model "generic-runner-ext4-prepare-smoke"
+
+          test -f "$workspace/.gate-d-write-probe"
+          test "$(cat "$workspace/.gate-d-write-probe")" = "written-by-candidate-uid-65534"
+          [[ "$(findmnt -T "$workspace" -n -o FSTYPE)" == "ext4" ]]
+
+          python3 - "$probe_root/artifacts/run.json" "$workspace" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          run_path = Path(sys.argv[1])
+          workspace = Path(sys.argv[2])
+          raw = run_path.read_text(encoding="utf-8")
+          run = json.loads(raw)
+          ext4 = run["workspace_ext4"]
+          mount = ext4["mount"]
+          root = ext4["workspace"]
+          parent_stat = workspace.parent.stat()
+          workspace_stat = workspace.stat()
+
+          assert run["status"] == "PREPARED", run
+          assert run["workspace"] == str(workspace), run
+          assert ext4["prepare_reused"] is False, ext4
+          assert ext4["journal_schema_version"] == 8, ext4
+          assert ext4["state"] == "lease_armed", ext4
+          assert ext4["ready"] is True and ext4["verification"] == "verified", ext4
+          assert mount["generation"] == 1 and mount["filesystem"] == "ext4", mount
+          assert ext4["watchdog"] == {
+              "timer_state": "active",
+              "service_state": "inactive",
+              "pending_jobs_clear": True,
+          }, ext4["watchdog"]
+          assert root["parent_device"] == parent_stat.st_dev
+          assert root["parent_inode"] == parent_stat.st_ino
+          assert root["mount_root_device"] == workspace_stat.st_dev
+          assert root["mount_root_inode"] == workspace_stat.st_ino
+          assert os.major(workspace_stat.st_dev) == mount["major"]
+          assert os.minor(workspace_stat.st_dev) == mount["minor"]
+          assert "run_token" not in raw
+          print("PASS: Generic Runner published PREPARED evidence for the verified ext4 mount")
+          print("PASS: prepared evidence contains no journal run token")
+          PY
+
+          [[ "$(sudo -n stat -c '%s' "$image")" -eq 67108864 ]]
+          inode_count="$(sudo -n tune2fs -l "$image" | sed -n 's/^Inode count:[[:space:]]*//p')"
+          [[ "$inode_count" -eq 1024 ]]
+          features="$(sudo -n tune2fs -l "$image" | sed -n 's/^Filesystem features:[[:space:]]*//p')"
+          if grep -Eq '(^|[[:space:]])quota([[:space:]]|$)' <<<"$features"; then
+            echo "::error::Gate D unexpectedly enabled ext4 quota features."
+            exit 1
+          fi
+          echo "PASS: ext4 image size and inode count match the request; quota feature remains disabled"
+          echo "The disposable runner owns this mount; watchdog remains armed. No generic cleanup is performed."

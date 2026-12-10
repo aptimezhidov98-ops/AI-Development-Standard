@@ -124,7 +124,7 @@ class Ext4WorkspaceConfigContractTests(unittest.TestCase):
         self.assertTrue(required)
         self.assertEqual(cgroup_mode, "disabled")
 
-    def test_prepare_fails_closed_before_creating_workspace_for_unintegrated_ext4_settings(self):
+    def test_prepare_rejects_noncanonical_ext4_workspace_before_creating_workspace(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config_path = root / "profile.json"
@@ -160,7 +160,7 @@ class Ext4WorkspaceConfigContractTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-            self.assertIn("not yet integrated", result.stderr)
+            self.assertIn("canonical child of", result.stderr)
             self.assertFalse(workspace.exists())
             self.assertFalse(artifacts.exists())
 

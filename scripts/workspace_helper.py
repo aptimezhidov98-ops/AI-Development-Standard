@@ -44,6 +44,7 @@ _PUBLIC_FIELDS = {
     "watchdog",
     "ready",
     "verification",
+    "prepare_reused",
 }
 _PUBLIC_NESTED_FIELDS = {
     "workspace": {
@@ -302,6 +303,8 @@ def _validate_public_status(status: object) -> dict:
             type(value) is not dict or not set(value).issubset(allowed)
         ):
             raise ValueError("operation handler returned an unsafe nested status shape")
+    if "prepare_reused" in status and type(status["prepare_reused"]) is not bool:
+        raise ValueError("operation handler returned an invalid prepare reuse marker")
     try:
         json.dumps(status, ensure_ascii=True, allow_nan=False)
     except (TypeError, ValueError) as error:
@@ -632,6 +635,10 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
     if existing is not None and existing.get("state") == "lease_armed":
         existing_status = _inspect_operation(request, invoker, modules)
         if existing_status.get("ready") is True:
+            # The runner must distinguish a newly prepared workspace from an
+            # idempotent retry. Reuse is safe to inspect, but must not permit a
+            # second prepare process to populate the same mount concurrently.
+            existing_status["prepare_reused"] = True
             return existing_status
         raise ValueError("existing workspace is no longer at the verified ready boundary")
 
@@ -649,6 +656,22 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         watchdog_script=LIBRARY_ROOT / "watchdog_expiry.py",
         diagnostic_callback=lambda stage: setattr(modules, "diagnostic_stage", stage),
     )
+    if (
+        not isinstance(controller_result, dict)
+        or controller_result.get("state") != "lease_armed"
+        or type(controller_result.get("created_by_this_call")) is not bool
+    ):
+        raise ValueError("controller did not identify the origin of the prepared workspace")
+    if controller_result["created_by_this_call"] is False:
+        # The controller may have resumed a journal created by a concurrent
+        # invocation after our initial read found no journal. Inspect it, but
+        # never transfer the reused mount to Generic Runner for population.
+        modules.diagnostic_stage = "prepare_concurrent_reuse_inspection"
+        existing_status = _inspect_operation(request, invoker, modules)
+        if existing_status.get("ready") is not True:
+            raise ValueError("concurrently prepared workspace is not at the verified ready boundary")
+        existing_status["prepare_reused"] = True
+        return existing_status
 
     # The controller releases its locks before returning. Reacquire the same
     # lifecycle lock before independent verification, ownership change, and
@@ -660,9 +683,7 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         modules.diagnostic_stage = "prepare_read_journal"
         journal = session.read()
         if (
-            not isinstance(controller_result, dict)
-            or controller_result.get("state") != "lease_armed"
-            or controller_result.get("journal") != journal
+            controller_result.get("journal") != journal
         ):
             raise ValueError("controller result differs from the durable workspace journal")
 
@@ -680,6 +701,7 @@ def _prepare_operation(request: dict, invoker: dict, modules) -> dict:
         if status.get("ready") is not True:
             raise ValueError("prepared workspace did not pass the complete readiness check")
         status["workspace"].update(root_identity)
+        status["prepare_reused"] = False
         _write_public_status(paths["public_status"], status)
         modules.diagnostic_stage = "prepare_final_journal_check"
         if session.read() != journal:

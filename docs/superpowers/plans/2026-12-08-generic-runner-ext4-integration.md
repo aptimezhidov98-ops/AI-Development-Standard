@@ -1,18 +1,30 @@
 # Generic Runner ↔ ext4 workspace integration plan
 
-**Date:** 2026-12-08  
-**Status:** Gates A–C verified; PR #16 awaits owner merge approval  
-**Target:** PR #16, `feat/generic-runner-ext4-config-contract` (Gate C); Gates D–F follow in separate reviewed changes  
-**Reviewed code baseline:** `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62` (main)  
-**Reviewed documentation checkpoint:** `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62` (main)
+**Original design date:** 2026-12-08  
+**Current status (2026-12-09):** Gate C merged; Gate D implementation in Draft PR #17; privileged acceptance pending  
+**Current target:** PR #17, `feat/generic-runner-ext4-prepare` (Gate D prepare); Gate E finalization/recovery and Gate F full acceptance remain separate  
+**Main baseline after Gate C merge:** `0a56b1a75badf09395db35302cd4726d61c5381a`  
+**Latest documented PR #17 checkpoint:** `2573c8aeb4b7addba584d8c29278ea198bd75794`
 
 ## Goal
 
-Integrate the existing schema-v8 ext4 workspace lifecycle with the Generic Runner's `prepare` path without weakening the current fail-closed behavior. Workspace quotas remain opt-in and disabled in every shipped profile until the complete lifecycle and privileged live-test matrix pass and the repository owner separately authorizes enablement.
+Integrate the existing schema-v8 ext4 workspace lifecycle with the Generic Runner's `prepare` path without weakening the current fail-closed behavior. Permanent user/project ext4 quotas remain disabled in every shipped profile; the image's fixed filesystem capacity and inode count are not quota accounting.
 
-This document is a design gate, not a claim that the runner integration or workspace quota is implemented.
+This document records the original design gate and its resolution. The current implementation task list is `docs/superpowers/plans/2026-12-09-generic-runner-ext4-prepare.md`. Gate D is not complete until disposable privileged acceptance passes on `main`; normal ext4 finalization/recovery remains fail closed until Gate E.
 
-## Confirmed repository facts
+## Current implementation checkpoint
+
+- PR #16 merged to `main` as `0a56b1a75badf09395db35302cd4726d61c5381a`; main CI run `48352498278` passed (704 tests, 14 skipped, both jobs successful).
+- PR #17 is a Draft PR and is not merged. It integrates Generic Runner `prepare` with the installed root-owned helper; it does not integrate `finalize`.
+- The runner accepts only a canonical workspace path under `/var/lib/ai-development-standard/workspaces/<run_id>`, invokes the fixed sudo-authorized installed helper, verifies prepare plus independent inspect, and binds redacted ext4 identity into `run.json` evidence.
+- The controller returns `created_by_this_call`; the helper publishes `prepare_reused`. The runner rejects reused or concurrently prepared run IDs before fixture population.
+- The runner checks the journaled workspace-parent device/inode and visible mount-root device/inode, and repeats mount/watchdog verification after fixture copy and baseline execution.
+- If any failure occurs after helper invocation may have started, the runner preserves the ext4 workspace and journal. Only runner-owned artifacts may be removed; no runner-side unmount/detach/recursive ext4 cleanup is permitted.
+- Latest code-only CI checkpoint `863073fbc006630db4b68ff44e6573da0af63ac2`: **SUCCESS**, 724 tests, 14 skipped, both workflow jobs successful. Later documentation/test commits are being revalidated on the current PR HEAD.
+- The disposable privileged Generic Runner acceptance has not yet been dispatched. It must run only manually on `main` with the workflow's explicit owner confirmation input. No privileged workflow is run from PR-controlled code.
+- Permanent ext4 quotas are not enabled. Shipped benchmark profiles remain unchanged.
+
+## Original repository facts at the initial design checkpoint (historical)
 
 1. On the reviewed main baseline, `scripts/agent_benchmark_generic.py::_validate_sandbox_settings()` rejects ext4 workspace keys. PR #16 adds the Gate C validator; it is not merged yet.
 2. On main, `prepare()` still creates an ordinary directory. PR #16 adds a pre-side-effect fail-closed guard for ext4 keys; it does not yet integrate the helper or mount lifecycle.
@@ -24,9 +36,11 @@ This document is a design gate, not a claim that the runner integration or works
 8. The Generic Runner's current prepare exception handler only removes directories created by that invocation after checking their inode. It does not own ext4 journal reconciliation and must not become an alternative mount/image cleanup mechanism.
 9. Normal finalization is not yet integrated into the Generic Runner. Its current `finalize()` assumes an ordinary mounted workspace and has no schema-v8 candidate-stop, watchdog-stop, freeze/snapshot, unmount/detach, restore, or cleanup orchestration.
 
-## Blocking design decisions / security gates
+## Original design gates and current resolution
 
 ### 1. Privileged controller boundary
+
+**Current status:** Resolved by PRs #14 and #15. The installed root-owned helper, strict protocol v1, and exact sudoers command are the only privileged entry point; the Generic Runner does not execute checkout-controlled code as root.
 
 Do not invoke `sudo python <checkout>/scripts/...` or `sudo -m scripts.ext4_workspace_controller` from the runner. The checkout and its Python source may be writable by the unprivileged caller; executing that code as root would turn a workspace feature into arbitrary root-code execution.
 
@@ -42,6 +56,8 @@ The exact installation/authorization model (for example a fixed sudoers command 
 
 ### 2. Workspace ownership and fixture population
 
+**Current status:** Implemented in the PR #17 Gate D branch. The helper assigns the mounted root to the invoking host user with mode 0755; Bubblewrap maps that host identity to UID/GID 65534 inside the candidate namespace. The live Generic Runner acceptance remains pending.
+
 The ext4 controller mounts an ext4 root before returning. The runner must not copy fixture files before the mount, because that would populate the hidden mountpoint rather than the mounted filesystem.
 
 Define and test the ownership/mode contract for:
@@ -54,6 +70,8 @@ Define and test the ownership/mode contract for:
 Do not solve this with a world-writable workspace. The privileged helper may need a narrowly defined post-mount permission/ownership operation or a safe population operation. It must not grant the candidate access to checkout, artifacts, journal, image, or host paths.
 
 ### 3. Prepare ordering and failure semantics
+
+**Current status:** Implemented in the PR #17 Gate D branch with strict helper prepare/inspect checks, mount and parent identity checks, post-copy/post-baseline verification, evidence binding, and preservation of ambiguous ext4 resources. Full privileged acceptance remains pending.
 
 Required successful order:
 
