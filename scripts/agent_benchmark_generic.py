@@ -522,7 +522,7 @@ def _verify_ext4_workspace_initially_empty(workspace: Path) -> None:
     lost_found = entries[0]
     try:
         entry = lost_found.lstat()
-        info = lost_found.stat()
+        info = entry
     except OSError as error:
         raise ValueError("ext4 lost+found directory is unavailable") from error
     if (
