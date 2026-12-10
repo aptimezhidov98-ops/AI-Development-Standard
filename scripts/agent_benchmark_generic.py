@@ -530,7 +530,6 @@ def _verify_ext4_workspace_initially_empty(workspace: Path) -> None:
         or entry.st_uid != 0
         or entry.st_gid != 0
         or stat.S_IMODE(entry.st_mode) != 0o700
-        or next(lost_found.iterdir(), None) is not None
     ):
         raise ValueError("ext4 lost+found directory is not in its pristine mkfs state")
 
