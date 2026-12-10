@@ -1120,7 +1120,7 @@ jobs:
           run_id="gate-d-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           workspace="/var/lib/ai-development-standard/workspaces/${run_id}"
           image="/var/lib/ai-development-standard/images/${run_id}.img"
-          probe_root="$RUNNER_TEMP/generic-runner-gate-d-${GITHUB_RUN_ID}"
+          probe_root="/var/lib/ai-development-standard/probes/generic-runner-gate-d-${GITHUB_RUN_ID}"
           source_root="$probe_root/source"
           fixture="$GITHUB_WORKSPACE/.gate-d-fixture-${GITHUB_RUN_ID}"
           fixture_name=".gate-d-fixture-${GITHUB_RUN_ID}"
@@ -1147,7 +1147,8 @@ jobs:
           raise SystemExit(1)
           PY
 
-          install -d -m 0755 "$probe_root"
+          sudo -n install -d -o root -g root -m 0711 /var/lib/ai-development-standard/probes
+          sudo -n install -d -o "$probe_user" -g "$probe_group" -m 0700 "$probe_root"
           cat > "$probe_root/config.json" <<EOF
           {
             "schema_version": 1,
@@ -1171,7 +1172,7 @@ jobs:
           Gate D disposable privileged prepare smoke test. No external agent is launched.
           EOF
           sudo -n chown "$probe_user:$probe_group" "$probe_root" "$probe_root/config.json" "$probe_root/plan.md"
-          sudo -n chmod 0755 "$probe_root"
+          sudo -n chmod 0700 "$probe_root"
           sudo -n chmod 0644 "$probe_root/config.json" "$probe_root/plan.md"
 
           # Do not expose the checkout tree to the probe account. Stage only
