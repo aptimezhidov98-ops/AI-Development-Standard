@@ -511,6 +511,28 @@ def _prepare_ext4_workspace(config: dict, workspace: Path) -> dict:
     return combined
 
 
+def _verify_ext4_workspace_initially_empty(workspace: Path) -> None:
+    """Allow only mkfs.ext4's untouched, root-owned lost+found directory."""
+    entries = list(workspace.iterdir())
+    if not entries:
+        return
+    if len(entries) != 1 or entries[0].name != "lost+found":
+        raise ValueError("prepared ext4 workspace contains unexpected entries")
+
+    lost_found = entries[0]
+    try:
+        entry = lost_found.lstat()
+    except OSError as error:
+        raise ValueError("ext4 lost+found directory is unavailable") from error
+    if (
+        stat.S_ISLNK(entry.st_mode)
+        or not stat.S_ISDIR(entry.st_mode)
+        or entry.st_uid != 0
+        or entry.st_gid != 0
+        or stat.S_IMODE(entry.st_mode) != 0o700
+    ):
+        raise ValueError("ext4 lost+found directory is not in its pristine mkfs state")
+
 def _verify_ext4_workspace_path(workspace: Path, status: dict) -> dict:
     """Bind the visible workspace path to the exact device and inode helper observed."""
     workspace_status = status.get("workspace", {}) if type(status) is dict else {}
@@ -1305,8 +1327,7 @@ def prepare(args: argparse.Namespace) -> int:
             # loop, and journal state belongs to the privileged recovery path.
             ext4_status = _prepare_ext4_workspace(config, workspace)
             _verify_ext4_workspace_path(workspace, ext4_status)
-            if any(workspace.iterdir()):
-                raise ValueError("prepared ext4 workspace is not empty; preserving it for recovery")
+            _verify_ext4_workspace_initially_empty(workspace)
         else:
             workspace.mkdir(parents=True, exist_ok=False)
             workspace_stat = workspace.lstat()
