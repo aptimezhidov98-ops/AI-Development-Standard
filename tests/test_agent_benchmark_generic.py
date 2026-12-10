@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,10 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from scripts.agent_benchmark_generic import atomic_write, make_diff, read_protected_file, run_command, tree
+from scripts.agent_benchmark_generic import (
+    _verify_ext4_workspace_initially_empty, atomic_write, make_diff,
+    read_protected_file, run_command, tree,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/agent_benchmark_generic.py"
@@ -88,6 +92,47 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "--model", "test-model", "--plan-file", self.plan,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_ext4_workspace_accepts_only_pristine_mkfs_lost_found(self):
+        workspace = self.root / "ext4-workspace"
+        workspace.mkdir()
+        lost_found = workspace / "lost+found"
+        lost_found.mkdir(mode=0o700)
+        original_lstat = Path.lstat
+        fake_root_stat = os.stat_result((stat.S_IFDIR | 0o700, 1, 1, 2, 0, 0, 0, 0, 0, 0))
+
+        def lstat_with_root_owned_lost_found(path):
+            if path == lost_found:
+                return fake_root_stat
+            return original_lstat(path)
+
+        with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat_with_root_owned_lost_found):
+            _verify_ext4_workspace_initially_empty(workspace)
+
+    def test_ext4_workspace_rejects_unexpected_initial_entries(self):
+        workspace = self.root / "ext4-workspace"
+        workspace.mkdir()
+        (workspace / "unexpected.txt").write_text("unexpected", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "unexpected entries"):
+            _verify_ext4_workspace_initially_empty(workspace)
+
+    def test_ext4_workspace_rejects_nonempty_lost_found(self):
+        workspace = self.root / "ext4-workspace"
+        workspace.mkdir()
+        lost_found = workspace / "lost+found"
+        lost_found.mkdir(mode=0o700)
+        (lost_found / "orphan").write_text("unexpected", encoding="utf-8")
+        original_lstat = Path.lstat
+        fake_root_stat = os.stat_result((stat.S_IFDIR | 0o700, 1, 1, 2, 0, 0, 0, 0, 0, 0))
+
+        def lstat_with_root_owned_lost_found(path):
+            if path == lost_found:
+                return fake_root_stat
+            return original_lstat(path)
+
+        with mock.patch.object(Path, "lstat", autospec=True, side_effect=lstat_with_root_owned_lost_found):
+            with self.assertRaisesRegex(ValueError, "pristine mkfs state"):
+                _verify_ext4_workspace_initially_empty(workspace)
 
     def test_atomic_write_replaces_symlink_without_modifying_target(self):
         target = self.root / "outside.txt"
