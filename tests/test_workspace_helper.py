@@ -562,6 +562,93 @@ class WorkspaceHelperDispatchTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 helper._validate_public_status(invalid)
 
+    def test_dispatch_calls_only_the_normal_finalize_handler(self):
+        calls = []
+        request = {
+            "protocol_version": 1,
+            "operation": "finalize",
+            "run_id": "run-1",
+            "launcher_pid": 1234,
+        }
+
+        def finalize_handler(item, invoker):
+            calls.append((item["operation"], item["launcher_pid"], invoker["uid"]))
+            return {
+                "state": "complete",
+                "journal_revision": 42,
+                "finalization_complete": True,
+                "deferred": False,
+                "recovery_handoff": False,
+                "service_active": False,
+            }
+
+        result = helper.dispatch_request(
+            json.dumps(request).encode("utf-8"),
+            protocol_module=protocol,
+            invoker={"uid": 1001, "gid": 1002, "username": "runner"},
+            prepare_handler=lambda item, invoker: self.fail("prepare handler must not run"),
+            inspect_handler=lambda item, invoker: self.fail("inspect handler must not run"),
+            finalize_handler=finalize_handler,
+        )
+        self.assertEqual(calls, [("finalize", 1234, 1001)])
+        self.assertTrue(result["status"]["finalization_complete"])
+
+    def test_normal_finalize_handler_binds_exact_launcher_and_redacts_result(self):
+        paths = {"state_dir": Path("/var/lib/ai-development-standard/state")}
+        journal = {
+            "schema_version": 8, "run_id": "run-1",
+            "state": "complete", "revision": 42,
+        }
+        coordinator_result = {
+            "state": "complete", "revision": 42,
+            "finalization_complete": True, "quota_enabled": False,
+        }
+        coordinator = mock.Mock(return_value=coordinator_result)
+        modules = SimpleNamespace(
+            diagnostic_stage=None,
+            normal_finalization_coordinator=SimpleNamespace(
+                finalize_normal_workspace=coordinator
+            ),
+            workspace_helper=SimpleNamespace(
+                read_journal=mock.Mock(return_value=journal)
+            ),
+        )
+        with (
+            mock.patch.object(helper, "derive_storage_paths", return_value=paths),
+            mock.patch.object(helper, "_verify_storage_layout"),
+        ):
+            result = helper._finalize_operation(
+                {"run_id": "run-1", "launcher_pid": 1234},
+                {"uid": 1001, "gid": 1002, "username": "runner"},
+                modules,
+            )
+        coordinator.assert_called_once_with(paths["state_dir"], "run-1", 1234, 1001)
+        self.assertEqual(result, {
+            "state": "complete", "journal_revision": 42,
+            "finalization_complete": True, "deferred": False,
+            "recovery_handoff": False, "service_active": False,
+        })
+        self.assertNotIn("quota_enabled", json.dumps(result))
+
+    def test_public_status_rejects_conflicting_finalization_markers(self):
+        valid = {
+            "state": "lease_stop_intent",
+            "journal_revision": 12,
+            "finalization_complete": False,
+            "deferred": True,
+            "recovery_handoff": False,
+            "service_active": True,
+        }
+        self.assertEqual(helper._validate_public_status(valid), valid)
+        invalid = (
+            dict(valid, deferred="true"),
+            dict(valid, finalization_complete=True, deferred=True),
+            dict(valid, journal_revision=True),
+        )
+        for status in invalid:
+            with self.subTest(status=status), self.assertRaises(ValueError):
+                helper._validate_public_status(status)
+
     def test_public_status_requires_boolean_prepare_reuse_marker(self):
         for value in ("false", 0, 1, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
