@@ -1805,6 +1805,17 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
         self.assertNotEqual(run["status"], "HARNESS_PASS")
         self.assertFalse((self.artifacts / "evidence-manifest.json").exists())
 
+        # A later process must not retry acceptance after the durable one-way
+        # marker. It records the ambiguity and leaves cleanup to watchdog.
+        with mock.patch.object(runner, "run_command") as acceptance_retry:
+            reentry = runner._finalize_locked(args, self.artifacts)
+        self.assertEqual(reentry, 2)
+        acceptance_retry.assert_not_called()
+        blocked = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertTrue(blocked["finalization_reentry_blocked"])
+        self.assertFalse(blocked["evidence_complete"])
+
 
 class DeterministicFinalizerScopeLaunchTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "systemd scope command is Linux-only")
