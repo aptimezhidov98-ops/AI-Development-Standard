@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 # A systemd-run service may start with / as its working directory. Keep direct
 # script execution able to import the repository package without relying on cwd.
@@ -170,7 +171,8 @@ def _run_watchdog_expiry(
 
     # Re-check the current service identity while stopping only its exact timer.
     # This helper never issues a stop for the service that is executing it.
-    stop_timer(lease, run_id, expected_executable, expected_argv, runner=runner)
+    if state != "watchdog_unmount_intent":
+        stop_timer(lease, run_id, expected_executable, expected_argv, runner=runner)
 
     if state == "watchdog_expiry_intent":
         if candidate is not None:
@@ -221,7 +223,11 @@ def _run_watchdog_expiry(
             run_id, run_token, cgroup_root=cgroup_root, runner=runner,
             state_dir=state_dir,
         )
-        if not finalizer_quiesced.get("quiesced") or not finalizer_quiesced.get("empty"):
+        if not finalizer_quiesced.get("quiesced"):
+            if finalizer_quiesced.get("launch_pending") or finalizer_quiesced.get("launcher_pending"):
+                return {"journal": session.read(), "deferred": True}
+            raise RuntimeError("finalizer scope quiescence was not independently verified")
+        if not finalizer_quiesced.get("empty"):
             raise RuntimeError("finalizer scope quiescence was not independently verified")
         finalizer_observation = inspect_finalizer(
             run_id, run_token, cgroup_root=cgroup_root, runner=runner
@@ -268,9 +274,15 @@ def main(argv: list[str] | None = None) -> int:
     journal = ext4_workspace_helper.read_journal(state_dir, args.run_id)
     if journal.get("run_token") != args.run_token:
         raise ValueError("watchdog run token does not match the journal")
-    with ext4_workspace_helper.lifecycle_session(state_dir, args.run_id) as session:
-        run_watchdog_expiry(session)
-    return 0
+    for _ in range(300):
+        with ext4_workspace_helper.lifecycle_session(state_dir, args.run_id) as session:
+            result = run_watchdog_expiry(session)
+        if not result.get("deferred"):
+            return 0
+        # Never hold the per-run lifecycle lock while waiting for the runner
+        # to finish creating or exiting its exact finalizer scope.
+        time.sleep(0.1)
+    raise RuntimeError("finalizer launcher did not quiesce within the watchdog retry window")
 
 
 if __name__ == "__main__":
