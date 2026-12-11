@@ -8,14 +8,15 @@
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
 - PR #27: Draft/open, не merged; ветка `feat/gate-e-normal-finalization`.
-- Последний проверенный PR HEAD: `b91517fd718a2d444347d1948992e778830a5a40`.
-- Required CI run `48790459419` (#1545): **SUCCESS** на том же точном HEAD; Linux validation и Windows finalization-lock jobs завершились успешно.
+- Последний PR HEAD: `73b5b19d28a950c286bc45925f21c246bcc97592`; CI для финальной синхронизации документации ожидает завершения.
+- Последний полностью проверенный CI: run `48790459419` (#1545), **SUCCESS** на `b91517fd718a2d444347d1948992e778830a5a40`.
 - Security review выявил и исправил ошибку rollback: при `O_EXCL`-отказе повторное создание launch intent могло удалить уже существовавший one-way intent. Теперь удаляется только inode, созданный текущим вызовом; duplicate-create regression test проверяет сохранность точных байтов существующего файла.
 - Устранён 30-секундный предел для trusted `finalize` helper request: snapshot/restore большого ext4 image может занимать существенно дольше коротких `inspect`/intent операций. Для lifecycle handoff задан отдельный 6-часовой timeout; добавлен regression test, проверяющий точный предел.
 - В coordinator исправлен re-entry после durable `lease_stopped` при отсутствии candidate. Regression tests моделируют прерывание coordinator после lease stop и каждого normal actor commit (snapshot, unmount, restore, cleanup); повторный вызов проверяет пропуск уже зафиксированных стадий. Настоящие abrupt process-crash сценарии проверяются отдельной fork-based watchdog recovery suite.
 - Обычный CI зелёный, но полный diff/security sign-off и privileged Gate E acceptance ещё не завершены; Gate E остаётся незакрытым.
-- PR содержит 22 изменённых файла: Generic Runner, trusted helper/protocol, finalizer scope/launch intent, normal finalization coordinator, watchdog/recovery, packaging и regression tests.
+- PR содержит 23 изменённых файла: Generic Runner, trusted helper/protocol, finalizer scope/launch intent, normal finalization coordinator, watchdog/recovery, packaging и regression tests.
 - Generic Runner ext4 finalization интегрирован с root-owned helper и state-driven coordinator. Acceptance выполняется в детерминированном run-bound scope; FINALIZING и launch intent предотвращают повторный запуск; неоднозначный результат блокирует HARNESS_PASS; prepared evidence перепроверяется после acceptance; terminal evidence допускается только после подтверждённого lifecycle complete.
+- Документация установки helper обновлена под расширенный protocol v1: `finalizer_intent` и `finalize`, их точные границы и fail-closed поведение больше не противоречат коду.
 - Проведён focused security review ключевых путей Generic Runner, helper/protocol, coordinator, watchdog и finalizer scope/launch-intent. Полный diff sign-off и privileged acceptance handoff ещё не завершены; Gate E пока **не объявляется завершённым**.
 - Privileged live acceptance не запускался; PR не объединялся; persistent ext4 quotas не включались; shipped profiles не менялись.
 - Следующий шаг: завершить полный diff/security review, затем подготовить privileged acceptance workflow и запросить отдельное разрешение владельца до его запуска.
