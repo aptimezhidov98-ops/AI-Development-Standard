@@ -241,7 +241,7 @@ def _invoke_workspace_helper(request: dict) -> dict:
         {"protocol_version", "operation", "run_id"}
         if operation == "inspect"
         else {"protocol_version", "operation", "run_id", "launcher_pid"}
-        if operation == "finalizer_intent"
+        if operation in {"finalizer_intent", "finalize"}
         else {
             "protocol_version", "operation", "run_id",
             "workspace_image_bytes", "workspace_inode_limit",
@@ -254,7 +254,7 @@ def _invoke_workspace_helper(request: dict) -> dict:
     run_id = request.get("run_id")
     if type(run_id) is not str or _EXT4_RUN_ID.fullmatch(run_id) is None:
         raise ValueError("workspace helper run ID is invalid")
-    if operation == "finalizer_intent":
+    if operation in {"finalizer_intent", "finalize"}:
         if type(request["launcher_pid"]) is not int or request["launcher_pid"] <= 1:
             raise ValueError("workspace helper launcher PID is invalid")
     if operation == "prepare":
@@ -651,6 +651,53 @@ def _request_finalizer_scope_intent(workspace: Path) -> str:
     ):
         raise ValueError("finalizer launch-intent helper returned an invalid scope identity")
     return status["finalizer_scope_unit"]
+
+
+def _request_normal_finalization(workspace: Path) -> dict:
+    """Ask the trusted helper to complete the exact run's resource lifecycle."""
+    if (
+        not isinstance(workspace, Path)
+        or not workspace.is_absolute()
+        or workspace.parent != _EXT4_WORKSPACE_ROOT
+        or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+    ):
+        raise ValueError("finalizer workspace path is not a canonical ext4 run path")
+    run_id = workspace.name
+    response = _invoke_workspace_helper({
+        "protocol_version": 1,
+        "operation": "finalize",
+        "run_id": run_id,
+        "launcher_pid": os.getpid(),
+    })
+    if (
+        type(response) is not dict
+        or set(response) != {"protocol_version", "ok", "operation", "run_id", "status"}
+        or response.get("protocol_version") != 1
+        or response.get("ok") is not True
+        or response.get("operation") != "finalize"
+        or response.get("run_id") != run_id
+        or type(response.get("status")) is not dict
+    ):
+        raise ValueError("normal finalization helper response envelope is invalid")
+    status = response["status"]
+    expected = {
+        "state", "journal_revision", "finalization_complete",
+        "deferred", "recovery_handoff", "service_active",
+    }
+    if (
+        set(status) != expected
+        or type(status["state"]) is not str
+        or type(status["journal_revision"]) is not int
+        or status["journal_revision"] < 0
+        or any(type(status[key]) is not bool for key in expected - {"state", "journal_revision"})
+        or (status["finalization_complete"] and (
+            status["state"] != "complete" or status["deferred"]
+        ))
+        or (status["recovery_handoff"] and not status["deferred"])
+        or (status["service_active"] and not status["deferred"])
+    ):
+        raise ValueError("normal finalization helper returned an invalid state contract")
+    return status
 
 
 def load_config(path: Path) -> tuple[dict, Path, str]:
