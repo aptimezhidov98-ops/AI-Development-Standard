@@ -76,13 +76,16 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 - Prepare (but do not dispatch) privileged live acceptance. Stop before any new privileged live run until the owner gives separate explicit authorization.
 - Do not merge the PR or enable quotas without separate authorization.
 
-## Implementation checkpoint — 2026-12-11
+## Implementation checkpoint — 2026-12-11 (updated)
 
-- Current implementation HEAD at this checkpoint: `7d340768d0f088705bb4d5a782b088b9fb17bbfc`.
-- PR validation run `48764057984`: SUCCESS on that exact HEAD.
-- Linux validation: 770 unit tests passed; Windows finalization-lock validation: 5 tests passed.
-- Added deterministic finalizer scope identity/inspection/quiescence, root-owned token-bound launch intent, strict helper protocol/dispatcher support, and watchdog/recovery deferral until the launcher is safe to proceed.
-- The state-driven normal finalization coordinator is now implemented and covered by ordering/deferral tests. Validation run `48765783749` passed on the coordinator-containing PR HEAD: 778 Linux unit tests and 5 Windows finalization-lock tests. The coordinator is not yet wired into the privileged helper protocol or Generic Runner, and acceptance is not yet launched in the derived scope. Evidence commit ordering and crash/re-entry integration remain incomplete. Gate E is therefore incomplete.
+- PR #27 remains Draft/open and unmerged; branch `feat/gate-e-normal-finalization`; base `main` at `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
+- Implementation HEAD: `bdaed7951e5d1a1347c4c90fff9b7dce8b0c5eaf`.
+- Required CI run `48772104808`: **SUCCESS** on that exact HEAD. Windows finalization-lock job and Linux validation job both completed successfully; Linux ran compile, documentation, installer/benchmark checks, consumer acceptance and unit tests.
+- Integrated the schema-v8 normal-finalization path into Generic Runner and the trusted helper protocol: durable root-owned finalizer launch intent, run-bound deterministic systemd scope, acceptance execution inside that scope, one-way FINALIZING/re-entry protection, coordinator-driven lifecycle handoff, deferred/watchdog recovery handling, and terminal evidence publication only after lifecycle completion.
+- Acceptance outcome is persisted before lifecycle handoff; prepared evidence is re-hashed after acceptance to detect mutation. Ambiguous acceptance/re-entry fails closed and cannot be promoted to HARNESS_PASS.
+- PR diff at this checkpoint: 21 files; implementation, helper/protocol, watchdog, packaging, plan and regression tests. Reviewed the critical runner/helper/coordinator/watchdog/launch-intent patches and confirmed the full changed-file inventory against the PR comparison.
+- Gate E remains **incomplete**: a complete line-by-line security review of the entire diff and final handoff preparation are still required. No privileged live acceptance was dispatched, no PR merge was performed, no persistent ext4 quotas were enabled, and shipped profiles remain unchanged.
+- Next: finish the full diff/security review; then prepare the separate privileged acceptance workflow and stop for explicit owner authorization before dispatch.
 
 ## Gate E completion contract
 
