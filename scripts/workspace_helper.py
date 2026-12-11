@@ -747,6 +747,7 @@ def _load_trusted_modules():
     from scripts import (  # noqa: PLC0415 - import only after trusted-path verification
         ext4_workspace_controller,
         ext4_workspace_helper,
+        finalizer_launch_intent,
         finalizer_process_scope,
         systemd_lease,
         workspace_helper_protocol,
@@ -754,6 +755,7 @@ def _load_trusted_modules():
     return SimpleNamespace(
         controller=ext4_workspace_controller,
         workspace_helper=ext4_workspace_helper,
+        finalizer_launch_intent=finalizer_launch_intent,
         finalizer_process_scope=finalizer_process_scope,
         systemd_lease=systemd_lease,
         protocol=workspace_helper_protocol,
