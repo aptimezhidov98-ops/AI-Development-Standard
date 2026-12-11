@@ -8,10 +8,11 @@
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
 - PR #27: Draft/open, не merged; ветка `feat/gate-e-normal-finalization`.
-- Последний PR HEAD: `73b5b19d28a950c286bc45925f21c246bcc97592`; CI для финальной синхронизации документации ожидает завершения.
-- Последний полностью проверенный CI: run `48790459419` (#1545), **SUCCESS** на `b91517fd718a2d444347d1948992e778830a5a40`.
+- Последний проверенный PR HEAD: `de669f1831ff10207276af1e37b9ae65aab8d3fa`.
+- Required CI run `48791464489` (#1553): **SUCCESS** на том же точном HEAD; Linux validation и Windows finalization-lock jobs завершились успешно.
 - Security review выявил и исправил ошибку rollback: при `O_EXCL`-отказе повторное создание launch intent могло удалить уже существовавший one-way intent. Теперь удаляется только inode, созданный текущим вызовом; duplicate-create regression test проверяет сохранность точных байтов существующего файла.
 - Устранён 30-секундный предел для trusted `finalize` helper request: snapshot/restore большого ext4 image может занимать существенно дольше коротких `inspect`/intent операций. Для lifecycle handoff задан отдельный 6-часовой timeout; добавлен regression test, проверяющий точный предел.
+- Watchdog при остановке недоверенного finalizer scope сначала посылает `SIGKILL` всем процессам только в точном run-bound scope, затем останавливает unit и независимо подтверждает пустое состояние; тест фиксирует порядок `kill` → `stop`.
 - В coordinator исправлен re-entry после durable `lease_stopped` при отсутствии candidate. Regression tests моделируют прерывание coordinator после lease stop и каждого normal actor commit (snapshot, unmount, restore, cleanup); повторный вызов проверяет пропуск уже зафиксированных стадий. Настоящие abrupt process-crash сценарии проверяются отдельной fork-based watchdog recovery suite.
 - Обычный CI зелёный, но полный diff/security sign-off и privileged Gate E acceptance ещё не завершены; Gate E остаётся незакрытым.
 - PR содержит 23 изменённых файла: Generic Runner, trusted helper/protocol, finalizer scope/launch intent, normal finalization coordinator, watchdog/recovery, packaging и regression tests.
