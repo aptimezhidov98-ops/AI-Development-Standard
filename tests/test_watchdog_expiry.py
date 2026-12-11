@@ -26,6 +26,20 @@ class WatchdogExpiryActorTests(unittest.TestCase):
         self.state_dir.mkdir(mode=0o700)
         self._create_mounted_journal()
         self.events = []
+        self.finalizer_quiesce_patch = mock.patch.object(
+            watchdog_recovery.finalizer_process_scope,
+            "quiesce_finalizer_scope",
+            return_value={"quiesced": True, "empty": True},
+        )
+        self.finalizer_inspect_patch = mock.patch.object(
+            watchdog_recovery.finalizer_process_scope,
+            "inspect_finalizer_scope",
+            return_value={"empty": True, "populated": False},
+        )
+        self.finalizer_quiesce_patch.start()
+        self.finalizer_inspect_patch.start()
+        self.addCleanup(self.finalizer_quiesce_patch.stop)
+        self.addCleanup(self.finalizer_inspect_patch.stop)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -395,6 +409,55 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             self.assertEqual(events[0], "quiesce")
             self.assertEqual(events[-1], "unmount")
             self.assertGreaterEqual(events.count("inspect"), 2)
+
+    def test_external_recovery_quiesces_finalizer_scope_before_unmount(self):
+        self._advance_to_watchdog_expiry_intent()
+        events = []
+
+        def quiesce(run_id, token, **kwargs):
+            events.append("quiesce_finalizer")
+            self.assertEqual((run_id, token), (RUN_ID, TOKEN))
+            return {"quiesced": True, "empty": True}
+
+        def inspect(run_id, token, **kwargs):
+            events.append("inspect_finalizer")
+            self.assertEqual((run_id, token), (RUN_ID, TOKEN))
+            return {"empty": True, "populated": False}
+
+        def unmount(session, target):
+            events.append("unmount")
+            return self._record_external_unmount(session, target)
+
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with (
+                mock.patch.object(systemd_lease, "verify_watchdog_lease_stopped",
+                                  return_value={"stopped": True, "pending_jobs": []}),
+                mock.patch.object(watchdog_recovery.finalizer_process_scope,
+                                  "quiesce_finalizer_scope", side_effect=quiesce),
+                mock.patch.object(watchdog_recovery.finalizer_process_scope,
+                                  "inspect_finalizer_scope", side_effect=inspect),
+            ):
+                result = watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                    session, unmount_actor=unmount
+                )
+        self.assertEqual(result["state"], "recovery_required")
+        self.assertEqual(events, ["quiesce_finalizer", "inspect_finalizer", "unmount"])
+
+    def test_external_recovery_blocks_unmount_when_finalizer_scope_is_not_empty(self):
+        self._advance_to_watchdog_expiry_intent()
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with (
+                mock.patch.object(systemd_lease, "verify_watchdog_lease_stopped",
+                                  return_value={"stopped": True, "pending_jobs": []}),
+                mock.patch.object(watchdog_recovery.finalizer_process_scope,
+                                  "quiesce_finalizer_scope",
+                                  return_value={"quiesced": False, "empty": False}),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "finalizer scope quiescence"):
+                    watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                        session, unmount_actor=self._record_external_unmount
+                    )
+            self.assertEqual(session.read()["state"], "watchdog_unmount_intent")
 
     def test_external_controller_fails_closed_when_timer_or_service_is_not_stopped(self):
         self._advance_to_watchdog_expiry_intent()
