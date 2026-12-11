@@ -459,6 +459,28 @@ class WatchdogExpiryActorTests(unittest.TestCase):
         self.assertEqual(result["state"], "recovery_required")
         self.assertEqual(events, ["quiesce_finalizer", "inspect_finalizer", "unmount"])
 
+    def test_external_recovery_defers_unmount_until_finalizer_launcher_exits(self):
+        self._advance_to_watchdog_expiry_intent()
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with (
+                mock.patch.object(systemd_lease, "verify_watchdog_lease_stopped",
+                                  return_value={"stopped": True, "pending_jobs": []}),
+                mock.patch.object(
+                    watchdog_recovery.finalizer_process_scope,
+                    "quiesce_finalizer_scope",
+                    return_value={
+                        "quiesced": False, "empty": True,
+                        "launcher_pending": True, "launcher_gone": False,
+                    },
+                ),
+            ):
+                result = watchdog_recovery.reconcile_interrupted_watchdog_expiry(
+                    session, unmount_actor=self._record_external_unmount
+                )
+            self.assertTrue(result["deferred"])
+            self.assertTrue(result["finalizer_pending"])
+            self.assertEqual(session.read()["state"], "watchdog_unmount_intent")
+
     def test_external_recovery_blocks_unmount_when_finalizer_scope_is_not_empty(self):
         self._advance_to_watchdog_expiry_intent()
         with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
