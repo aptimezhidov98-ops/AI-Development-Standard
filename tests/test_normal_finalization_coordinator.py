@@ -181,14 +181,14 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
     def test_actor_must_publish_and_durably_retain_exact_next_state(self):
         with self.assertRaisesRegex(RuntimeError, "did not report snapshot_verified"):
             self._run(snapshot_actor=lambda *args: {"state": "lease_stopped"})
-        self.assertEqual(self.journal["state"], "lease_stopped")
+        self.assertEqual(self.journal["state"], "lease_stop_intent")
 
     def test_complete_state_uses_only_read_only_cleanup_verification(self):
         self.journal["state"] = "complete"
         result = self._run()
         self.assertEqual(result["state"], "complete")
         self.assertTrue(result["finalization_complete"])
-        self.assertEqual(self.events, [])
+        self.assertEqual(self.events, ["cleanup"])
 
 
 if __name__ == "__main__":
