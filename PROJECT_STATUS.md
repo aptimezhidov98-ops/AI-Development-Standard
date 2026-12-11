@@ -8,8 +8,8 @@
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
 - PR #27: Draft/open, не merged; ветка `feat/gate-e-normal-finalization`.
-- Последний PR HEAD: `72a58f0d45882465f480d7ec878d3be7d8d22090` (extended finalization timeout + regression test; CI ожидает завершения).
-- Последний полностью проверенный CI до этого изменения: run `48789634802` (#1541), **SUCCESS** на `5bd2980a5e69b7607c8f3e7e8d309e33d5611b1a`.
+- Последний проверенный PR HEAD: `c619110b87b520176fa1a31458727dce98a5ed4`.
+- Required CI run `48790230598` (#1544): **SUCCESS** на том же точном HEAD; Linux validation и Windows finalization-lock jobs завершились успешно.
 - Security review выявил и исправил ошибку rollback: при `O_EXCL`-отказе повторное создание launch intent могло удалить уже существовавший one-way intent. Теперь удаляется только inode, созданный текущим вызовом; duplicate-create regression test проверяет сохранность точных байтов существующего файла.
 - Устранён 30-секундный предел для trusted `finalize` helper request: snapshot/restore большого ext4 image может занимать существенно дольше коротких `inspect`/intent операций. Для lifecycle handoff задан отдельный 6-часовой timeout; добавлен regression test, проверяющий точный предел.
 - В coordinator исправлен re-entry после durable `lease_stopped` при отсутствии candidate. Regression tests моделируют прерывание coordinator после lease stop и каждого normal actor commit (snapshot, unmount, restore, cleanup); повторный вызов проверяет пропуск уже зафиксированных стадий. Настоящие abrupt process-crash сценарии проверяются отдельной fork-based watchdog recovery suite.
