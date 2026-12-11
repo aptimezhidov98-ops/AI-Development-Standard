@@ -11,8 +11,8 @@ from unittest import mock
 from pathlib import Path
 
 from scripts.agent_benchmark_generic import (
-    _verify_ext4_workspace_initially_empty, atomic_write, make_diff,
-    read_protected_file, run_command, tree,
+    _derive_ext4_workspace_root_identity, _verify_ext4_workspace_initially_empty,
+    atomic_write, make_diff, read_protected_file, run_command, tree,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +92,35 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "--model", "test-model", "--plan-file", self.plan,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_ext4_workspace_root_identity_reports_gid_mismatch(self):
+        workspace = self.root / "ext4-parent" / "workspace"
+        workspace.mkdir(parents=True)
+        parent_stat = workspace.parent.stat()
+        fake_root_stat = os.stat_result((
+            stat.S_IFDIR | 0o755, 123, os.makedev(7, 42), 1,
+            1000, 1001, 0, 0, 0, 0,
+        ))
+        original_stat = Path.stat
+
+        def stat_with_fake_workspace(path, *args, **kwargs):
+            if path == workspace:
+                return fake_root_stat
+            return original_stat(path, *args, **kwargs)
+
+        workspace_status = {
+            "parent_device": parent_stat.st_dev,
+            "parent_inode": parent_stat.st_ino,
+        }
+        with (
+            mock.patch.object(Path, "stat", autospec=True, side_effect=stat_with_fake_workspace),
+            mock.patch("scripts.agent_benchmark_generic.os.getuid", return_value=1000),
+            mock.patch("scripts.agent_benchmark_generic.os.getgid", return_value=2000),
+        ):
+            with self.assertRaisesRegex(ValueError, r"mismatch: gid"):
+                _derive_ext4_workspace_root_identity(
+                    workspace, {"major": 7, "minor": 42}, workspace_status
+                )
 
     def test_ext4_workspace_accepts_only_pristine_mkfs_lost_found(self):
         workspace = self.root / "ext4-workspace"
