@@ -98,6 +98,7 @@ def _run_watchdog_expiry(
 ) -> dict:
     """Execute expiry while the caller holds the same LifecycleSession lock."""
     journal, run_id, run_token = _require_session(session)
+    state_dir = getattr(session, "_state_dir", None)
     state = journal["state"]
     allowed = _EXPIRY_ENTRY_STATES | _ACTIVE_ACTOR_STATES | {
         "watchdog_unmounted",
@@ -217,7 +218,8 @@ def _run_watchdog_expiry(
             if not final_candidate.get("empty") or final_candidate.get("populated"):
                 raise RuntimeError("candidate scope is not empty before workspace unmount")
         finalizer_quiesced = quiesce_finalizer(
-            run_id, run_token, cgroup_root=cgroup_root, runner=runner
+            run_id, run_token, cgroup_root=cgroup_root, runner=runner,
+            state_dir=state_dir,
         )
         if not finalizer_quiesced.get("quiesced") or not finalizer_quiesced.get("empty"):
             raise RuntimeError("finalizer scope quiescence was not independently verified")
