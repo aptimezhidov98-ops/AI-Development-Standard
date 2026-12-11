@@ -645,7 +645,7 @@ def _request_finalizer_scope_intent(workspace: Path) -> str:
         or status.get("finalizer_intent_state") != "launch_intent"
         or type(status.get("finalizer_scope_unit")) is not str
         or re.fullmatch(
-            re.escape("agent-finalizer-" + run_id + "-") + r"[0-9a-f]{64}\\.scope",
+            re.escape("agent-finalizer-" + run_id + "-") + r"[0-9a-f]{64}\.scope",
             status["finalizer_scope_unit"],
         ) is None
     ):
