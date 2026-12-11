@@ -396,16 +396,16 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             args, config, fixture, workspace_root, workspace, artifacts, status = self.make_inputs(temporary)
             events = []
-            original_copytree = runner.shutil.copytree
+            original_copy_fixture_contents = runner._copy_fixture_contents
 
             def prepare_helper(_config, path):
                 events.append("helper")
                 path.mkdir()
                 return status
 
-            def copytree(*copy_args, **copy_kwargs):
+            def copy_fixture_contents(*copy_args, **copy_kwargs):
                 events.append("copy")
-                return original_copytree(*copy_args, **copy_kwargs)
+                return original_copy_fixture_contents(*copy_args, **copy_kwargs)
 
             def inspect(path, expected):
                 events.append("inspect")
@@ -420,7 +420,7 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
                 mock.patch.object(runner, "_prepare_ext4_workspace", side_effect=prepare_helper),
                 mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 1793, "inode": 99}) as verify,
                 mock.patch.object(runner, "_inspect_ext4_workspace", side_effect=inspect) as inspect_mock,
-                mock.patch.object(runner.shutil, "copytree", side_effect=copytree),
+                mock.patch.object(runner, "_copy_fixture_contents", side_effect=copy_fixture_contents),
                 mock.patch.object(runner, "run_command", side_effect=lambda *a, **k: (events.append("baseline") or baseline)),
             ):
                 result = runner.prepare(args)
