@@ -18,6 +18,7 @@ EXPECTED_TRUSTED_MODULES = {
     "candidate_scope.py",
     "ext4_workspace_controller.py",
     "ext4_workspace_helper.py",
+    "finalizer_process_scope.py",
     "initial_image_orphan_inspection.py",
     "loop_attachment_recovery.py",
     "mount_intent_recovery.py",
