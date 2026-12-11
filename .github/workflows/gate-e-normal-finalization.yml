@@ -203,7 +203,7 @@ jobs:
             echo "::error::Workspace image remains after successful normal finalization."
             exit 1
           fi
-          if [[ "$(findmnt -T "$workspace" -n -o FSTYPE)" == "ext4" ]]; then
+          if findmnt -rn -M "$workspace" >/dev/null 2>&1; then
             echo "::error::Workspace remains mounted after successful normal finalization."
             exit 1
           fi
