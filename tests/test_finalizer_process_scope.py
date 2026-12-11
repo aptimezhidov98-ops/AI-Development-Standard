@@ -18,6 +18,7 @@ class FakeSystemd:
         self.loaded = False
         self.pending = False
         self.overrides = {}
+        self.commands = []
 
     @property
     def unit(self):
@@ -27,6 +28,7 @@ class FakeSystemd:
         if command[0] != finalizer._SYSTEMCTL:
             raise AssertionError(command)
         args = command[2:]
+        self.commands.append(args)
         if args[0] == "show":
             if self.loaded:
                 values = {
@@ -56,6 +58,11 @@ class FakeSystemd:
                 if self.pending else "No jobs running.\n"
             )
             return SimpleNamespace(returncode=0, stdout=output, stderr="")
+        if args[0] == "kill" and args[1:4] == [
+            "--kill-whom=all", "--signal=SIGKILL", self.unit,
+        ]:
+            self.active = False
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if args[0] == "--job-mode=fail" and args[1:3] == ["stop", self.unit]:
             self.active = False
             self.loaded = False
@@ -203,6 +210,18 @@ class FinalizerScopeObservationTests(unittest.TestCase):
         self.assertTrue(result["empty"])
         self.assertFalse(self.systemd.active)
         self.assertFalse(self.systemd.loaded)
+        self.assertEqual(
+            self.systemd.commands[0],
+            ["show", "--no-pager", "--property=" + ",".join(finalizer._PROPERTIES), self.systemd.unit],
+        )
+        self.assertEqual(
+            self.systemd.commands[-3:],
+            [
+                ["kill", "--kill-whom=all", "--signal=SIGKILL", self.systemd.unit],
+                ["--job-mode=fail", "stop", self.systemd.unit],
+                ["show", "--no-pager", "--property=" + ",".join(finalizer._PROPERTIES), self.systemd.unit],
+            ],
+        )
 
     def test_quiesce_defers_when_launcher_is_alive_but_scope_is_not_visible(self):
         launcher = {"pid": 1234, "start_time_ticks": 99, "uid": 1001}
