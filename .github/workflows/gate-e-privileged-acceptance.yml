@@ -1,0 +1,263 @@
+name: Gate E privileged normal-finalization acceptance
+
+run-name: Gate E privileged acceptance — ${{ github.ref_name }} / ${{ github.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_gate_e_acceptance:
+        description: "Confirm privileged Gate E normal-finalization acceptance on the disposable GitHub-hosted runner."
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-e-privileged-acceptance
+  cancel-in-progress: false
+
+jobs:
+  gate-e-live-acceptance:
+    if: github.ref == 'refs/heads/main' && github.actor == 'aptimezhidov98-ops' && github.triggering_actor == 'aptimezhidov98-ops' && inputs.confirm_gate_e_acceptance == true
+    name: Verify trusted normal finalization on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout the exact main dispatch commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Confirm dispatch context and install required system tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = "refs/heads/main"
+          test "$GITHUB_ACTOR" = "aptimezhidov98-ops"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update
+          sudo apt-get install --yes e2fsprogs util-linux systemd sudo
+
+      - name: Run focused Gate E and Generic Runner regression suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_finalization_*.py' -v
+          python3 -m unittest discover -s tests -p 'test_finalizer_*.py' -v
+          python3 -m unittest discover -s tests -p 'test_normal_finalization_coordinator.py' -v
+          python3 -m unittest discover -s tests -p 'test_generic_runner_ext4_prepare.py' -v
+          python3 -m unittest discover -s tests -p 'test_agent_benchmark_generic.py' -v
+          python3 -m unittest discover -s tests -p 'test_workspace_helper*.py' -v
+
+      - name: Install the trusted helper and configure a disposable runner account
+        shell: bash
+        run: |
+          set -euo pipefail
+          group="ai-development-standard"
+          probe_user="gate-e-runner"
+          package="$RUNNER_TEMP/ai-development-standard-workspace-helper.deb"
+
+          python3 packaging/build_deb.py --output "$package"
+          sudo dpkg -i "$package"
+
+          if ! getent group "$group" >/dev/null; then
+            sudo groupadd --system "$group"
+          fi
+          if ! id "$probe_user" >/dev/null 2>&1; then
+            sudo useradd --system --no-create-home --user-group --shell /usr/sbin/nologin "$probe_user"
+          fi
+          sudo usermod -aG "$group" "$probe_user"
+
+          entrypoint="/usr/libexec/ai-development-standard/workspace_helper.py"
+          docdir="/usr/share/doc/ai-development-standard-workspace-helper"
+          sudo test -f "$entrypoint"
+          sudo test "$(stat -c '%u:%g:%a' "$entrypoint")" = "0:0:755"
+          sudo visudo -cf "$docdir/sudoers.example"
+          sudo install -o root -g root -m 0440 "$docdir/sudoers.example" \
+            /etc/sudoers.d/ai-development-standard-workspace-helper
+          sudo visudo -cf /etc/sudoers.d/ai-development-standard-workspace-helper
+
+          if sudo -n /usr/sbin/runuser -u "$probe_user" -- /usr/bin/sudo -n /usr/bin/id >/dev/null 2>&1; then
+            echo "::error::The runner account unexpectedly received general sudo access."
+            exit 1
+          fi
+          if sudo -n /usr/sbin/runuser -u "$probe_user" -- /usr/bin/sudo -n /usr/bin/python3 -I -B "$entrypoint" unexpected >/dev/null 2>&1; then
+            echo "::error::The sudoers rule accepted extra helper arguments."
+            exit 1
+          fi
+          echo "PASS: the disposable runner account has only the anchored helper authorization"
+
+      - name: Prepare a real ext4 workspace through the installed helper
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_id="gate-e-$GITHUB_RUN_ID"
+          sudo -n /usr/sbin/runuser -u gate-e-runner -- /usr/bin/python3 -I - "$run_id" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          run_id = sys.argv[1]
+          expected_uid = os.getuid()
+          expected_gid = os.getgid()
+          entrypoint = "/usr/libexec/ai-development-standard/workspace_helper.py"
+
+          def helper_call(request, timeout=180):
+              completed = subprocess.run(
+                  ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", "-B", entrypoint],
+                  input=json.dumps(request, separators=(",", ":")) + "\n",
+                  text=True,
+                  capture_output=True,
+                  check=False,
+                  timeout=timeout,
+              )
+              if completed.returncode != 0:
+                  raise RuntimeError(
+                      "trusted helper failed: "
+                      + completed.stderr[-4000:]
+                      + completed.stdout[-4000:]
+                  )
+              response = json.loads(completed.stdout)
+              if response.get("ok") is not True or response.get("run_id") != run_id:
+                  raise RuntimeError("trusted helper returned an invalid response envelope")
+              if "run_token" in completed.stdout:
+                  raise RuntimeError("trusted helper exposed the private run token")
+              return response
+
+          response = helper_call({
+              "protocol_version": 1,
+              "operation": "prepare",
+              "run_id": run_id,
+              "workspace_image_bytes": 64 * 1024 * 1024,
+              "workspace_inode_limit": 1024,
+          })
+          status = response["status"]
+          workspace = Path(status["workspace"]["path"])
+          expected_workspace = Path("/var/lib/ai-development-standard/workspaces") / run_id
+          if (
+              response.get("operation") != "prepare"
+              or status.get("state") != "lease_armed"
+              or status.get("ready") is not True
+              or status.get("journal_schema_version") != 8
+              or status.get("mount", {}).get("filesystem") != "ext4"
+              or status.get("mount", {}).get("generation") != 1
+              or status.get("watchdog", {}).get("timer_state") != "active"
+              or status.get("watchdog", {}).get("service_state") != "inactive"
+              or workspace != expected_workspace
+          ):
+              raise RuntimeError("installed helper did not publish the exact verified schema-v8 ext4 workspace")
+
+          marker = workspace / "gate-e-finalization-acceptance.txt"
+          marker.write_text(
+              "Gate E normal-finalization preserves restored workspace contents.\n",
+              encoding="utf-8",
+          )
+          os.chmod(marker, 0o600)
+          print("PASS: installed root-owned helper prepared a real schema-v8 ext4 workspace")
+          print(f"run_id={run_id}; uid={expected_uid}; gid={expected_gid}; mount_id={status['mount']['mount_id']}")
+          PY
+
+          image="/var/lib/ai-development-standard/images/$run_id.img"
+          features="$(sudo tune2fs -l "$image" | sed -n 's/^Filesystem features:[[:space:]]*//p')"
+          if grep -Eq '(^|[[:space:]])quota([[:space:]]|$)' <<<"$features"; then
+            echo "::error::Gate E acceptance image unexpectedly has ext4 quota features enabled."
+            exit 1
+          fi
+          echo "PASS: ext4 quota feature is disabled before finalization"
+
+      - name: Execute the trusted normal-finalization lifecycle as its recorded launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_id="gate-e-$GITHUB_RUN_ID"
+          sudo -n /usr/sbin/runuser -u gate-e-runner -- /usr/bin/python3 -I - "$run_id" <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          run_id = sys.argv[1]
+          entrypoint = "/usr/libexec/ai-development-standard/workspace_helper.py"
+          launcher_pid = os.getpid()
+          uid = os.getuid()
+
+          def helper_call(operation, timeout=1800):
+              request = {
+                  "protocol_version": 1,
+                  "operation": operation,
+                  "run_id": run_id,
+                  "launcher_pid": launcher_pid,
+              }
+              completed = subprocess.run(
+                  ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", "-B", entrypoint],
+                  input=json.dumps(request, separators=(",", ":")) + "\n",
+                  text=True,
+                  capture_output=True,
+                  check=False,
+                  timeout=timeout,
+              )
+              if completed.returncode != 0:
+                  raise RuntimeError(
+                      operation + " failed: "
+                      + completed.stderr[-4000:]
+                      + completed.stdout[-4000:]
+                  )
+              response = json.loads(completed.stdout)
+              if response.get("ok") is not True or response.get("run_id") != run_id:
+                  raise RuntimeError(operation + " returned an invalid response envelope")
+              if "run_token" in completed.stdout:
+                  raise RuntimeError(operation + " exposed the private run token")
+              return response
+
+          intent = helper_call("finalizer_intent")
+          intent_status = intent.get("status", {})
+          scope = intent_status.get("finalizer_scope_unit", "")
+          if (
+              intent.get("operation") != "finalizer_intent"
+              or intent_status.get("finalizer_intent_state") != "launch_intent"
+              or not scope.startswith("agent-finalizer-" + run_id + "-")
+              or not scope.endswith(".scope")
+          ):
+              raise RuntimeError("trusted helper did not persist the exact run-bound finalizer intent")
+
+          result = helper_call("finalize")
+          status = result.get("status", {})
+          if (
+              result.get("operation") != "finalize"
+              or status.get("state") != "complete"
+              or status.get("finalization_complete") is not True
+              or status.get("deferred") is True
+              or status.get("recovery_handoff") is True
+          ):
+              raise RuntimeError("normal finalization did not reach independently reported durable complete")
+
+          workspace = Path("/var/lib/ai-development-standard/workspaces") / run_id
+          marker = workspace / "gate-e-finalization-acceptance.txt"
+          expected = "Gate E normal-finalization preserves restored workspace contents.\n"
+          if not marker.is_file() or marker.read_text(encoding="utf-8") != expected:
+              raise RuntimeError("normal finalization did not restore the exact workspace contents")
+          if os.path.ismount(workspace):
+              raise RuntimeError("workspace mount remained active after normal finalization")
+          print("PASS: root-owned helper completed lease stop, snapshot, unmount/detach, restore, and cleanup")
+          print(f"PASS: durable journal state={status['state']}; finalization_complete=true; launcher_uid={uid}")
+          print("PASS: restored workspace marker matches its pre-finalization bytes")
+          PY
+
+          workspace="/var/lib/ai-development-standard/workspaces/$run_id"
+          image="/var/lib/ai-development-standard/images/$run_id.img"
+          if mountpoint -q "$workspace"; then
+            echo "::error::The ext4 workspace remained mounted after finalization."
+            exit 1
+          fi
+          if sudo test -e "$image"; then
+            echo "::error::The finalized backing image was not detached and cleaned."
+            exit 1
+          fi
+          echo "PASS: no ext4 mount or backing image remains for the completed run"
