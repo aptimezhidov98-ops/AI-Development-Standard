@@ -192,7 +192,7 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
             self.journal["revision"] += 1
             raise SystemExit("simulated coordinator interruption after durable lease_stopped")
 
-        with self.assertRaisesRegex(SystemExit, "simulated process death"):
+        with self.assertRaisesRegex(SystemExit, "simulated coordinator interruption"):
             self._run(lease_finalizer=crash_after_lease_stopped)
 
         self.assertEqual(self.journal["state"], "lease_stopped")
@@ -242,7 +242,7 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
                     self.journal["revision"] += 1
                     raise SystemExit("simulated coordinator interruption after " + _state)
 
-                with self.assertRaisesRegex(SystemExit, "simulated process death"):
+                with self.assertRaisesRegex(SystemExit, "simulated coordinator interruption"):
                     self._run(**{actor_key: crash_after_commit})
 
                 self.assertEqual(self.journal["state"], committed_state)
