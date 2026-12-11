@@ -34,6 +34,15 @@ class WorkspaceHelperProtocolTests(unittest.TestCase):
         request = self.inspect_request()
         self.assertEqual(protocol.parse_request(self.encode(request)), request)
 
+    def test_parse_accepts_valid_finalizer_intent_request(self):
+        request = {
+            "protocol_version": 1,
+            "operation": "finalizer_intent",
+            "run_id": "run-1",
+            "launcher_pid": 1234,
+        }
+        self.assertEqual(protocol.parse_request(json.dumps(request).encode()), request)
+
     def test_validate_request_accepts_only_supported_exact_shapes(self):
         self.assertEqual(protocol.validate_request(self.prepare_request()), self.prepare_request())
         self.assertEqual(protocol.validate_request(self.inspect_request()), self.inspect_request())
@@ -81,6 +90,18 @@ class WorkspaceHelperProtocolTests(unittest.TestCase):
         for value in (unknown, missing):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 protocol.validate_request(value)
+
+    def test_finalizer_intent_rejects_invalid_launcher_pid(self):
+        base = {
+            "protocol_version": 1,
+            "operation": "finalizer_intent",
+            "run_id": "run-1",
+            "launcher_pid": 1234,
+        }
+        for pid in (True, 1, 0, "1234", None):
+            request = dict(base, launcher_pid=pid)
+            with self.subTest(pid=pid), self.assertRaises(ValueError):
+                protocol.validate_request(request)
 
     def test_validate_request_rejects_unsupported_protocol_and_operation(self):
         bad_version = self.inspect_request()
