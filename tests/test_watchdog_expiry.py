@@ -115,10 +115,24 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             "watchdog_unmount_intent", "watchdog_unmounted"
         )
 
+    def _finalizer_quiesce(self, run_id, run_token, **kwargs):
+        self.events.append(("quiesce_finalizer", run_id))
+        self.assertEqual(run_id, RUN_ID)
+        self.assertEqual(run_token, TOKEN)
+        return {"quiesced": True, "empty": True}
+
+    def _finalizer_inspect(self, run_id, run_token, **kwargs):
+        self.events.append(("inspect_finalizer", run_id))
+        self.assertEqual(run_id, RUN_ID)
+        self.assertEqual(run_token, TOKEN)
+        return {"empty": True, "populated": False}
+
     def _run(self, session, **kwargs):
         defaults = {
             "fired_invocation_inspector": self._proof,
             "timer_stopper": self._stop_timer,
+            "finalizer_quiescer": self._finalizer_quiesce,
+            "finalizer_inspector": self._finalizer_inspect,
             "unmount_actor": self._unmount,
         }
         defaults.update(kwargs)
@@ -169,8 +183,29 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             self.assertEqual(result["journal"]["state"], "watchdog_lease_stop_intent")
             names = [event[0] for event in self.events]
             self.assertLess(names.index("quiesce"), names.index("inspect_candidate"))
-            self.assertLess(names.index("inspect_candidate"), names.index("unmount"))
+            self.assertLess(names.index("inspect_candidate"), names.index("quiesce_finalizer"))
+            self.assertLess(names.index("quiesce_finalizer"), names.index("inspect_finalizer"))
+            self.assertLess(names.index("inspect_finalizer"), names.index("unmount"))
             self.assertEqual(session.read()["identity"]["candidate"], candidate)
+
+    def test_finalizer_scope_is_quiesced_and_rechecked_before_unmount(self):
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            result = self._run(session)
+            self.assertEqual(result["journal"]["state"], "watchdog_lease_stop_intent")
+            names = [event[0] for event in self.events]
+            self.assertLess(names.index("quiesce_finalizer"), names.index("inspect_finalizer"))
+            self.assertLess(names.index("inspect_finalizer"), names.index("unmount"))
+
+    def test_nonempty_finalizer_scope_blocks_watchdog_unmount(self):
+        def not_quiesced(run_id, run_token, **kwargs):
+            self.events.append(("quiesce_finalizer_failed", run_id))
+            return {"quiesced": False, "empty": False}
+
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            with self.assertRaisesRegex(RuntimeError, "finalizer scope quiescence"):
+                self._run(session, finalizer_quiescer=not_quiesced)
+            self.assertEqual(session.read()["state"], "watchdog_unmount_intent")
+            self.assertNotIn("unmount", [event[0] for event in self.events])
 
     def test_failed_timer_proof_has_no_journal_or_cleanup_side_effect(self):
         before = journal.read_journal(self.state_dir, RUN_ID)
