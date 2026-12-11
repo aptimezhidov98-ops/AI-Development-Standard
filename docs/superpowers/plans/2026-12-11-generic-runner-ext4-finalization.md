@@ -79,13 +79,13 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 ## Implementation checkpoint — 2026-12-11 (updated)
 
 - PR #27 remains Draft/open and unmerged; branch `feat/gate-e-normal-finalization`; base `main` at `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
-- Implementation HEAD: `bdaed7951e5d1a1347c4c90fff9b7dce8b0c5eaf`.
-- Required CI run `48772104808`: **SUCCESS** on that exact HEAD. Windows finalization-lock job and Linux validation job both completed successfully; Linux ran compile, documentation, installer/benchmark checks, consumer acceptance and unit tests.
+- Implementation HEAD after control-documentation commits: `c04710b2e0462b99670ce24c943799282951489f`.
+- Required CI run `48773012007`: **SUCCESS** on that exact HEAD. Windows finalization-lock job and Linux documentation/validation job both completed successfully.
 - Integrated the schema-v8 normal-finalization path into Generic Runner and the trusted helper protocol: durable root-owned finalizer launch intent, run-bound deterministic systemd scope, acceptance execution inside that scope, one-way FINALIZING/re-entry protection, coordinator-driven lifecycle handoff, deferred/watchdog recovery handling, and terminal evidence publication only after lifecycle completion.
 - Acceptance outcome is persisted before lifecycle handoff; prepared evidence is re-hashed after acceptance to detect mutation. Ambiguous acceptance/re-entry fails closed and cannot be promoted to HARNESS_PASS.
-- PR diff at this checkpoint: 21 files; implementation, helper/protocol, watchdog, packaging, plan and regression tests. Reviewed the critical runner/helper/coordinator/watchdog/launch-intent patches and confirmed the full changed-file inventory against the PR comparison.
-- Gate E remains **incomplete**: a complete line-by-line security review of the entire diff and final handoff preparation are still required. No privileged live acceptance was dispatched, no PR merge was performed, no persistent ext4 quotas were enabled, and shipped profiles remain unchanged.
-- Next: finish the full diff/security review; then prepare the separate privileged acceptance workflow and stop for explicit owner authorization before dispatch.
+- PR diff at this checkpoint: 22 files. Reviewed the critical Generic Runner, trusted helper/protocol, coordinator, watchdog, finalizer scope/launch-intent, packaging and regression-test changes. This is a focused security review, not yet the final complete diff sign-off.
+- Gate E remains **incomplete**: finish the full diff/security review and prepare the separate privileged acceptance handoff. No privileged live acceptance was dispatched, no PR merge was performed, no persistent ext4 quotas were enabled, and shipped profiles remain unchanged.
+- Next: complete the remaining diff review, prepare the privileged acceptance workflow, then stop for explicit owner authorization before dispatch. No privileged live acceptance, merge, or persistent quota change has occurred.
 
 ## Gate E completion contract
 
