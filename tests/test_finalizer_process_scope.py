@@ -81,7 +81,7 @@ class FinalizerScopeIdentityTests(unittest.TestCase):
         unit = finalizer.finalizer_scope_unit("run-1", "a" * 64)
         with tempfile.TemporaryDirectory() as temporary:
             membership = Path(temporary) / "cgroup"
-            membership.write_text("0::/system.slice/" + unit + "\\n", encoding="ascii")
+            membership.write_text("0::/system.slice/" + unit + "\n", encoding="ascii")
             with mock.patch.object(
                 finalizer.process_scope,
                 "inspect_cgroup_v2_scope",
@@ -99,7 +99,7 @@ class FinalizerScopeIdentityTests(unittest.TestCase):
         unit = finalizer.finalizer_scope_unit("run-1", "a" * 64)
         with tempfile.TemporaryDirectory() as temporary:
             membership = Path(temporary) / "cgroup"
-            membership.write_text("0::/system.slice/unrelated.scope\\n", encoding="ascii")
+            membership.write_text("0::/system.slice/unrelated.scope\n", encoding="ascii")
             with self.assertRaisesRegex(ValueError, "exact systemd scope"):
                 finalizer.assert_finalizer_worker_scope(
                     "run-1", unit, proc_cgroup_path=membership
