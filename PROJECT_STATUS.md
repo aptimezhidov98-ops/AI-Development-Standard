@@ -1,22 +1,20 @@
 # PROJECT STATUS — актуальная контрольная точка
 
-**Дата:** 2026-12-09  
+**Дата:** 2026-12-11  
 **Назначение:** фактическое состояние GitHub и текущий этап. Исторический журнал ниже сохраняется; при расхождении приоритет у этого раздела и свежих данных GitHub.
 
-## Актуальное состояние GitHub
+## Актуальное состояние Gate E (PR #27)
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
-- `main` HEAD: `0a56b1a75badf09395db35302cd4726d61c5381a`.
-- PR #13 — merged; merge commit `10961784b267232108526ac67d45c8104085fefb`.
-- PR #14 — merged; merge commit `b8b08023038c9a0d5d6884554dc262c89c4cabea`.
-- PR #15 — merged; merge commit `808fe5a368bc20c5aaf9daa9e0dc3a92797b3c62`.
-- PR #16 — merged; merge commit и текущий `main` HEAD: `0a56b1a75badf09395db35302cd4726d61c5381a`.
-- CI после merge PR #16: run `48352498278`, **SUCCESS** на точном merge commit; Linux validation и Windows finalization checks прошли. Полный suite: 704 теста, 14 skipped.
-- Привилегированный Gate B: run `48336007703`, **SUCCESS**; все 21 рабочих шага завершились успешно на одноразовом Ubuntu runner.
-- PR #17 — Draft, open, не merged: [Integrate ext4 workspace preparation into Generic Runner](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/17). Ветка `feat/generic-runner-ext4-prepare`; implementation code HEAD `a1047e105e352e14bc8d2cdf91549f7ab2e899e8`; последний проверенный PR HEAD перед контрольной документационной синхронизацией `6d2effb1d21709c3a9a775f472f9ff23828364b7`; актуальный контрольный commit `0f50180f396134517a2adfb0aa0f8e0e629b27e6`; base `main` — `0a56b1a75badf09395db35302cd4726d61c5381a`.
-- CI PR #17: run `48374149376`, **SUCCESS** на точном HEAD `6d2effb1d21709c3a9a775f472f9ff23828364b7`; Linux validation (compile, documentation, installer, benchmark, consumer acceptance и unit tests) и Windows finalization locking завершились успешно. CI для последнего документационного commit `0f50180f396134517a2adfb0aa0f8e0e629b27e6` ожидает выполнения: run `48383360625`.
-- Privileged Generic Runner Gate D acceptance ещё не запускался. Его разрешено запускать только вручную на `main` с явным owner confirmation; workflow не запускается из PR-controlled кода.
-- Постоянные ext4 quotas не включались; shipped profiles не менялись.
+- `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
+- PR #27: Draft/open, не merged; ветка `feat/gate-e-normal-finalization`.
+- Точный PR HEAD: `bdaed7951e5d1a1347c4c90fff9b7dce8b0c5eaf`.
+- Required CI run `48772104808`: **SUCCESS** на том же точном HEAD; Windows finalization-lock и Linux validation jobs завершились успешно.
+- PR содержит 21 изменённый файл: Generic Runner, trusted helper/protocol, finalizer scope/launch intent, normal finalization coordinator, watchdog/recovery, packaging и regression tests.
+- Generic Runner ext4 finalization интегрирован с root-owned helper и state-driven coordinator. Acceptance выполняется в детерминированном run-bound scope; FINALIZING и launch intent предотвращают повторный запуск; неоднозначный результат блокирует HARNESS_PASS; prepared evidence перепроверяется после acceptance; terminal evidence допускается только после подтверждённого lifecycle complete.
+- Gate E пока **не объявляется завершённым**: требуется полный построчный security/diff review и подготовка отдельного privileged acceptance handoff.
+- Privileged live acceptance не запускался; PR не объединялся; persistent ext4 quotas не включались; shipped profiles не менялись.
+- Следующий шаг: завершить полный diff/security review, затем подготовить privileged acceptance workflow и запросить отдельное разрешение владельца до его запуска.
 
 ## Подтверждённые завершённые этапы
 
