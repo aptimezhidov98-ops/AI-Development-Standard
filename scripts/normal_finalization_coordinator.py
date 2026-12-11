@@ -157,12 +157,14 @@ def finalize_normal_workspace(
 
     journal = _read_exact_journal(state_dir, run_id, journal_reader)
     state = journal["state"]
-    if state in {
-        "watchdog_expiry_intent", "watchdog_candidate_stop_intent",
-        "watchdog_candidate_stopped", "watchdog_unmount_intent",
-        "watchdog_unmounted", "watchdog_lease_stop_intent",
-        "watchdog_lease_stopped", "recovery_required",
-    }:
+    history = journal["identity"].get("mount_history")
+    recovery_path = (
+        state.startswith("recovery_")
+        or state.startswith("watchdog_")
+        or state == "recovery_required"
+        or (isinstance(history, list) and len(history) > 1)
+    )
+    if recovery_path:
         return {
             "run_id": run_id, "state": state, "deferred": True,
             "recovery_handoff": True, "finalization_complete": False,
