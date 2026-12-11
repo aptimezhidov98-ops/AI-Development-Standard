@@ -1221,7 +1221,8 @@ jobs:
 
           assert run["status"] == "PREPARED", run
           assert run["workspace"] == str(workspace), run
-          assert ext4["prepare_reused"] is False, ext4
+          # The prepare helper rejects reuse before publishing this evidence;
+          # the public ext4 status is the subsequent read-only inspect response.
           assert ext4["journal_schema_version"] == 8, ext4
           assert ext4["state"] == "lease_armed", ext4
           assert ext4["ready"] is True and ext4["verification"] == "verified", ext4
