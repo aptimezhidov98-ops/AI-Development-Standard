@@ -145,7 +145,7 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
             self.journal["revision"] += 1
             return {"state": "lease_stop_intent", "deferred": True, "service_active": True}
 
-        result = self._run(lease_stopper=active_service)
+        result = self._run(lease_finalizer=active_service)
         self.assertTrue(result["deferred"])
         self.assertFalse(result["finalization_complete"])
         self.assertEqual(self.journal["state"], "lease_stop_intent")
