@@ -204,29 +204,7 @@ class FinalizerScopeObservationTests(unittest.TestCase):
         self.assertFalse(self.systemd.active)
         self.assertFalse(self.systemd.loaded)
 
-    def test_quiesce_waits_for_launching_parent_when_scope_is_not_visible_yet(self):
-        launcher = {"pid": 1234, "start_time_ticks": 99, "uid": 1001}
-        with (
-            mock.patch(
-                "scripts.finalizer_launch_intent.read_finalizer_launch_intent",
-                return_value={"launcher": launcher},
-            ),
-            mock.patch(
-                "scripts.finalizer_launch_intent.launcher_identity_alive",
-                side_effect=[True, False, False],
-            ) as alive,
-        ):
-            sleep = mock.Mock()
-            result = finalizer.quiesce_finalizer_scope(
-                "run-1", "a" * 64, runner=self.systemd,
-                state_dir=Path("/root/state"), sleep_fn=sleep,
-            )
-        self.assertTrue(result["quiesced"])
-        self.assertTrue(result["launcher_gone"])
-        sleep.assert_called_once_with(0.1)
-        self.assertEqual(alive.call_count, 3)
-
-    def test_quiesce_fails_closed_if_launcher_stays_alive_without_scope(self):
+    def test_quiesce_defers_when_launcher_is_alive_but_scope_is_not_visible(self):
         launcher = {"pid": 1234, "start_time_ticks": 99, "uid": 1001}
         with (
             mock.patch(
@@ -238,12 +216,37 @@ class FinalizerScopeObservationTests(unittest.TestCase):
                 return_value=True,
             ),
         ):
-            with self.assertRaisesRegex(RuntimeError, "scope is not observable"):
-                finalizer.quiesce_finalizer_scope(
-                    "run-1", "a" * 64, runner=self.systemd,
-                    state_dir=Path("/root/state"), launcher_wait_seconds=0,
-                    monotonic_fn=lambda: 0,
-                )
+            result = finalizer.quiesce_finalizer_scope(
+                "run-1", "a" * 64, runner=self.systemd,
+                state_dir=Path("/root/state"),
+            )
+        self.assertFalse(result["quiesced"])
+        self.assertTrue(result["launch_pending"])
+        self.assertFalse(result["launcher_gone"])
+
+    def test_quiesce_stops_scope_but_defers_until_outer_launcher_exits(self):
+        launcher = {"pid": 1234, "start_time_ticks": 99, "uid": 1001}
+        self.systemd.loaded = True
+        self.systemd.active = True
+        with (
+            mock.patch(
+                "scripts.finalizer_launch_intent.read_finalizer_launch_intent",
+                return_value={"launcher": launcher},
+            ),
+            mock.patch(
+                "scripts.finalizer_launch_intent.launcher_identity_alive",
+                return_value=True,
+            ),
+        ):
+            result = finalizer.quiesce_finalizer_scope(
+                "run-1", "a" * 64, runner=self.systemd,
+                state_dir=Path("/root/state"),
+            )
+        self.assertFalse(result["quiesced"])
+        self.assertTrue(result["launcher_pending"])
+        self.assertTrue(result["empty"])
+        self.assertFalse(self.systemd.active)
+        self.assertFalse(self.systemd.loaded)
 
     def test_quiesce_rejects_unrelated_or_pending_scope_state(self):
         self.systemd.loaded = True
