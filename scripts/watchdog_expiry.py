@@ -18,7 +18,7 @@ import sys
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import candidate_process_scope, ext4_workspace_helper, systemd_lease
+from scripts import candidate_process_scope, ext4_workspace_helper, finalizer_process_scope, systemd_lease
 
 
 _EXPIRY_ENTRY_STATES = {
@@ -92,6 +92,8 @@ def _run_watchdog_expiry(
     timer_stopper=None,
     candidate_quiescer=None,
     candidate_inspector=None,
+    finalizer_quiescer=None,
+    finalizer_inspector=None,
     unmount_actor=None,
 ) -> dict:
     """Execute expiry while the caller holds the same LifecycleSession lock."""
@@ -139,6 +141,16 @@ def _run_watchdog_expiry(
         candidate_inspector
         if candidate_inspector is not None
         else candidate_process_scope.inspect_candidate_scope
+    )
+    quiesce_finalizer = (
+        finalizer_quiescer
+        if finalizer_quiescer is not None
+        else finalizer_process_scope.quiesce_finalizer_scope
+    )
+    inspect_finalizer = (
+        finalizer_inspector
+        if finalizer_inspector is not None
+        else finalizer_process_scope.inspect_finalizer_scope
     )
     unmount = (
         unmount_actor
@@ -204,6 +216,16 @@ def _run_watchdog_expiry(
             )
             if not final_candidate.get("empty") or final_candidate.get("populated"):
                 raise RuntimeError("candidate scope is not empty before workspace unmount")
+        finalizer_quiesced = quiesce_finalizer(
+            run_id, run_token, cgroup_root=cgroup_root, runner=runner
+        )
+        if not finalizer_quiesced.get("quiesced") or not finalizer_quiesced.get("empty"):
+            raise RuntimeError("finalizer scope quiescence was not independently verified")
+        finalizer_observation = inspect_finalizer(
+            run_id, run_token, cgroup_root=cgroup_root, runner=runner
+        )
+        if not finalizer_observation.get("empty") or finalizer_observation.get("populated"):
+            raise RuntimeError("finalizer scope is not independently confirmed empty")
         unmount(session, Path(workspace["path"]))
         journal = session.read()
         if (
