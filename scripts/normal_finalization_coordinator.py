@@ -15,6 +15,7 @@ from scripts import (
     ext4_workspace_helper,
     finalizer_launch_intent,
     finalizer_process_scope,
+    finalization_lease,
     recovery_cleanup,
     recovery_freeze_snapshot,
     recovery_restore_publish,
@@ -117,9 +118,7 @@ def _stop_candidate_and_record_intent(
                 raise RuntimeError("candidate scope is not independently confirmed empty")
             session.transition("candidate_stop_intent", "candidate_stopped")
             state = "candidate_stopped"
-        if state == "candidate_stopped":
-            session.transition("candidate_stopped", "lease_stop_intent")
-        elif state != "lease_stop_intent":
+        if state not in {"candidate_stopped", "lease_stop_intent", "lease_stopped"}:
             raise ValueError("candidate journal is not at a retryable normal stop boundary")
         return session.read()
 
@@ -137,8 +136,7 @@ def finalize_normal_workspace(
     finalizer_inspector: Callable = finalizer_process_scope.inspect_finalizer_scope,
     candidate_quiescer: Callable = candidate_process_scope.quiesce_candidate_scope,
     candidate_inspector: Callable = candidate_process_scope.inspect_candidate_scope,
-    lease_stopper: Callable = systemd_lease.stop_watchdog_timer_for_external_recovery,
-    lease_verifier: Callable = systemd_lease.verify_watchdog_lease_stopped,
+    lease_finalizer: Callable = finalization_lease.stop_watchdog_lease_for_finalization,
     snapshot_actor: Callable = recovery_freeze_snapshot.freeze_and_snapshot_recovery_workspace,
     unmount_actor: Callable = recovery_unmount_detach.unmount_and_detach_recovery_workspace,
     restore_actor: Callable = recovery_restore_publish.restore_and_publish_recovery_workspace,
@@ -195,11 +193,12 @@ def finalize_normal_workspace(
             "finalization_complete": False,
         }
 
-    # Persist the candidate and lease stop intents while holding the journal
-    # lock. The timer/service interaction happens only after releasing it.
+    # Persist candidate-stop intent and quiesce the exact candidate before
+    # delegating the lease-stop boundary to the existing dedicated actor.
     if state in {
         "lease_armed", "candidate_launch_intent", "candidate_started",
         "candidate_stop_intent", "candidate_stopped", "lease_stop_intent",
+        "lease_stopped",
     }:
         journal = _stop_candidate_and_record_intent(
             state_dir, run_id,
@@ -211,44 +210,29 @@ def finalize_normal_workspace(
         )
         state = journal["state"]
 
-    if state == "lease_stop_intent":
-        lease = journal["identity"]["lease"]
-        executable, argv = systemd_lease._watchdog_command(
-            str(_WATCHDOG_EXECUTABLE),
-            (str(_WATCHDOG_SCRIPT), "--state-dir", str(state_dir)),
+    if state in {"lease_armed", "candidate_stopped", "lease_stop_intent", "lease_stopped"}:
+        lease_result = lease_finalizer(
+            state_dir,
             run_id,
-            journal["run_token"],
+            watchdog_executable=str(_WATCHDOG_EXECUTABLE),
+            watchdog_arguments=(str(_WATCHDOG_SCRIPT), "--state-dir", str(state_dir)),
+            runner=runner,
+            cgroup_root=cgroup_root,
         )
-        stopped = lease_stopper(
-            lease, run_id, journal["run_token"], executable, argv, runner=runner
-        )
-        if stopped.get("service_active"):
+        if lease_result.get("deferred"):
             return {
-                "run_id": run_id, "state": "lease_stop_intent",
-                "deferred": True, "service_active": True,
+                "run_id": run_id,
+                "state": lease_result.get("state", state),
+                "deferred": True,
+                "service_active": lease_result.get("service_active") is True,
                 "finalization_complete": False,
             }
-        if stopped.get("stopped") is not True or stopped.get("pending_jobs") != []:
-            raise RuntimeError("watchdog timer/service pair is not proven quiescent")
-        with session_factory(state_dir, run_id) as session:
-            current = session.read()
-            if current.get("state") == "watchdog_expiry_intent" or current.get("state", "").startswith("watchdog_"):
-                return {
-                    "run_id": run_id, "state": current["state"], "deferred": True,
-                    "recovery_handoff": True, "finalization_complete": False,
-                }
-            if current.get("state") != "lease_stop_intent":
-                raise RuntimeError("normal lease-stop journal state changed during timer quiescence")
-            verified_lease = lease_verifier(
-                lease, run_id, journal["run_token"], runner=runner
-            )
-            if verified_lease.get("stopped") is not True or verified_lease.get("pending_jobs") != []:
-                raise RuntimeError("watchdog lease stop was not independently verified")
-            session.transition("lease_stop_intent", "lease_stopped")
-            journal = session.read()
-            if journal.get("state") != "lease_stopped":
-                raise RuntimeError("lease_stopped state was not durably verified")
-            state = "lease_stopped"
+        if lease_result.get("state") != "lease_stopped":
+            raise RuntimeError("normal watchdog lease actor did not publish lease_stopped")
+        journal = _read_exact_journal(state_dir, run_id, journal_reader)
+        if journal.get("state") != "lease_stopped":
+            raise RuntimeError("lease_stopped was not confirmed by the durable journal")
+        state = journal["state"]
 
     actors = {
         "snapshot": ({"lease_stopped", "freeze_intent", "frozen", "snapshot_copying"}, snapshot_actor, "snapshot_verified"),
