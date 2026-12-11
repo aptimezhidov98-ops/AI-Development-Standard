@@ -157,7 +157,7 @@ jobs:
             --plan-file "$probe_root/plan.md" --agent "gate-e-probe" \
             --model "generic-runner-ext4-normal-finalization"
 
-          [[ "$(findmnt -T "$workspace" -n -o FSTYPE)" == "ext4" ]]
+          [[ "$(findmnt -rn -M "$workspace" -o FSTYPE)" == "ext4" ]]
           features="$(sudo -n tune2fs -l "$image" | sed -n 's/^Filesystem features:[[:space:]]*//p')"
           if grep -Eq '(^|[[:space:]])quota([[:space:]]|$)' <<<"$features"; then
             echo "::error::Gate E unexpectedly enabled ext4 quota features."
