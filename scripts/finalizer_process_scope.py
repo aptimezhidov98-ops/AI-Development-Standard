@@ -181,7 +181,7 @@ def assert_finalizer_worker_scope(
         or run_id in {".", ".."}
         or not isinstance(scope_unit, str)
         or re.fullmatch(
-            rf"agent-finalizer-{re.escape(run_id)}-[0-9a-f]{{64}}\\.scope",
+            rf"agent-finalizer-{re.escape(run_id)}-[0-9a-f]{{64}}\.scope",
             scope_unit,
         ) is None
     ):
