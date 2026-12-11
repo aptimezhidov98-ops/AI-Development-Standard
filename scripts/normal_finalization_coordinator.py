@@ -35,6 +35,7 @@ def _read_exact_journal(state_dir: Path, run_id: str, reader: Callable) -> dict:
         or journal.get("run_id") != run_id
         or type(journal.get("run_token")) is not str
         or type(journal.get("identity")) is not dict
+        or type(journal.get("state")) is not str
     ):
         raise ValueError("normal finalization requires the exact schema-v8 run journal")
     return journal
