@@ -59,14 +59,14 @@ def validate_request(value: object) -> dict:
         raise ValueError("unsupported protocol version")
 
     operation = value.get("operation")
-    if type(operation) is not str or operation not in {"prepare", "inspect", "finalizer_intent"}:
+    if type(operation) is not str or operation not in {"prepare", "inspect", "finalizer_intent", "finalize"}:
         raise ValueError("unsupported operation")
 
     expected_fields = (
         {"protocol_version", "operation", "run_id"}
         if operation == "inspect"
         else {"protocol_version", "operation", "run_id", "launcher_pid"}
-        if operation == "finalizer_intent"
+        if operation in {"finalizer_intent", "finalize"}
         else {
             "protocol_version",
             "operation",
