@@ -1027,7 +1027,7 @@ def run_command(
                 or _EXT4_RUN_ID.fullmatch(workspace.name) is None
                 or not isinstance(inherited_systemd_scope_unit, str)
                 or re.fullmatch(
-                    rf"agent-finalizer-{re.escape(workspace.name)}-[0-9a-f]{{64}}\\.scope",
+                    rf"agent-finalizer-{re.escape(workspace.name)}-[0-9a-f]{{64}}\.scope",
                     inherited_systemd_scope_unit,
                 ) is None
             ):
