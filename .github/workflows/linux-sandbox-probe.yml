@@ -1203,7 +1203,7 @@ jobs:
           test "$(cat "$workspace/.gate-d-write-probe")" = "written-by-candidate-uid-65534"
           [[ "$(findmnt -T "$workspace" -n -o FSTYPE)" == "ext4" ]]
 
-          python3 - "$probe_root/artifacts/run.json" "$workspace" <<'PY'
+          sudo -n /usr/sbin/runuser -u "$probe_user" -- /usr/bin/python3 - "$probe_root/artifacts/run.json" "$workspace" <<'PY'
           import json
           import os
           import sys
