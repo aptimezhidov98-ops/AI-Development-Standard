@@ -395,6 +395,88 @@ class WorkspaceHelperLockTests(unittest.TestCase):
         self.assertEqual(events.count("read"), 2)
 
 
+class WorkspaceHelperFinalizerIntentTests(unittest.TestCase):
+    def _modules(self, journal):
+        session = SimpleNamespace(read=mock.Mock(return_value=journal))
+
+        @contextmanager
+        def lifecycle_session(state_dir, run_id):
+            self.assertEqual(run_id, "run-1")
+            yield session
+
+        record = {
+            "scope_unit": "agent-finalizer-run-1-" + "a" * 64 + ".scope",
+            "state": "launch_intent",
+        }
+        modules = SimpleNamespace(
+            diagnostic_stage=None,
+            workspace_helper=SimpleNamespace(lifecycle_session=lifecycle_session),
+            finalizer_process_scope=SimpleNamespace(
+                assert_finalizer_scope_available=mock.Mock(return_value={"available": True})
+            ),
+            finalizer_launch_intent=SimpleNamespace(
+                create_finalizer_launch_intent=mock.Mock(return_value=record)
+            ),
+        )
+        return modules, session, record
+
+    def test_finalizer_intent_requires_ready_journal_and_returns_only_derived_scope(self):
+        journal = {
+            "schema_version": 8,
+            "run_id": "run-1",
+            "run_token": "a" * 64,
+            "state": "lease_armed",
+            "identity": {},
+        }
+        modules, session, record = self._modules(journal)
+        paths = {"state_dir": Path("/var/lib/ai-development-standard/state")}
+        with (
+            mock.patch.object(helper, "derive_storage_paths", return_value=paths),
+            mock.patch.object(helper, "_verify_storage_layout"),
+            mock.patch.object(helper, "_observe_ready_run", return_value=({}, {})),
+        ):
+            result = helper._finalizer_intent_operation(
+                {"run_id": "run-1", "launcher_pid": 1234},
+                {"uid": 1001, "gid": 1002, "username": "runner"},
+                modules,
+            )
+        self.assertEqual(result, {
+            "finalizer_scope_unit": record["scope_unit"],
+            "finalizer_intent_state": "launch_intent",
+        })
+        modules.finalizer_process_scope.assert_finalizer_scope_available.assert_called_once_with(
+            "run-1", "a" * 64
+        )
+        modules.finalizer_launch_intent.create_finalizer_launch_intent.assert_called_once_with(
+            paths["state_dir"], "run-1", "a" * 64, 1234, 1001, owner_uid=0
+        )
+        self.assertEqual(session.read.call_count, 2)
+        self.assertNotIn("run_token", json.dumps(result))
+
+    def test_finalizer_intent_rejects_non_ready_or_legacy_journal_before_scope_work(self):
+        journal = {
+            "schema_version": 8,
+            "run_id": "run-1",
+            "run_token": "a" * 64,
+            "state": "watchdog_unmount_intent",
+            "identity": {},
+        }
+        modules, _, _ = self._modules(journal)
+        paths = {"state_dir": Path("/var/lib/ai-development-standard/state")}
+        with (
+            mock.patch.object(helper, "derive_storage_paths", return_value=paths),
+            mock.patch.object(helper, "_verify_storage_layout"),
+        ):
+            with self.assertRaisesRegex(ValueError, "ready schema-v8"):
+                helper._finalizer_intent_operation(
+                    {"run_id": "run-1", "launcher_pid": 1234},
+                    {"uid": 1001, "gid": 1002, "username": "runner"},
+                    modules,
+                )
+        modules.finalizer_process_scope.assert_finalizer_scope_available.assert_not_called()
+        modules.finalizer_launch_intent.create_finalizer_launch_intent.assert_not_called()
+
+
 class WorkspaceHelperDispatchTests(unittest.TestCase):
     def inspect_request(self):
         return {
