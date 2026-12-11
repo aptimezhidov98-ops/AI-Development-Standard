@@ -181,6 +181,33 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
             self._run(snapshot_actor=lambda *args: {"state": "lease_stopped"})
         self.assertEqual(self.journal["state"], "lease_stopped")
 
+
+    def test_process_reentry_after_lease_stopped_without_candidate_resumes(self):
+        def crash_after_lease_stopped(
+            state_dir, run_id, *, watchdog_executable, watchdog_arguments,
+            runner, cgroup_root,
+        ):
+            self.events.append("lease_stop_committed")
+            self.journal["state"] = "lease_stopped"
+            self.journal["revision"] += 1
+            raise SystemExit("simulated process death after durable lease_stopped")
+
+        with self.assertRaisesRegex(SystemExit, "simulated process death"):
+            self._run(lease_finalizer=crash_after_lease_stopped)
+
+        self.assertEqual(self.journal["state"], "lease_stopped")
+        self.assertFalse(self.locked)
+
+        self.events.clear()
+        result = self._run()
+        self.assertEqual(result["state"], "complete")
+        self.assertTrue(result["finalization_complete"])
+        self.assertEqual(
+            self.events,
+            ["lease_stop", "snapshot", "unmount", "restore", "cleanup"],
+        )
+        self.assertFalse(self.locked)
+
     def test_complete_state_uses_only_read_only_cleanup_verification(self):
         self.journal["state"] = "complete"
         result = self._run()
