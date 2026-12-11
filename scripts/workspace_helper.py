@@ -47,6 +47,10 @@ _PUBLIC_FIELDS = {
     "prepare_reused",
     "finalizer_scope_unit",
     "finalizer_intent_state",
+    "finalization_complete",
+    "deferred",
+    "recovery_handoff",
+    "service_active",
 }
 _PUBLIC_NESTED_FIELDS = {
     "workspace": {
@@ -258,6 +262,7 @@ def dispatch_request(
     prepare_handler,
     inspect_handler,
     finalizer_intent_handler=None,
+    finalize_handler=None,
 ) -> dict:
     """Validate one request, call exactly one allowlisted handler, and bound output."""
     request = protocol_module.parse_request(payload)
@@ -267,6 +272,7 @@ def dispatch_request(
         prepare_handler=prepare_handler,
         inspect_handler=inspect_handler,
         finalizer_intent_handler=finalizer_intent_handler,
+        finalize_handler=finalize_handler,
     )
 
 
@@ -277,6 +283,7 @@ def _dispatch_validated_request(
     prepare_handler,
     inspect_handler,
     finalizer_intent_handler=None,
+    finalize_handler=None,
 ) -> dict:
     if (
         type(invoker) is not dict
@@ -287,7 +294,12 @@ def _dispatch_validated_request(
     ):
         raise ValueError("resolved caller identity is invalid")
 
-    handlers = {"prepare": prepare_handler, "inspect": inspect_handler, "finalizer_intent": finalizer_intent_handler}
+    handlers = {
+        "prepare": prepare_handler,
+        "inspect": inspect_handler,
+        "finalizer_intent": finalizer_intent_handler,
+        "finalize": finalize_handler,
+    }
     handler = handlers.get(request["operation"])
     if handler is None:
         raise ValueError("requested helper operation is not enabled")
@@ -313,6 +325,15 @@ def _validate_public_status(status: object) -> dict:
             raise ValueError("operation handler returned an unsafe nested status shape")
     if "prepare_reused" in status and type(status["prepare_reused"]) is not bool:
         raise ValueError("operation handler returned an invalid prepare reuse marker")
+    for key in ("finalization_complete", "deferred", "recovery_handoff", "service_active"):
+        if key in status and type(status[key]) is not bool:
+            raise ValueError("operation handler returned an invalid finalization state marker")
+    if status.get("finalization_complete") is True and status.get("deferred") is True:
+        raise ValueError("completed finalization cannot also be deferred")
+    if "journal_revision" in status and (
+        type(status["journal_revision"]) is not int or status["journal_revision"] < 0
+    ):
+        raise ValueError("operation handler returned an invalid journal revision")
     if "finalizer_scope_unit" in status:
         if (
             type(status["finalizer_scope_unit"]) is not str
@@ -804,6 +825,34 @@ def _finalizer_intent_operation(request: dict, invoker: dict, modules) -> dict:
         }
 
 
+def _finalize_operation(request: dict, invoker: dict, modules) -> dict:
+    """Run the state-driven normal finalization coordinator for the exact caller."""
+    modules.diagnostic_stage = "finalize_storage_layout"
+    paths = derive_storage_paths(request["run_id"])
+    _verify_storage_layout(paths)
+
+    modules.diagnostic_stage = "normal_finalization_coordinator"
+    result = modules.normal_finalization_coordinator.finalize_normal_workspace(
+        paths["state_dir"],
+        request["run_id"],
+        request["launcher_pid"],
+        invoker["uid"],
+    )
+    journal = modules.workspace_helper.read_journal(
+        paths["state_dir"], request["run_id"]
+    )
+    if journal.get("run_id") != request["run_id"] or journal.get("schema_version") != 8:
+        raise ValueError("normal finalization result is not bound to the exact schema-v8 journal")
+    return {
+        "state": journal["state"],
+        "journal_revision": journal["revision"],
+        "finalization_complete": result.get("finalization_complete") is True,
+        "deferred": result.get("deferred") is True,
+        "recovery_handoff": result.get("recovery_handoff") is True,
+        "service_active": result.get("service_active") is True,
+    }
+
+
 def _load_trusted_modules():
     trusted_parent = str(LIBRARY_ROOT.parent)
     if trusted_parent in sys.path:
@@ -867,6 +916,7 @@ def main(stdin=None, stdout=None, environ=None) -> int:
                         prepare_handler=lambda item, caller: _prepare_operation(item, caller, modules),
                         inspect_handler=lambda item, caller: _inspect_operation(item, caller, modules),
                         finalizer_intent_handler=lambda item, caller: _finalizer_intent_operation(item, caller, modules),
+                        finalize_handler=lambda item, caller: _finalize_operation(item, caller, modules),
                     )
                 except Exception:
                     response = {
