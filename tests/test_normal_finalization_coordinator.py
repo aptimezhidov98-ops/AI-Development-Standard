@@ -77,33 +77,29 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
             "finalizer_inspector": lambda *args, **kwargs: {
                 "empty": True, "populated": False, "active_state": "inactive",
             },
-            "lease_stopper": self._lease_stop,
-            "lease_verifier": self._lease_verify,
+            "lease_finalizer": self._lease_finalizer,
             "snapshot_actor": self._actor("snapshot", "snapshot_verified"),
             "unmount_actor": self._actor("unmount", "loop_detached"),
             "restore_actor": self._actor("restore", "workspace_restored"),
             "cleanup_actor": self._actor("cleanup", "complete"),
         }
         defaults.update(overrides)
-        with mock.patch.object(
-            coordinator.systemd_lease,
-            "_watchdog_command",
-            return_value=("/usr/bin/python3", ["/usr/lib/runner/watchdog_expiry.py"]),
-        ):
-            return coordinator.finalize_normal_workspace(
-                Path("/var/lib/runner/state"), "run-1", 4321, 1001, **defaults
-            )
+        return coordinator.finalize_normal_workspace(
+            Path("/var/lib/runner/state"), "run-1", 4321, 1001, **defaults
+        )
 
-    def _lease_stop(self, lease, run_id, token, executable, argv, *, runner):
-        self.assertFalse(self.locked, "watchdog timer stop must run without lifecycle lock")
+    def _lease_finalizer(
+        self, state_dir, run_id, *, watchdog_executable, watchdog_arguments,
+        runner, cgroup_root,
+    ):
+        self.assertFalse(self.locked, "watchdog lease actor must release the lifecycle lock")
         self.events.append("lease_stop")
-        self.assertEqual((run_id, token), ("run-1", "a" * 64))
-        self.assertEqual(executable, "/usr/bin/python3")
-        return {"stopped": True, "pending_jobs": [], "service_active": False}
-
-    def _lease_verify(self, lease, run_id, token, *, runner):
-        self.events.append("lease_verify")
-        return {"stopped": True, "pending_jobs": []}
+        self.assertEqual(run_id, "run-1")
+        self.assertEqual(watchdog_executable, "/usr/bin/python3")
+        self.assertEqual(watchdog_arguments[-2:], ("--state-dir", str(state_dir)))
+        self.journal["state"] = "lease_stopped"
+        self.journal["revision"] += 2
+        return {"state": "lease_stopped", "revision": self.journal["revision"]}
 
     def test_normal_path_stops_lease_then_runs_existing_actors_in_order(self):
         result = self._run()
@@ -111,7 +107,7 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
         self.assertTrue(result["finalization_complete"])
         self.assertEqual(
             self.events,
-            ["lease_stop", "lease_verify", "snapshot", "unmount", "restore", "cleanup"],
+            ["lease_stop", "snapshot", "unmount", "restore", "cleanup"],
         )
         self.assertFalse(self.locked)
 
@@ -138,14 +134,16 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
         )
         self.assertEqual(
             self.events,
-            ["lease_stop", "lease_verify", "snapshot", "unmount", "restore", "cleanup"],
+            ["lease_stop", "snapshot", "unmount", "restore", "cleanup"],
         )
 
     def test_active_watchdog_service_defers_after_durable_lease_stop_intent(self):
         def active_service(*args, **kwargs):
             self.assertFalse(self.locked)
             self.events.append("lease_service_active")
-            return {"stopped": False, "service_active": True}
+            self.journal["state"] = "lease_stop_intent"
+            self.journal["revision"] += 1
+            return {"state": "lease_stop_intent", "deferred": True, "service_active": True}
 
         result = self._run(lease_stopper=active_service)
         self.assertTrue(result["deferred"])
