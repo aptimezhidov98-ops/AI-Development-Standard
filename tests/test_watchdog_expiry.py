@@ -221,6 +221,22 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             self.assertEqual(session.read()["state"], "watchdog_unmount_intent")
             self.assertNotIn("unmount", [event[0] for event in self.events])
 
+    def test_pending_finalizer_launcher_defers_unmount_for_fresh_lock_retry(self):
+        def pending(run_id, run_token, **kwargs):
+            self.events.append(("finalizer_pending", run_id))
+            return {
+                "quiesced": False, "empty": True,
+                "launch_pending": True, "launcher_gone": False,
+            }
+
+        with journal.lifecycle_session(self.state_dir, RUN_ID) as session:
+            result = self._run(session, finalizer_quiescer=pending)
+            self.assertTrue(result["deferred"])
+            self.assertEqual(result["journal"]["state"], "watchdog_unmount_intent")
+            self.assertEqual(session.read()["state"], "watchdog_unmount_intent")
+            self.assertNotIn("unmount", [event[0] for event in self.events])
+            self.assertNotIn("inspect_finalizer", [event[0] for event in self.events])
+
     def test_failed_timer_proof_has_no_journal_or_cleanup_side_effect(self):
         before = journal.read_journal(self.state_dir, RUN_ID)
 
