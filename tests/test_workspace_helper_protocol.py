@@ -91,6 +91,15 @@ class WorkspaceHelperProtocolTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 protocol.validate_request(value)
 
+    def test_parse_accepts_valid_finalize_request(self):
+        request = {
+            "protocol_version": 1,
+            "operation": "finalize",
+            "run_id": "run-1",
+            "launcher_pid": 1234,
+        }
+        self.assertEqual(protocol.parse_request(json.dumps(request).encode()), request)
+
     def test_finalizer_intent_rejects_invalid_launcher_pid(self):
         base = {
             "protocol_version": 1,
@@ -102,6 +111,17 @@ class WorkspaceHelperProtocolTests(unittest.TestCase):
             request = dict(base, launcher_pid=pid)
             with self.subTest(pid=pid), self.assertRaises(ValueError):
                 protocol.validate_request(request)
+
+    def test_finalize_rejects_invalid_launcher_pid(self):
+        base = {
+            "protocol_version": 1,
+            "operation": "finalize",
+            "run_id": "run-1",
+            "launcher_pid": 1234,
+        }
+        for pid in (True, 1, 0, "1234", None):
+            with self.subTest(pid=pid), self.assertRaises(ValueError):
+                protocol.validate_request(dict(base, launcher_pid=pid))
 
     def test_validate_request_rejects_unsupported_protocol_and_operation(self):
         bad_version = self.inspect_request()
