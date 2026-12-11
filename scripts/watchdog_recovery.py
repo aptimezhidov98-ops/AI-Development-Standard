@@ -220,7 +220,17 @@ def reconcile_interrupted_watchdog_expiry(
                 run_id, token, cgroup_root=cgroup_root, runner=runner,
                 state_dir=getattr(session, "_state_dir", None),
             )
-            if not finalizer_stopped.get("quiesced") or not finalizer_stopped.get("empty"):
+            if not finalizer_stopped.get("quiesced"):
+                if finalizer_stopped.get("launch_pending") or finalizer_stopped.get("launcher_pending"):
+                    return {
+                        "state": state,
+                        "deferred": True,
+                        "finalizer_pending": True,
+                        "recovery_required": False,
+                        "workspace_ready": False,
+                    }
+                raise RuntimeError("finalizer scope quiescence was not independently verified")
+            if not finalizer_stopped.get("empty"):
                 raise RuntimeError("finalizer scope quiescence was not independently verified")
             finalizer_observed = inspect_finalizer(
                 run_id, token, cgroup_root=cgroup_root, runner=runner
