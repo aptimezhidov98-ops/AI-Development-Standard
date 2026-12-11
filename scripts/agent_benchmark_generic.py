@@ -1788,6 +1788,14 @@ def _finalize_ext4_locked(
     write_json(artifacts / "manifest-after.json", after, directory_fd=artifacts_fd)
     atomic_write(artifacts / "final.stdout.txt", final_output, directory_fd=artifacts_fd)
     write_json(artifacts / "final.json", final, directory_fd=artifacts_fd)
+    try:
+        current_prepare_seal = prepared_evidence_hash(
+            artifacts, run_identity(run), root_fd=artifacts_fd
+        )
+        if current_prepare_seal != run.get("prepare_evidence_sha256"):
+            errors.append("prepared evidence changed during acceptance execution")
+    except (OSError, ValueError) as evidence_error:
+        errors.append("prepared evidence integrity check failed after acceptance: " + str(evidence_error))
     run["acceptance_result_sha256"] = hashlib.sha256(
         (
             hash_protected_file(artifacts, "final.json", root_fd=artifacts_fd)
