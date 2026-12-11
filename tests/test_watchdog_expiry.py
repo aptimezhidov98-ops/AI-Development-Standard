@@ -160,7 +160,7 @@ class WatchdogExpiryActorTests(unittest.TestCase):
             self.assertEqual(result["journal"]["state"], "watchdog_lease_stop_intent")
             self.assertTrue(result["service_exit_required"])
             self.assertEqual([event[0] for event in self.events], [
-                "proof", "stop_timer", "unmount",
+                "proof", "stop_timer", "quiesce_finalizer", "inspect_finalizer", "unmount",
             ])
             self.assertEqual(self.events[1], ("stop_timer", "watchdog_expiry_intent"))
             self.assertEqual(session.read()["identity"]["current_mount"], None)
