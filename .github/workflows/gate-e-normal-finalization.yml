@@ -109,7 +109,7 @@ jobs:
           printf 'Disposable Gate E normal-finalization fixture.\n' > "$fixture/TASK.md"
           cat > "$fixture/gate_e_probe.py" <<'PY'
           print("FAIL: gate_e_smoke")
-          print("Ran 1 test in 0.001s")
+          print("gate_e_smoke (finalization) ... ok")\nprint("Ran 1 test in 0.001s")
           print("FAILED (failures=1)")
           raise SystemExit(1)
           PY
