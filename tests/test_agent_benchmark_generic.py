@@ -205,6 +205,36 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(json.loads(run.call_args.kwargs["input"]), request)
         self.assertIs(run.call_args.kwargs["shell"], False)
 
+    def test_workspace_helper_finalize_request_uses_lifecycle_timeout(self):
+        request = {
+            "protocol_version": 1,
+            "operation": "finalize",
+            "run_id": "run-123",
+            "launcher_pid": os.getpid(),
+        }
+        status = {
+            "state": "complete",
+            "journal_revision": 42,
+            "finalization_complete": True,
+            "deferred": False,
+            "recovery_handoff": False,
+            "service_active": False,
+        }
+        with mock.patch(
+            "scripts.agent_benchmark_generic.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                args=["helper"], returncode=0,
+                stdout=json.dumps({
+                    "protocol_version": 1, "ok": True, "operation": "finalize",
+                    "run_id": "run-123", "status": status,
+                }),
+                stderr="",
+            ),
+        ) as run:
+            response = _invoke_workspace_helper(request)
+        self.assertTrue(response["ok"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 6 * 60 * 60)
+
     def test_ext4_fixture_copy_preserves_mount_root_mode(self):
         fixture = self.root / "fixture-with-restricted-root"
         fixture.mkdir()
