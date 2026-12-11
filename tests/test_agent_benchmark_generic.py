@@ -13,7 +13,7 @@ from pathlib import Path
 from scripts.agent_benchmark_generic import (
     _copy_fixture_contents, _derive_ext4_workspace_root_identity,
     _verify_ext4_workspace_initially_empty, _invoke_workspace_helper,
-    _request_finalizer_scope_intent,
+    _request_finalizer_scope_intent, _request_normal_finalization,
     atomic_write, make_diff, read_protected_file, run_command, tree,
 )
 
@@ -117,6 +117,48 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         self.assertEqual(request["operation"], "finalizer_intent")
         self.assertEqual(request["run_id"], "run-123")
         self.assertEqual(request["launcher_pid"], os.getpid())
+
+    def test_normal_finalization_request_accepts_only_complete_or_deferred_contract(self):
+        workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
+        status = {
+            "state": "complete",
+            "journal_revision": 42,
+            "finalization_complete": True,
+            "deferred": False,
+            "recovery_handoff": False,
+            "service_active": False,
+        }
+        with mock.patch(
+            "scripts.agent_benchmark_generic._invoke_workspace_helper",
+            return_value={
+                "protocol_version": 1, "ok": True, "operation": "finalize",
+                "run_id": "run-123", "status": status,
+            },
+        ) as invoke:
+            result = _request_normal_finalization(workspace)
+        self.assertEqual(result, status)
+        self.assertEqual(invoke.call_args.args[0]["operation"], "finalize")
+        self.assertEqual(invoke.call_args.args[0]["launcher_pid"], os.getpid())
+
+    def test_normal_finalization_request_rejects_success_while_deferred(self):
+        workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
+        status = {
+            "state": "lease_stop_intent",
+            "journal_revision": 42,
+            "finalization_complete": True,
+            "deferred": True,
+            "recovery_handoff": False,
+            "service_active": True,
+        }
+        with mock.patch(
+            "scripts.agent_benchmark_generic._invoke_workspace_helper",
+            return_value={
+                "protocol_version": 1, "ok": True, "operation": "finalize",
+                "run_id": "run-123", "status": status,
+            },
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid state contract"):
+                _request_normal_finalization(workspace)
 
     def test_finalizer_intent_request_rejects_scope_from_another_run(self):
         workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
