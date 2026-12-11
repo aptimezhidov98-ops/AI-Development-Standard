@@ -182,7 +182,7 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
         self.assertEqual(self.journal["state"], "lease_stopped")
 
 
-    def test_process_reentry_after_lease_stopped_without_candidate_resumes(self):
+    def test_coordinator_interruption_after_lease_stopped_resumes_remaining_stages(self):
         def crash_after_lease_stopped(
             state_dir, run_id, *, watchdog_executable, watchdog_arguments,
             runner, cgroup_root,
@@ -190,7 +190,7 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
             self.events.append("lease_stop_committed")
             self.journal["state"] = "lease_stopped"
             self.journal["revision"] += 1
-            raise SystemExit("simulated process death after durable lease_stopped")
+            raise SystemExit("simulated coordinator interruption after durable lease_stopped")
 
         with self.assertRaisesRegex(SystemExit, "simulated process death"):
             self._run(lease_finalizer=crash_after_lease_stopped)
@@ -209,7 +209,7 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
         self.assertFalse(self.locked)
 
 
-    def test_process_reentry_after_each_normal_actor_commit_resumes_remaining_stages(self):
+    def test_coordinator_interruption_after_each_normal_actor_commit_resumes_remaining_stages(self):
         cases = (
             ("snapshot_actor", "snapshot", "snapshot_verified", ["unmount", "restore", "cleanup"]),
             ("unmount_actor", "unmount", "loop_detached", ["restore", "cleanup"]),
@@ -240,7 +240,7 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
                     self.events.append(_name + "_committed")
                     self.journal["state"] = _state
                     self.journal["revision"] += 1
-                    raise SystemExit("simulated process death after " + _state)
+                    raise SystemExit("simulated coordinator interruption after " + _state)
 
                 with self.assertRaisesRegex(SystemExit, "simulated process death"):
                     self._run(**{actor_key: crash_after_commit})
