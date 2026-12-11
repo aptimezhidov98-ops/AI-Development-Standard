@@ -286,6 +286,7 @@ def quiesce_finalizer_scope(
             intent = None
 
     observed = inspect_finalizer_scope(run_id, run_token, cgroup_root, runner)
+    scope_was_present = observed["unit_loaded"] or not observed["removed"]
     if not observed["empty"]:
         unit = finalizer_scope_unit(run_id, run_token)
         _invoke_systemctl(["--job-mode=fail", "stop", unit], runner)
@@ -301,8 +302,8 @@ def quiesce_finalizer_scope(
             return {
                 **observed,
                 "quiesced": False,
-                "launch_pending": not observed["unit_loaded"],
-                "launcher_pending": observed["unit_loaded"],
+                "launch_pending": not scope_was_present,
+                "launcher_pending": scope_was_present,
                 "launcher_gone": False,
             }
 
