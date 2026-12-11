@@ -129,6 +129,7 @@ def create_finalizer_launch_intent(
     directory_fd = _open_state_dir(state_dir, owner_uid)
     name = _record_name(run_id)
     fd = None
+    created_identity = None
     try:
         fd = os.open(
             name,
@@ -136,6 +137,8 @@ def create_finalizer_launch_intent(
             0o600,
             dir_fd=directory_fd,
         )
+        created = os.fstat(fd)
+        created_identity = (created.st_dev, created.st_ino)
         if os.geteuid() == owner_uid:
             os.fchmod(fd, 0o600)
         offset = 0
@@ -148,10 +151,16 @@ def create_finalizer_launch_intent(
     except BaseException:
         if fd is not None:
             os.close(fd)
-        try:
-            os.unlink(name, dir_fd=directory_fd)
-        except FileNotFoundError:
-            pass
+        # O_EXCL failure means this invocation did not create the file. Never
+        # unlink a pre-existing one-way intent. If this invocation did create
+        # it, remove only the same inode so a replacement cannot be deleted.
+        if created_identity is not None:
+            try:
+                current = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                if (current.st_dev, current.st_ino) == created_identity:
+                    os.unlink(name, dir_fd=directory_fd)
+            except FileNotFoundError:
+                pass
         raise
     finally:
         os.close(directory_fd)
