@@ -461,8 +461,11 @@ def _derive_ext4_workspace_root_identity(
         mismatches.append("uid")
     if info.st_gid != os.getgid():
         mismatches.append("gid")
-    if stat.S_IMODE(info.st_mode) != 0o755:
-        mismatches.append("mode")
+    actual_mode = stat.S_IMODE(info.st_mode)
+    if actual_mode != 0o755:
+        mismatches.append(
+            f"mode (actual=0o{actual_mode:04o}, expected=0o755)"
+        )
     if mismatches:
         raise ValueError(
             "workspace path does not expose the verified ext4 mount root "
