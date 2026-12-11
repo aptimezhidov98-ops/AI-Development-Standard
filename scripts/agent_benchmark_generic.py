@@ -447,16 +447,27 @@ def _derive_ext4_workspace_root_identity(
         info = workspace.stat()
     except OSError as error:
         raise ValueError("verified ext4 workspace path is unavailable") from error
+    mismatches = []
+    if stat.S_ISLNK(entry.st_mode):
+        mismatches.append("symlink")
+    if not stat.S_ISDIR(entry.st_mode):
+        mismatches.append("not_directory")
     if (
-        stat.S_ISLNK(entry.st_mode)
-        or not stat.S_ISDIR(entry.st_mode)
-        or os.major(info.st_dev) != mount["major"]
+        os.major(info.st_dev) != mount["major"]
         or os.minor(info.st_dev) != mount["minor"]
-        or info.st_uid != os.getuid()
-        or info.st_gid != os.getgid()
-        or stat.S_IMODE(info.st_mode) != 0o755
     ):
-        raise ValueError("workspace path does not expose the verified ext4 mount root")
+        mismatches.append("device")
+    if info.st_uid != os.getuid():
+        mismatches.append("uid")
+    if info.st_gid != os.getgid():
+        mismatches.append("gid")
+    if stat.S_IMODE(info.st_mode) != 0o755:
+        mismatches.append("mode")
+    if mismatches:
+        raise ValueError(
+            "workspace path does not expose the verified ext4 mount root "
+            "(mismatch: " + ",".join(mismatches) + ")"
+        )
     return {"mount_root_device": info.st_dev, "mount_root_inode": info.st_ino}
 
 
