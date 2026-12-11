@@ -889,7 +889,9 @@ def final_status_errors(config: dict, output: str) -> list[str]:
         errors.append("final acceptance run reported skipped tests")
     return errors
 
-def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
+def run_command(
+    config: dict, workspace: Path, *, systemd_scope_unit: str | None = None
+) -> subprocess.CompletedProcess:
     sandbox_required, cgroup_mode, limits = _validate_sandbox_settings(
         config.get("sandbox", {"mode": "disabled"})
     )
@@ -1009,6 +1011,8 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         env = {"PATH": os.path.dirname(bwrap), "LANG": env.get("LANG", "C.UTF-8")}
 
     systemd_scope = None
+    if systemd_scope_unit is not None and cgroup_mode != "required":
+        raise ValueError("deterministic finalizer scope requires systemd cgroup mode")
     if cgroup_mode == "required":
         sudo = shutil.which("sudo")
         systemd_run = shutil.which("systemd-run")
@@ -1025,14 +1029,41 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             host_group = grp.getgrgid(os.getgid()).gr_name
         except (ImportError, KeyError) as error:
             raise RuntimeError("cannot resolve the unprivileged host runner identity") from error
-        unit = f"agent-benchmark-{os.getpid()}-{secrets.token_hex(6)}.scope"
+        finalizer_scope = systemd_scope_unit is not None
+        if finalizer_scope:
+            if (
+                workspace.parent != _EXT4_WORKSPACE_ROOT
+                or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+            ):
+                raise ValueError("deterministic finalizer scope requires a canonical ext4 run workspace")
+            prefix = f"agent-finalizer-{workspace.name}-"
+            suffix = ".scope"
+            if (
+                not isinstance(systemd_scope_unit, str)
+                or not systemd_scope_unit.startswith(prefix)
+                or not systemd_scope_unit.endswith(suffix)
+            ):
+                raise ValueError("deterministic finalizer scope unit does not match the run")
+            digest = systemd_scope_unit[len(prefix):-len(suffix)]
+            if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                raise ValueError("deterministic finalizer scope digest is invalid")
+            scope_description = (
+                f"AI Development Standard finalizer run_id={workspace.name} "
+                f"identity_sha256={digest}"
+            )
+            unit = systemd_scope_unit
+        else:
+            scope_description = None
+            unit = f"agent-benchmark-{os.getpid()}-{secrets.token_hex(6)}.scope"
         tasks_max = limits["processes"] + 8
         cgroup_guard = (
             "import os, pathlib, sys\n"
             "expected_memory, expected_tasks, expected_cpu = map(int, sys.argv[1:4])\n"
-            "target = sys.argv[4:]\n"
+            "expected_scope = sys.argv[4]\n"
+            "target = sys.argv[5:]\n"
             "membership = next(line.split(':', 2)[2].strip() for line in "
             "pathlib.Path('/proc/self/cgroup').read_text().splitlines() if line.startswith('0::'))\n"
+            "assert not expected_scope or membership == '/system.slice/' + expected_scope, ('scope', membership)\n"
             "cgroup = pathlib.Path('/sys/fs/cgroup') / membership.lstrip('/')\n"
             "memory_max = int((cgroup / 'memory.max').read_text().strip())\n"
             "tasks = int((cgroup / 'pids.max').read_text().strip())\n"
@@ -1046,6 +1077,16 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         command = [
             sudo, "-n", systemd_run, "--scope", "--quiet",
             "--unit", unit,
+        ]
+        if finalizer_scope:
+            command.extend([
+                "--description", scope_description,
+                "--property", "Slice=system.slice",
+                "--property", "KillMode=control-group",
+                "--property", "SendSIGKILL=yes",
+                "--property", "Delegate=no",
+            ])
+        command.extend([
             "--expand-environment=no",
             "--property", f"MemoryMax={limits['memory_bytes']}",
             "--property", f"TasksMax={tasks_max}",
@@ -1053,8 +1094,9 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             runuser, "-u", host_username, "-g", host_group, "--",
             sys.executable, "-S", "-c", cgroup_guard,
             str(limits["memory_bytes"]), str(tasks_max), str(limits["cpu_quota_percent"]),
+            systemd_scope_unit or "",
             *command,
-        ]
+        ])
         systemd_scope = (sudo, systemctl, unit)
 
     timeout = config.get("timeout_seconds", 300)
