@@ -82,7 +82,7 @@ def validate_request(value: object) -> dict:
     if type(run_id) is not str or _RUN_ID_PATTERN.fullmatch(run_id) is None:
         raise ValueError("invalid run_id")
 
-    if operation == "finalizer_intent":
+    if operation in {"finalizer_intent", "finalize"}:
         launcher_pid = value["launcher_pid"]
         if type(launcher_pid) is not int or launcher_pid <= 1:
             raise ValueError("invalid finalizer launcher PID")
