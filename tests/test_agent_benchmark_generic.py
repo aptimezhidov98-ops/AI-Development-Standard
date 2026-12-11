@@ -1764,11 +1764,28 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
             mock.patch.object(runner, "run_command", side_effect=acceptance),
             mock.patch.object(runner, "_request_normal_finalization", side_effect=lifecycle),
             mock.patch.object(runner, "final_status_errors", return_value=[]),
+            mock.patch.object(
+                runner, "verify",
+                side_effect=lambda verify_args, **kwargs: (
+                    events.append((
+                        "verify-pending",
+                        kwargs,
+                        (self.artifacts / ".run.json.pending").is_file(),
+                        json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))["status"],
+                    )) or 0
+                ),
+            ),
         ):
             result = runner._finalize_locked(args, self.artifacts)
 
         self.assertEqual(result, 0)
-        self.assertEqual(events, ["intent", "acceptance", "lifecycle"])
+        self.assertEqual(
+            events,
+            [
+                "intent", "acceptance", "lifecycle",
+                ("verify-pending", {"run_name": ".run.json.pending", "pending": True}, True, "FINALIZING"),
+            ],
+        )
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "HARNESS_PASS")
         self.assertEqual(run["workspace_ext4_finalization"], completed)
@@ -1776,6 +1793,38 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
             "artifacts": self.artifacts,
             "expected_manifest_sha256": None,
         })()), 0)
+
+    def test_ext4_finalize_never_publishes_pass_when_pending_evidence_verification_fails(self):
+        from scripts import agent_benchmark_generic as runner
+
+        runner, args = self._make_ext4_prepared_run_for_finalization_test()
+        with (
+            mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 7, "inode": 10}),
+            mock.patch.object(runner, "_inspect_ext4_workspace", return_value={}),
+            mock.patch.object(runner, "_request_finalizer_scope_intent", return_value="agent-finalizer-run-123-" + "a" * 64 + ".scope"),
+            mock.patch.object(runner, "run_command", return_value=subprocess.CompletedProcess([], 0, stdout="acceptance output\\n")),
+            mock.patch.object(
+                runner, "_request_normal_finalization",
+                return_value={
+                    "state": "complete", "journal_revision": 9,
+                    "finalization_complete": True, "deferred": False,
+                    "recovery_handoff": False, "service_active": False,
+                },
+            ),
+            mock.patch.object(runner, "final_status_errors", return_value=[]),
+            mock.patch.object(runner, "verify", return_value=1) as verify_pending,
+        ):
+            result = runner._finalize_locked(args, self.artifacts)
+
+        self.assertEqual(result, 2)
+        verify_pending.assert_called_once()
+        self.assertEqual(verify_pending.call_args.kwargs, {
+            "run_name": ".run.json.pending", "pending": True,
+        })
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "FINALIZING")
+        self.assertTrue((self.artifacts / ".run.json.pending").is_file())
+        self.assertTrue((self.artifacts / "evidence-manifest.json").is_file())
 
     def test_ext4_finalize_never_publishes_pass_when_resource_handoff_is_deferred(self):
         from scripts import agent_benchmark_generic as runner
