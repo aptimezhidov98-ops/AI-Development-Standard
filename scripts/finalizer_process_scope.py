@@ -180,8 +180,10 @@ def assert_finalizer_worker_scope(
         not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id)
         or run_id in {".", ".."}
         or not isinstance(scope_unit, str)
-        or not scope_unit.startswith(f"agent-finalizer-{run_id}-")
-        or not _UNIT.fullmatch(scope_unit)
+        or re.fullmatch(
+            rf"agent-finalizer-{re.escape(run_id)}-[0-9a-f]{{64}}\\.scope",
+            scope_unit,
+        ) is None
     ):
         raise ValueError("finalizer worker scope identity is invalid")
     try:
