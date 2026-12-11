@@ -72,10 +72,11 @@ The sudoers entry uses an anchored POSIX extended regular expression for the com
 - No persistent root daemon or listening socket is installed.
 - No arbitrary paths, commands, module names, environment maps, or cleanup targets are accepted in requests.
 - The root-only journal and image remain inaccessible to the runner; only a redacted status record is readable.
-- The helper changes ownership and mode of the mounted workspace root only. It never recursively changes workspace contents and never uses mode 0777.
-- The candidate process must not be a member of the helper group and must not be able to see the helper entry point in its Bubblewrap namespace.
-- Protocol v1 contains only `prepare` and read-only `inspect`. It does not expose `finalize`, `recover`, or `cleanup`.
-- A failed or ambiguous prepare must preserve the journal and recoverable resources. Do not delete the workspace or start a candidate after an uncertain result.
+- The `prepare` operation changes ownership and mode of the mounted workspace root only. It never recursively changes workspace contents and never uses mode 0777.
+- The candidate process must not be a member of the helper group and must not be able to see the helper entry point or trusted module tree in its Bubblewrap namespace.
+- Protocol v1 allowlists exactly four operations: `prepare`, read-only `inspect`, `finalizer_intent`, and `finalize`. `finalizer_intent` atomically creates a root-owned, one-way record bound to the schema-v8 run identity, token digest, deterministic finalizer scope, and invoking launcher PID/start-time/UID. It cannot overwrite an existing intent. `finalize` invokes only the trusted state-driven normal-finalization coordinator for that exact run and launcher; it accepts no caller-selected path, command, executable, cleanup target, or token. It is not a general-purpose `recover` or arbitrary `cleanup` API.
+- Normal `finalize` stops the candidate and watchdog lease through their exact run-bound actors, then snapshots, unmounts/detaches, restores, and cleans recovery artifacts in the required order. Unknown, contradictory, deferred, or ambiguous states fail closed; no terminal pass evidence is published before durable lifecycle completion and independent evidence verification.
+- A failed or ambiguous prepare/finalize must preserve the journal and recoverable resources. Do not delete the workspace, retry acceptance, or claim success after an uncertain result.
 - This package does not enable workspace quotas or change shipped runner profiles.
 
 The package control file currently uses the reserved `.invalid` maintainer address as a pre-release placeholder. Replace it with the project's designated maintainer contact before distributing a release package.

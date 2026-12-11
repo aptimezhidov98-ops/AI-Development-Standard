@@ -165,7 +165,7 @@ class Ext4WorkspaceConfigContractTests(unittest.TestCase):
             self.assertFalse(artifacts.exists())
 
 
-    def test_finalize_fails_closed_before_acceptance_for_unintegrated_ext4_settings(self):
+    def test_finalize_fails_closed_when_ext4_prepared_evidence_is_missing(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config_path = root / "profile.json"
@@ -198,7 +198,7 @@ class Ext4WorkspaceConfigContractTests(unittest.TestCase):
             )
 
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-            self.assertIn("not yet integrated", result.stderr)
+            self.assertIn("missing prepared artifact: run.json", result.stderr)
             self.assertFalse((artifacts / "run.json").exists())
             self.assertFalse((artifacts / "final.json").exists())
             self.assertEqual(list(workspace.iterdir()), [])

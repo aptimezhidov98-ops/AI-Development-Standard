@@ -36,6 +36,9 @@ _EXT4_HELPER_COMMAND = [
     "/usr/libexec/ai-development-standard/workspace_helper.py",
 ]
 _EXT4_HELPER_TIMEOUT_SECONDS = 30
+# Finalization may snapshot/restore a large ext4 image; never kill the trusted
+# lifecycle coordinator after the short request timeout used by inspect/intent.
+_EXT4_FINALIZE_HELPER_TIMEOUT_SECONDS = 6 * 60 * 60
 _EXT4_MAX_REQUEST_BYTES = 8 * 1024
 _EXT4_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 ARTIFACT_FILES = (
@@ -240,6 +243,8 @@ def _invoke_workspace_helper(request: dict) -> dict:
     expected_fields = (
         {"protocol_version", "operation", "run_id"}
         if operation == "inspect"
+        else {"protocol_version", "operation", "run_id", "launcher_pid"}
+        if operation in {"finalizer_intent", "finalize"}
         else {
             "protocol_version", "operation", "run_id",
             "workspace_image_bytes", "workspace_inode_limit",
@@ -252,6 +257,9 @@ def _invoke_workspace_helper(request: dict) -> dict:
     run_id = request.get("run_id")
     if type(run_id) is not str or _EXT4_RUN_ID.fullmatch(run_id) is None:
         raise ValueError("workspace helper run ID is invalid")
+    if operation in {"finalizer_intent", "finalize"}:
+        if type(request["launcher_pid"]) is not int or request["launcher_pid"] <= 1:
+            raise ValueError("workspace helper launcher PID is invalid")
     if operation == "prepare":
         image_bytes = request["workspace_image_bytes"]
         inode_limit = request["workspace_inode_limit"]
@@ -278,7 +286,11 @@ def _invoke_workspace_helper(request: dict) -> dict:
             capture_output=True,
             check=False,
             shell=False,
-            timeout=_EXT4_HELPER_TIMEOUT_SECONDS,
+            timeout=(
+                _EXT4_FINALIZE_HELPER_TIMEOUT_SECONDS
+                if operation == "finalize"
+                else _EXT4_HELPER_TIMEOUT_SECONDS
+            ),
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise RuntimeError("installed workspace helper invocation failed") from error
@@ -608,6 +620,93 @@ def _inspect_ext4_workspace(workspace: Path, expected_status: dict) -> dict:
     return inspected
 
 
+def _request_finalizer_scope_intent(workspace: Path) -> str:
+    """Ask the trusted helper to persist and return this run's exact scope identity."""
+    if (
+        not isinstance(workspace, Path)
+        or not workspace.is_absolute()
+        or workspace.parent != _EXT4_WORKSPACE_ROOT
+        or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+    ):
+        raise ValueError("finalizer workspace path is not a canonical ext4 run path")
+    run_id = workspace.name
+    response = _invoke_workspace_helper({
+        "protocol_version": 1,
+        "operation": "finalizer_intent",
+        "run_id": run_id,
+        "launcher_pid": os.getpid(),
+    })
+    if (
+        type(response) is not dict
+        or set(response) != {"protocol_version", "ok", "operation", "run_id", "status"}
+        or response.get("protocol_version") != 1
+        or response.get("ok") is not True
+        or response.get("operation") != "finalizer_intent"
+        or response.get("run_id") != run_id
+        or type(response.get("status")) is not dict
+    ):
+        raise ValueError("finalizer launch-intent helper response envelope is invalid")
+    status = response["status"]
+    if (
+        set(status) != {"finalizer_scope_unit", "finalizer_intent_state"}
+        or status.get("finalizer_intent_state") != "launch_intent"
+        or type(status.get("finalizer_scope_unit")) is not str
+        or re.fullmatch(
+            re.escape("agent-finalizer-" + run_id + "-") + r"[0-9a-f]{64}\.scope",
+            status["finalizer_scope_unit"],
+        ) is None
+    ):
+        raise ValueError("finalizer launch-intent helper returned an invalid scope identity")
+    return status["finalizer_scope_unit"]
+
+
+def _request_normal_finalization(workspace: Path) -> dict:
+    """Ask the trusted helper to complete the exact run's resource lifecycle."""
+    if (
+        not isinstance(workspace, Path)
+        or not workspace.is_absolute()
+        or workspace.parent != _EXT4_WORKSPACE_ROOT
+        or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+    ):
+        raise ValueError("finalizer workspace path is not a canonical ext4 run path")
+    run_id = workspace.name
+    response = _invoke_workspace_helper({
+        "protocol_version": 1,
+        "operation": "finalize",
+        "run_id": run_id,
+        "launcher_pid": os.getpid(),
+    })
+    if (
+        type(response) is not dict
+        or set(response) != {"protocol_version", "ok", "operation", "run_id", "status"}
+        or response.get("protocol_version") != 1
+        or response.get("ok") is not True
+        or response.get("operation") != "finalize"
+        or response.get("run_id") != run_id
+        or type(response.get("status")) is not dict
+    ):
+        raise ValueError("normal finalization helper response envelope is invalid")
+    status = response["status"]
+    expected = {
+        "state", "journal_revision", "finalization_complete",
+        "deferred", "recovery_handoff", "service_active",
+    }
+    if (
+        set(status) != expected
+        or type(status["state"]) is not str
+        or type(status["journal_revision"]) is not int
+        or status["journal_revision"] < 0
+        or any(type(status[key]) is not bool for key in expected - {"state", "journal_revision"})
+        or (status["finalization_complete"] and (
+            status["state"] != "complete" or status["deferred"]
+        ))
+        or (status["recovery_handoff"] and not status["deferred"])
+        or (status["service_active"] and not status["deferred"])
+    ):
+        raise ValueError("normal finalization helper returned an invalid state contract")
+    return status
+
+
 def load_config(path: Path) -> tuple[dict, Path, str]:
     config_path = path.expanduser().resolve(strict=True)
     raw = config_path.read_bytes()
@@ -797,7 +896,13 @@ def final_status_errors(config: dict, output: str) -> list[str]:
         errors.append("final acceptance run reported skipped tests")
     return errors
 
-def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
+def run_command(
+    config: dict,
+    workspace: Path,
+    *,
+    systemd_scope_unit: str | None = None,
+    inherited_systemd_scope_unit: str | None = None,
+) -> subprocess.CompletedProcess:
     sandbox_required, cgroup_mode, limits = _validate_sandbox_settings(
         config.get("sandbox", {"mode": "disabled"})
     )
@@ -917,30 +1022,82 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
         env = {"PATH": os.path.dirname(bwrap), "LANG": env.get("LANG", "C.UTF-8")}
 
     systemd_scope = None
+    if systemd_scope_unit is not None and inherited_systemd_scope_unit is not None:
+        raise ValueError("cannot launch and inherit a finalizer scope at the same time")
+    if (systemd_scope_unit is not None or inherited_systemd_scope_unit is not None) and cgroup_mode != "required":
+        raise ValueError("deterministic finalizer scope requires systemd cgroup mode")
     if cgroup_mode == "required":
-        sudo = shutil.which("sudo")
-        systemd_run = shutil.which("systemd-run")
-        runuser = shutil.which("runuser")
-        systemctl = shutil.which("systemctl")
-        if not all((sudo, systemd_run, runuser, systemctl)):
-            raise RuntimeError(
-                "required systemd cgroup controls need sudo, systemd-run, runuser and systemctl"
+        inherited_scope = inherited_systemd_scope_unit is not None
+        if inherited_scope:
+            if (
+                workspace.parent != _EXT4_WORKSPACE_ROOT
+                or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+                or not isinstance(inherited_systemd_scope_unit, str)
+                or re.fullmatch(
+                    rf"agent-finalizer-{re.escape(workspace.name)}-[0-9a-f]{{64}}\.scope",
+                    inherited_systemd_scope_unit,
+                ) is None
+            ):
+                raise ValueError("inherited finalizer scope does not match the canonical run workspace")
+            from scripts import finalizer_process_scope
+            observed_scope = finalizer_process_scope.assert_finalizer_worker_scope(
+                workspace.name, inherited_systemd_scope_unit
             )
-        try:
-            import grp
-            import pwd
-            host_username = pwd.getpwuid(os.getuid()).pw_name
-            host_group = grp.getgrgid(os.getgid()).gr_name
-        except (ImportError, KeyError) as error:
-            raise RuntimeError("cannot resolve the unprivileged host runner identity") from error
-        unit = f"agent-benchmark-{os.getpid()}-{secrets.token_hex(6)}.scope"
+            if observed_scope.get("populated") is not True:
+                raise ValueError("inherited finalizer scope is not independently populated")
+            sudo = systemd_run = runuser = systemctl = None
+            host_username = host_group = None
+        else:
+            sudo = shutil.which("sudo")
+            systemd_run = shutil.which("systemd-run")
+            runuser = shutil.which("runuser")
+            systemctl = shutil.which("systemctl")
+            if not all((sudo, systemd_run, runuser, systemctl)):
+                raise RuntimeError(
+                    "required systemd cgroup controls need sudo, systemd-run, runuser and systemctl"
+                )
+            try:
+                import grp
+                import pwd
+                host_username = pwd.getpwuid(os.getuid()).pw_name
+                host_group = grp.getgrgid(os.getgid()).gr_name
+            except (ImportError, KeyError) as error:
+                raise RuntimeError("cannot resolve the unprivileged host runner identity") from error
+        finalizer_scope = systemd_scope_unit is not None
+        if finalizer_scope:
+            if (
+                workspace.parent != _EXT4_WORKSPACE_ROOT
+                or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+            ):
+                raise ValueError("deterministic finalizer scope requires a canonical ext4 run workspace")
+            prefix = f"agent-finalizer-{workspace.name}-"
+            suffix = ".scope"
+            if (
+                not isinstance(systemd_scope_unit, str)
+                or not systemd_scope_unit.startswith(prefix)
+                or not systemd_scope_unit.endswith(suffix)
+            ):
+                raise ValueError("deterministic finalizer scope unit does not match the run")
+            digest = systemd_scope_unit[len(prefix):-len(suffix)]
+            if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                raise ValueError("deterministic finalizer scope digest is invalid")
+            scope_description = (
+                f"AI Development Standard finalizer run_id={workspace.name} "
+                f"identity_sha256={digest}"
+            )
+            unit = systemd_scope_unit
+        else:
+            scope_description = None
+            unit = f"agent-benchmark-{os.getpid()}-{secrets.token_hex(6)}.scope"
         tasks_max = limits["processes"] + 8
         cgroup_guard = (
             "import os, pathlib, sys\n"
             "expected_memory, expected_tasks, expected_cpu = map(int, sys.argv[1:4])\n"
-            "target = sys.argv[4:]\n"
+            "expected_scope = sys.argv[4]\n"
+            "target = sys.argv[5:]\n"
             "membership = next(line.split(':', 2)[2].strip() for line in "
             "pathlib.Path('/proc/self/cgroup').read_text().splitlines() if line.startswith('0::'))\n"
+            "assert not expected_scope or membership == '/system.slice/' + expected_scope, ('scope', membership)\n"
             "cgroup = pathlib.Path('/sys/fs/cgroup') / membership.lstrip('/')\n"
             "memory_max = int((cgroup / 'memory.max').read_text().strip())\n"
             "tasks = int((cgroup / 'pids.max').read_text().strip())\n"
@@ -951,19 +1108,40 @@ def run_command(config: dict, workspace: Path) -> subprocess.CompletedProcess:
             "print('PASS: aggregate cgroup limits verified', flush=True)\n"
             "os.execvpe(target[0], target, os.environ)\n"
         )
-        command = [
-            sudo, "-n", systemd_run, "--scope", "--quiet",
-            "--unit", unit,
-            "--expand-environment=no",
-            "--property", f"MemoryMax={limits['memory_bytes']}",
-            "--property", f"TasksMax={tasks_max}",
-            "--property", f"CPUQuota={limits['cpu_quota_percent']}%",
-            runuser, "-u", host_username, "-g", host_group, "--",
-            sys.executable, "-S", "-c", cgroup_guard,
-            str(limits["memory_bytes"]), str(tasks_max), str(limits["cpu_quota_percent"]),
-            *command,
-        ]
-        systemd_scope = (sudo, systemctl, unit)
+        target_command = command
+        if inherited_scope:
+            command = [
+                sys.executable, "-S", "-c", cgroup_guard,
+                str(limits["memory_bytes"]), str(tasks_max),
+                str(limits["cpu_quota_percent"]), inherited_systemd_scope_unit,
+                *target_command,
+            ]
+        else:
+            command = [
+                sudo, "-n", systemd_run, "--scope", "--quiet",
+                "--unit", unit,
+            ]
+        if not inherited_scope:
+            if finalizer_scope:
+                command.extend([
+                    "--description", scope_description,
+                    "--property", "Slice=system.slice",
+                    "--property", "KillMode=control-group",
+                    "--property", "SendSIGKILL=yes",
+                    "--property", "Delegate=no",
+                ])
+            command.extend([
+                "--expand-environment=no",
+                "--property", f"MemoryMax={limits['memory_bytes']}",
+                "--property", f"TasksMax={tasks_max}",
+                "--property", f"CPUQuota={limits['cpu_quota_percent']}%",
+                runuser, "-u", host_username, "-g", host_group, "--",
+                sys.executable, "-S", "-c", cgroup_guard,
+                str(limits["memory_bytes"]), str(tasks_max), str(limits["cpu_quota_percent"]),
+                systemd_scope_unit or "",
+                *target_command,
+            ])
+            systemd_scope = (sudo, systemctl, unit)
 
     timeout = config.get("timeout_seconds", 300)
 
@@ -1518,6 +1696,223 @@ def finalize(args: argparse.Namespace) -> int:
         return 2
 
 
+def _finalize_ext4_locked(
+    config: dict,
+    fixture: Path,
+    workspace: Path,
+    artifacts: Path,
+    run: dict,
+    before: dict,
+    before_final: dict,
+    errors: list[str],
+    artifacts_fd: int | None,
+) -> int:
+    """Finalize ext4 only after its trusted lifecycle reaches durable complete."""
+    ext4_status = run.get("workspace_ext4")
+    if (
+        type(ext4_status) is not dict
+        or ext4_status.get("journal_schema_version") != 8
+        or ext4_status.get("run_id") != workspace.name
+        or ext4_status.get("state") != "lease_armed"
+    ):
+        raise ValueError("prepared run has no exact ready schema-v8 ext4 workspace identity")
+
+    _verify_ext4_workspace_path(workspace, ext4_status)
+    _inspect_ext4_workspace(workspace, ext4_status)
+    changed_before = [
+        name for name in sorted(set(before["files"]) | set(before_final["files"]))
+        if before["files"].get(name) != before_final["files"].get(name)
+    ]
+    errors.extend(changed_before)
+
+    # FINALIZING is a one-way barrier: a retry must never infer that acceptance
+    # did not start merely because its result is absent.
+    run["status"] = "FINALIZING"
+    run["finalization_started_at_ns"] = time.time_ns()
+    run["acceptance_started"] = False
+    write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+
+    scope_unit = _request_finalizer_scope_intent(workspace)
+    run["finalizer_scope_unit"] = scope_unit
+
+    if changed_before:
+        after = before_final
+        final = {
+            "exit_code": None,
+            "skipped": True,
+            "reason": "protected files changed before acceptance",
+            "timed_out": False,
+        }
+        final_output = "Acceptance command skipped: protected files changed before acceptance.\n"
+    else:
+        # Persist the acceptance-start intent before running candidate code.
+        run["acceptance_started"] = True
+        run["acceptance_started_at_ns"] = time.time_ns()
+        write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+        try:
+            result = run_command(config, workspace, systemd_scope_unit=scope_unit)
+            final_output = result.stdout
+            final = {
+                "exit_code": result.returncode,
+                "skipped": False,
+                "timed_out": getattr(result, "timed_out", False),
+            }
+            acceptance_errors = (
+                final_status_errors(config, final_output)
+                if not final["timed_out"]
+                else ["final acceptance command timed out"]
+            )
+            if acceptance_errors:
+                final["acceptance_errors"] = acceptance_errors
+        except (OSError, RuntimeError, subprocess.SubprocessError, subprocess.TimeoutExpired) as acceptance_error:
+            # The worker may have started before the parent observed the error.
+            # Preserve ambiguity; never retry acceptance or claim success.
+            final_output = "Acceptance outcome is ambiguous: " + str(acceptance_error) + "\n"
+            final = {
+                "exit_code": None,
+                "skipped": True,
+                "timed_out": False,
+                "acceptance_errors": ["acceptance outcome is ambiguous; acceptance will not be retried"],
+            }
+            errors.append("acceptance outcome is ambiguous; resource recovery only")
+
+        _verify_ext4_workspace_path(workspace, ext4_status)
+        _inspect_ext4_workspace(workspace, ext4_status)
+        try:
+            after = manifest(workspace, config["protected_files"])
+            post_run_changes = [
+                name for name in sorted(set(before["files"]) | set(after["files"]))
+                if before["files"].get(name) != after["files"].get(name)
+            ]
+            if post_run_changes:
+                errors.extend(post_run_changes)
+                final["integrity_error"] = "Acceptance command modified protected files"
+        except (OSError, ValueError) as integrity_error:
+            after = before_final
+            errors.append("post-acceptance integrity check failed: " + str(integrity_error))
+            final["integrity_error"] = str(integrity_error)
+
+    write_json(artifacts / "manifest-after.json", after, directory_fd=artifacts_fd)
+    atomic_write(artifacts / "final.stdout.txt", final_output, directory_fd=artifacts_fd)
+    write_json(artifacts / "final.json", final, directory_fd=artifacts_fd)
+    try:
+        current_prepare_seal = prepared_evidence_hash(
+            artifacts, run_identity(run), root_fd=artifacts_fd
+        )
+        if current_prepare_seal != run.get("prepare_evidence_sha256"):
+            errors.append("prepared evidence changed during acceptance execution")
+    except (OSError, ValueError) as evidence_error:
+        errors.append("prepared evidence integrity check failed after acceptance: " + str(evidence_error))
+    run["acceptance_result_sha256"] = hashlib.sha256(
+        (
+            hash_protected_file(artifacts, "final.json", root_fd=artifacts_fd)
+            + hash_protected_file(artifacts, "final.stdout.txt", root_fd=artifacts_fd)
+            + hash_protected_file(artifacts, "manifest-after.json", root_fd=artifacts_fd)
+        ).encode("ascii")
+    ).hexdigest()
+    run["final_exit_code"] = final["exit_code"]
+    run["tests_skipped"] = final["skipped"]
+    run["integrity_errors"] = list(errors)
+    write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+
+    # The helper verifies the root-owned launch intent, empty finalizer scope,
+    # launcher identity, journal and each lifecycle stage independently.
+    lifecycle = _request_normal_finalization(workspace)
+    if lifecycle.get("deferred") or lifecycle.get("recovery_handoff"):
+        print("Ext4 finalization deferred; run remains FINALIZING and cannot pass.", file=sys.stderr)
+        return 2
+    if lifecycle.get("finalization_complete") is not True or lifecycle.get("state") != "complete":
+        raise RuntimeError("trusted ext4 finalization did not confirm durable complete")
+
+    # The restore actor must publish the exact snapshotted workspace before
+    # evidence is committed. Recheck protected content after publication.
+    restored = manifest(workspace, config["protected_files"])
+    restore_changes = [
+        name for name in sorted(set(after["files"]) | set(restored["files"]))
+        if after["files"].get(name) != restored["files"].get(name)
+    ]
+    if restore_changes:
+        errors.extend(
+            "restored workspace differs from acceptance snapshot: " + name
+            for name in restore_changes
+        )
+
+    changed = make_diff(fixture, workspace, artifacts / "result.diff", output_dir_fd=artifacts_fd)
+    run.update({
+        "changed_files": changed,
+        "integrity_errors": errors,
+        "workspace_ext4_finalization": lifecycle,
+        "final_exit_code": final["exit_code"],
+        "tests_skipped": final["skipped"],
+        "evidence_complete": True,
+    })
+    if errors:
+        run["status"] = "BLOCKED"
+    elif (
+        final["exit_code"] == 0
+        and not final["skipped"]
+        and not final.get("timed_out")
+        and not final.get("acceptance_errors")
+    ):
+        run["status"] = "HARNESS_PASS"
+    else:
+        run["status"] = "FAIL"
+
+    pending_name = ".run.json.pending"
+    pending_path = artifacts / pending_name
+    if artifacts_fd is None and pending_path.exists():
+        raise ValueError("pending terminal run record already exists")
+    write_json(pending_path, run, directory_fd=artifacts_fd)
+    hashes = {
+        name: hash_protected_file(artifacts, name, root_fd=artifacts_fd)
+        for name in ARTIFACT_FILES if name != "run.json"
+    }
+    hashes["run.json"] = hash_protected_file(artifacts, pending_name, root_fd=artifacts_fd)
+    write_json(
+        artifacts / "evidence-manifest.json",
+        {
+            "schema_version": 1,
+            "algorithm": "sha256",
+            "manifest_excludes_itself": True,
+            "files": hashes,
+        },
+        directory_fd=artifacts_fd,
+    )
+    # Verify the exact pending terminal bytes and complete artifact set before
+    # making a terminal status visible as run.json. On failure, FINALIZING
+    # remains the durable public state and watchdog/re-entry owns recovery.
+    expected_manifest_digest = hash_protected_file(
+        artifacts, "evidence-manifest.json", root_fd=artifacts_fd
+    )
+    verification = verify(
+        argparse.Namespace(
+            artifacts=artifacts,
+            expected_manifest_sha256=expected_manifest_digest,
+        ),
+        run_name=pending_name,
+        pending=True,
+        root_fd=artifacts_fd,
+    )
+    if verification != 0:
+        print("Terminal evidence verification failed; run.json remains FINALIZING.", file=sys.stderr)
+        return 2
+
+    if artifacts_fd is not None:
+        os.replace(pending_name, "run.json", src_dir_fd=artifacts_fd, dst_dir_fd=artifacts_fd)
+        os.fsync(artifacts_fd)
+    else:
+        os.replace(pending_path, artifacts / "run.json")
+
+    print("Status: " + run["status"])
+    print("Evidence manifest SHA-256: " + hashlib.sha256(
+        read_protected_file(artifacts, "evidence-manifest.json", root_fd=artifacts_fd)
+    ).hexdigest())
+    print("Changed files: " + (", ".join(changed) if changed else "(none)"))
+    if errors:
+        print("Protected files changed: " + ", ".join(errors), file=sys.stderr)
+    return 0 if run["status"] == "HARNESS_PASS" else 1
+
+
 def _finalize_locked(
     args: argparse.Namespace,
     artifacts: Path | None = None,
@@ -1525,17 +1920,47 @@ def _finalize_locked(
 ) -> int:
     try:
         config, fixture, config_hash = load_config(args.config)
-        _reject_unintegrated_ext4_workspace_settings(config)
         workspace = external_dir(args.workspace, "workspace")
         artifacts = artifacts if artifacts is not None else external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, True, root_fd=artifacts_fd)
+        run = json.loads(read_protected_text(artifacts, "run.json", root_fd=artifacts_fd))
+        if not isinstance(run, dict):
+            raise ValueError("run metadata is invalid")
+        sandbox_settings = config.get("sandbox", {})
+        ext4_enabled = (
+            type(sandbox_settings) is dict
+            and "workspace_image_bytes" in sandbox_settings
+            and "workspace_inode_limit" in sandbox_settings
+        )
+        if ext4_enabled and run.get("status") == "FINALIZING":
+            # The prior launcher may have started acceptance before it died.
+            # Never rerun it from a new process; preserve resources for watchdog
+            # recovery and make the ambiguous outcome explicit in run evidence.
+            run["status"] = "BLOCKED"
+            run["evidence_complete"] = False
+            integrity_errors = run.get("integrity_errors", [])
+            if not isinstance(integrity_errors, list):
+                integrity_errors = []
+            integrity_errors.append(
+                "finalization was re-entered after its one-way start intent; "
+                "acceptance will not be retried and watchdog recovery owns resources"
+            )
+            run["integrity_errors"] = integrity_errors
+            run["finalization_reentry_blocked"] = True
+            write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+            print(
+                "Ext4 finalization re-entry blocked; acceptance was not repeated. "
+                "Watchdog recovery must reconcile the workspace.",
+                file=sys.stderr,
+            )
+            return 2
+
         entries = set(os.listdir(artifacts_fd)) if artifacts_fd is not None else {
             path.name for path in artifacts.iterdir()
         }
         if entries != set(ARTIFACT_FILES[:6]):
             raise ValueError("unexpected or missing entries in prepared artifacts")
-        run = json.loads(read_protected_text(artifacts, "run.json", root_fd=artifacts_fd))
-        if not isinstance(run, dict) or run.get("status") != "PREPARED":
+        if run.get("status") != "PREPARED":
             raise ValueError("run metadata is invalid or not PREPARED")
         expected_prepare_seal = run.get("prepare_evidence_sha256")
         if (not isinstance(expected_prepare_seal, str)
@@ -1566,6 +1991,17 @@ def _finalize_locked(
         before_final = manifest(workspace, config["protected_files"])
         errors = [name for name in sorted(set(before["files"]) | set(before_final["files"]))
                   if before["files"].get(name) != before_final["files"].get(name)]
+
+        sandbox_settings = config.get("sandbox", {})
+        if (
+            type(sandbox_settings) is dict
+            and "workspace_image_bytes" in sandbox_settings
+            and "workspace_inode_limit" in sandbox_settings
+        ):
+            return _finalize_ext4_locked(
+                config, fixture, workspace, artifacts, run,
+                before, before_final, errors, artifacts_fd,
+            )
 
         # Persist the one-way transition before running candidate-controlled acceptance code.
         # If the process crashes, a retry sees FINALIZING and cannot execute tests twice.
@@ -1657,7 +2093,18 @@ def _finalize_locked(
         return 2
 
 
-def verify(args: argparse.Namespace) -> int:
+def verify(
+    args: argparse.Namespace,
+    *,
+    run_name: str = "run.json",
+    pending: bool = False,
+    root_fd: int | None = None,
+) -> int:
+    """Verify terminal evidence, optionally before atomically publishing run.json."""
+    if pending and run_name != ".run.json.pending":
+        raise ValueError("pending evidence must use the exact internal pending filename")
+    if not pending and run_name != "run.json":
+        raise ValueError("published evidence must use run.json")
     artifacts_fd = None
     try:
         artifacts = external_dir(args.artifacts, "artifacts")
@@ -1668,7 +2115,11 @@ def verify(args: argparse.Namespace) -> int:
             and nofollow
             and directory
         )
-        if supports_dir_fd:
+        if root_fd is not None:
+            if not stat.S_ISDIR(os.fstat(root_fd).st_mode):
+                raise ValueError("pinned artifacts descriptor is not a directory")
+            artifacts_fd = os.dup(root_fd)
+        elif supports_dir_fd:
             flags = os.O_RDONLY | directory | nofollow | getattr(os, "O_CLOEXEC", 0)
             try:
                 artifacts_fd = os.open(artifacts, flags)
@@ -1705,17 +2156,20 @@ def verify(args: argparse.Namespace) -> int:
             if artifacts_fd is not None
             else {path.name for path in artifacts.iterdir()}
         )
-        if entries != expected | {"evidence-manifest.json"}:
+        run_entry = run_name
+        expected_entries = (expected - {"run.json"}) | {run_entry, "evidence-manifest.json"}
+        if entries != expected_entries:
             raise ValueError("unexpected or missing artifact directory entries")
         for name, digest in data["files"].items():
+            actual_name = run_entry if name == "run.json" else name
             if (not isinstance(digest, str)
                     or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                    or hashlib.sha256(read_artifact(name)).hexdigest() != digest):
+                    or hashlib.sha256(read_artifact(actual_name)).hexdigest() != digest):
                 raise ValueError("evidence hash mismatch: " + name)
 
         # Hash consistency alone does not prove that the report describes its
         # own final result. Validate the cross-file status contract as well.
-        run = json.loads(read_artifact_text("run.json"))
+        run = json.loads(read_artifact_text(run_name))
         final = json.loads(read_artifact_text("final.json"))
         if not isinstance(run, dict) or not isinstance(final, dict):
             raise ValueError("run/final evidence must be JSON objects")

@@ -12,7 +12,8 @@ from pathlib import Path
 
 from scripts.agent_benchmark_generic import (
     _copy_fixture_contents, _derive_ext4_workspace_root_identity,
-    _verify_ext4_workspace_initially_empty,
+    _verify_ext4_workspace_initially_empty, _invoke_workspace_helper,
+    _request_finalizer_scope_intent, _request_normal_finalization,
     atomic_write, make_diff, read_protected_file, run_command, tree,
 )
 
@@ -93,6 +94,146 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "--model", "test-model", "--plan-file", self.plan,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_finalizer_intent_request_returns_only_exact_run_bound_scope(self):
+        workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
+        unit = "agent-finalizer-run-123-" + "a" * 64 + ".scope"
+        with mock.patch(
+            "scripts.agent_benchmark_generic._invoke_workspace_helper",
+            return_value={
+                "protocol_version": 1,
+                "ok": True,
+                "operation": "finalizer_intent",
+                "run_id": "run-123",
+                "status": {
+                    "finalizer_scope_unit": unit,
+                    "finalizer_intent_state": "launch_intent",
+                },
+            },
+        ) as invoke:
+            result = _request_finalizer_scope_intent(workspace)
+        self.assertEqual(result, unit)
+        request = invoke.call_args.args[0]
+        self.assertEqual(request["operation"], "finalizer_intent")
+        self.assertEqual(request["run_id"], "run-123")
+        self.assertEqual(request["launcher_pid"], os.getpid())
+
+    def test_normal_finalization_request_accepts_only_complete_or_deferred_contract(self):
+        workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
+        status = {
+            "state": "complete",
+            "journal_revision": 42,
+            "finalization_complete": True,
+            "deferred": False,
+            "recovery_handoff": False,
+            "service_active": False,
+        }
+        with mock.patch(
+            "scripts.agent_benchmark_generic._invoke_workspace_helper",
+            return_value={
+                "protocol_version": 1, "ok": True, "operation": "finalize",
+                "run_id": "run-123", "status": status,
+            },
+        ) as invoke:
+            result = _request_normal_finalization(workspace)
+        self.assertEqual(result, status)
+        self.assertEqual(invoke.call_args.args[0]["operation"], "finalize")
+        self.assertEqual(invoke.call_args.args[0]["launcher_pid"], os.getpid())
+
+    def test_normal_finalization_request_rejects_success_while_deferred(self):
+        workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
+        status = {
+            "state": "lease_stop_intent",
+            "journal_revision": 42,
+            "finalization_complete": True,
+            "deferred": True,
+            "recovery_handoff": False,
+            "service_active": True,
+        }
+        with mock.patch(
+            "scripts.agent_benchmark_generic._invoke_workspace_helper",
+            return_value={
+                "protocol_version": 1, "ok": True, "operation": "finalize",
+                "run_id": "run-123", "status": status,
+            },
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid state contract"):
+                _request_normal_finalization(workspace)
+
+    def test_finalizer_intent_request_rejects_scope_from_another_run(self):
+        workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
+        with mock.patch(
+            "scripts.agent_benchmark_generic._invoke_workspace_helper",
+            return_value={
+                "protocol_version": 1,
+                "ok": True,
+                "operation": "finalizer_intent",
+                "run_id": "run-123",
+                "status": {
+                    "finalizer_scope_unit": "agent-finalizer-run-elsewhere-" + "a" * 64 + ".scope",
+                    "finalizer_intent_state": "launch_intent",
+                },
+            },
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid scope identity"):
+                _request_finalizer_scope_intent(workspace)
+
+    def test_workspace_helper_request_accepts_only_finalizer_intent_exact_fields(self):
+        request = {
+            "protocol_version": 1,
+            "operation": "finalizer_intent",
+            "run_id": "run-123",
+            "launcher_pid": os.getpid(),
+        }
+        with mock.patch(
+            "scripts.agent_benchmark_generic.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                args=["helper"], returncode=0,
+                stdout=json.dumps({
+                    "protocol_version": 1, "ok": True,
+                    "operation": "finalizer_intent", "run_id": "run-123",
+                    "status": {
+                        "finalizer_scope_unit": "agent-finalizer-run-123-" + "a" * 64 + ".scope",
+                        "finalizer_intent_state": "launch_intent",
+                    },
+                }),
+                stderr="",
+            ),
+        ) as run:
+            response = _invoke_workspace_helper(request)
+        self.assertTrue(response["ok"])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), request)
+        self.assertIs(run.call_args.kwargs["shell"], False)
+
+    def test_workspace_helper_finalize_request_uses_lifecycle_timeout(self):
+        request = {
+            "protocol_version": 1,
+            "operation": "finalize",
+            "run_id": "run-123",
+            "launcher_pid": os.getpid(),
+        }
+        status = {
+            "state": "complete",
+            "journal_revision": 42,
+            "finalization_complete": True,
+            "deferred": False,
+            "recovery_handoff": False,
+            "service_active": False,
+        }
+        with mock.patch(
+            "scripts.agent_benchmark_generic.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                args=["helper"], returncode=0,
+                stdout=json.dumps({
+                    "protocol_version": 1, "ok": True, "operation": "finalize",
+                    "run_id": "run-123", "status": status,
+                }),
+                stderr="",
+            ),
+        ) as run:
+            response = _invoke_workspace_helper(request)
+        self.assertTrue(response["ok"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 6 * 60 * 60)
 
     def test_ext4_fixture_copy_preserves_mount_root_mode(self):
         fixture = self.root / "fixture-with-restricted-root"
@@ -1580,6 +1721,298 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
             final_output,
         )
         self.assertEqual(finalized.returncode, 1)
+
+
+    def _make_ext4_prepared_run_for_finalization_test(self):
+        from scripts import agent_benchmark_generic as runner
+
+        self.prepare()
+        config = json.loads(self.config.read_text(encoding="utf-8"))
+        config["sandbox"] = {
+            "mode": "required",
+            "cgroup_mode": "required",
+            "workspace_image_bytes": 16 * 1024 * 1024,
+            "workspace_inode_limit": 128,
+        }
+        self.config.write_text(json.dumps(config), encoding="utf-8")
+        shutil.copy2(self.config, self.artifacts / "config.json")
+
+        run_path = self.artifacts / "run.json"
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        run["config_sha256"] = hashlib.sha256(self.config.read_bytes()).hexdigest()
+        run["workspace_ext4"] = {
+            "journal_schema_version": 8,
+            "run_id": self.workspace.name,
+            "state": "lease_armed",
+            "journal_revision": 1,
+        }
+        run["prepare_evidence_sha256"] = runner.prepared_evidence_hash(
+            self.artifacts, runner.run_identity(run)
+        )
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+        args = type("Args", (), {
+            "config": self.config,
+            "workspace": self.workspace,
+            "artifacts": self.artifacts,
+        })()
+        return runner, args
+
+    def test_ext4_finalize_runs_acceptance_in_recorded_scope_before_resource_handoff(self):
+        from scripts import agent_benchmark_generic as runner
+
+        runner, args = self._make_ext4_prepared_run_for_finalization_test()
+        scope = "agent-finalizer-run-123-" + "a" * 64 + ".scope"
+        completed = {
+            "state": "complete",
+            "journal_revision": 9,
+            "finalization_complete": True,
+            "deferred": False,
+            "recovery_handoff": False,
+            "service_active": False,
+        }
+        events = []
+
+        def intent(_workspace):
+            events.append("intent")
+            return scope
+
+        def acceptance(config, workspace, **kwargs):
+            events.append("acceptance")
+            self.assertEqual(kwargs.get("systemd_scope_unit"), scope)
+            return subprocess.CompletedProcess([], 0, stdout="acceptance output\\n")
+
+        def lifecycle(_workspace):
+            events.append("lifecycle")
+            current = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(current["status"], "FINALIZING")
+            return completed
+
+        with (
+            mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 7, "inode": 10}),
+            mock.patch.object(runner, "_inspect_ext4_workspace", return_value={}),
+            mock.patch.object(runner, "_request_finalizer_scope_intent", side_effect=intent),
+            mock.patch.object(runner, "run_command", side_effect=acceptance),
+            mock.patch.object(runner, "_request_normal_finalization", side_effect=lifecycle),
+            mock.patch.object(runner, "final_status_errors", return_value=[]),
+            mock.patch.object(
+                runner, "verify",
+                side_effect=lambda verify_args, **kwargs: (
+                    events.append((
+                        "verify-pending",
+                        kwargs,
+                        (self.artifacts / ".run.json.pending").is_file(),
+                        json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))["status"],
+                    )) or 0
+                ),
+            ),
+        ):
+            result = runner._finalize_locked(args, self.artifacts)
+
+        self.assertEqual(result, 0)
+        self.assertEqual(
+            events,
+            [
+                "intent", "acceptance", "lifecycle",
+                ("verify-pending", {"run_name": ".run.json.pending", "pending": True, "root_fd": None}, True, "FINALIZING"),
+            ],
+        )
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "HARNESS_PASS")
+        self.assertEqual(run["workspace_ext4_finalization"], completed)
+        self.assertEqual(runner.verify(type("VerifyArgs", (), {
+            "artifacts": self.artifacts,
+            "expected_manifest_sha256": None,
+        })()), 0)
+
+    def test_ext4_finalize_never_publishes_pass_when_pending_evidence_verification_fails(self):
+        from scripts import agent_benchmark_generic as runner
+
+        runner, args = self._make_ext4_prepared_run_for_finalization_test()
+        with (
+            mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 7, "inode": 10}),
+            mock.patch.object(runner, "_inspect_ext4_workspace", return_value={}),
+            mock.patch.object(runner, "_request_finalizer_scope_intent", return_value="agent-finalizer-run-123-" + "a" * 64 + ".scope"),
+            mock.patch.object(runner, "run_command", return_value=subprocess.CompletedProcess([], 0, stdout="acceptance output\\n")),
+            mock.patch.object(
+                runner, "_request_normal_finalization",
+                return_value={
+                    "state": "complete", "journal_revision": 9,
+                    "finalization_complete": True, "deferred": False,
+                    "recovery_handoff": False, "service_active": False,
+                },
+            ),
+            mock.patch.object(runner, "final_status_errors", return_value=[]),
+            mock.patch.object(runner, "verify", return_value=1) as verify_pending,
+        ):
+            result = runner._finalize_locked(args, self.artifacts)
+
+        self.assertEqual(result, 2)
+        verify_pending.assert_called_once()
+        self.assertEqual(verify_pending.call_args.kwargs, {
+            "run_name": ".run.json.pending", "pending": True, "root_fd": None,
+        })
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "FINALIZING")
+        self.assertTrue((self.artifacts / ".run.json.pending").is_file())
+        self.assertTrue((self.artifacts / "evidence-manifest.json").is_file())
+
+    def test_ext4_finalize_never_publishes_pass_when_resource_handoff_is_deferred(self):
+        from scripts import agent_benchmark_generic as runner
+
+        runner, args = self._make_ext4_prepared_run_for_finalization_test()
+        deferred = {
+            "state": "lease_stop_intent",
+            "journal_revision": 8,
+            "finalization_complete": False,
+            "deferred": True,
+            "recovery_handoff": False,
+            "service_active": True,
+        }
+        with (
+            mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 7, "inode": 10}),
+            mock.patch.object(runner, "_inspect_ext4_workspace", return_value={}),
+            mock.patch.object(runner, "_request_finalizer_scope_intent", return_value="agent-finalizer-run-123-" + "a" * 64 + ".scope"),
+            mock.patch.object(runner, "run_command", return_value=subprocess.CompletedProcess([], 0, stdout="acceptance output\\n")),
+            mock.patch.object(runner, "_request_normal_finalization", return_value=deferred),
+            mock.patch.object(runner, "final_status_errors", return_value=[]),
+        ):
+            result = runner._finalize_locked(args, self.artifacts)
+
+        self.assertEqual(result, 2)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "FINALIZING")
+        self.assertNotEqual(run["status"], "HARNESS_PASS")
+        self.assertFalse((self.artifacts / "evidence-manifest.json").exists())
+
+        # A later process must not retry acceptance after the durable one-way
+        # marker. It records the ambiguity and leaves cleanup to watchdog.
+        with mock.patch.object(runner, "run_command") as acceptance_retry:
+            reentry = runner._finalize_locked(args, self.artifacts)
+        self.assertEqual(reentry, 2)
+        acceptance_retry.assert_not_called()
+        blocked = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(blocked["status"], "BLOCKED")
+        self.assertTrue(blocked["finalization_reentry_blocked"])
+        self.assertFalse(blocked["evidence_complete"])
+
+
+class DeterministicFinalizerScopeLaunchTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "systemd scope command is Linux-only")
+    def test_run_command_reuses_inherited_finalizer_scope_without_nested_scope(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / "run-123"
+            workspace.mkdir()
+            unit = "agent-finalizer-run-123-" + "a" * 64 + ".scope"
+            config = {
+                "command": [sys.executable, "-c", "print('accepted')"],
+                "timeout_seconds": 10,
+                "sandbox": {"mode": "required", "cgroup_mode": "required"},
+            }
+
+            class FakeProcess:
+                def __init__(self):
+                    read_fd, write_fd = os.pipe()
+                    os.close(write_fd)
+                    self.stdout = os.fdopen(read_fd, "rb")
+                    self.returncode = 0
+                    self.pid = os.getpid()
+
+                def poll(self):
+                    return 0
+
+                def wait(self):
+                    return self.returncode
+
+            with (
+                mock.patch("scripts.agent_benchmark_generic._EXT4_WORKSPACE_ROOT", root),
+                mock.patch("scripts.agent_benchmark_generic.shutil.which",
+                           side_effect=lambda name: "/usr/bin/bwrap" if name == "bwrap" else None),
+                mock.patch("scripts.finalizer_process_scope.assert_finalizer_worker_scope",
+                           return_value={"populated": True}) as membership,
+                mock.patch("scripts.agent_benchmark_generic.subprocess.Popen",
+                           return_value=FakeProcess()) as popen,
+                mock.patch("scripts.agent_benchmark_generic.subprocess.run") as subprocess_run,
+            ):
+                result = run_command(
+                    config, workspace, inherited_systemd_scope_unit=unit
+                )
+
+            self.assertEqual(result.returncode, 0)
+            membership.assert_called_once_with("run-123", unit)
+            command = popen.call_args.args[0]
+            self.assertEqual(command[:3], [sys.executable, "-S", "-c"])
+            self.assertIn("membership == '/system.slice/' + expected_scope", command[3])
+            self.assertIn(unit, command)
+            self.assertNotIn("systemd-run", command)
+            subprocess_run.assert_not_called()
+
+    def test_run_command_uses_helper_derived_scope_and_exact_guard(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / "run-123"
+            workspace.mkdir()
+            unit = "agent-finalizer-run-123-" + "a" * 64 + ".scope"
+            description = (
+                "AI Development Standard finalizer run_id=run-123 "
+                + "identity_sha256=" + "a" * 64
+            )
+            config = {
+                "command": [sys.executable, "-c", "print('accepted')"],
+                "timeout_seconds": 10,
+                "sandbox": {"mode": "required", "cgroup_mode": "required"},
+            }
+
+            class FakeProcess:
+                def __init__(self):
+                    read_fd, write_fd = os.pipe()
+                    os.close(write_fd)
+                    self.stdout = os.fdopen(read_fd, "rb")
+                    self.returncode = 0
+                    self.pid = os.getpid()
+
+                def poll(self):
+                    return 0
+
+                def wait(self):
+                    return self.returncode
+
+            def which(name):
+                if os.path.isabs(name) and os.path.exists(name):
+                    return name
+                return {
+                    "bwrap": "/usr/bin/bwrap",
+                    "sudo": "/usr/bin/sudo",
+                    "systemd-run": "/usr/bin/systemd-run",
+                    "runuser": "/usr/sbin/runuser",
+                    "systemctl": "/usr/bin/systemctl",
+                }.get(name)
+
+            def cleanup_run(command, **kwargs):
+                if "show" in command:
+                    return subprocess.CompletedProcess(command, 1, stdout="", stderr="Unit not found")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            with (
+                mock.patch("scripts.agent_benchmark_generic._EXT4_WORKSPACE_ROOT", root),
+                mock.patch("scripts.agent_benchmark_generic.shutil.which", side_effect=which),
+                mock.patch("scripts.agent_benchmark_generic.subprocess.Popen", return_value=FakeProcess()) as popen,
+                mock.patch("scripts.agent_benchmark_generic.subprocess.run", side_effect=cleanup_run),
+            ):
+                result = run_command(
+                    config, workspace, systemd_scope_unit=unit
+                )
+
+            self.assertEqual(result.returncode, 0)
+            command = popen.call_args.args[0]
+            self.assertEqual(command[command.index("--unit") + 1], unit)
+            self.assertEqual(command[command.index("--description") + 1], description)
+            self.assertIn("KillMode=control-group", command)
+            self.assertIn("SendSIGKILL=yes", command)
+            self.assertIn("Delegate=no", command)
+            guard = command[command.index("-c") + 1]
+            self.assertIn("membership == '/system.slice/' + expected_scope", guard)
+            self.assertIn(unit, command)
 
 
 if __name__ == "__main__":

@@ -12,13 +12,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 # A systemd-run service may start with / as its working directory. Keep direct
 # script execution able to import the repository package without relying on cwd.
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import candidate_process_scope, ext4_workspace_helper, systemd_lease
+from scripts import candidate_process_scope, ext4_workspace_helper, finalizer_process_scope, systemd_lease
 
 
 _EXPIRY_ENTRY_STATES = {
@@ -92,10 +93,13 @@ def _run_watchdog_expiry(
     timer_stopper=None,
     candidate_quiescer=None,
     candidate_inspector=None,
+    finalizer_quiescer=None,
+    finalizer_inspector=None,
     unmount_actor=None,
 ) -> dict:
     """Execute expiry while the caller holds the same LifecycleSession lock."""
     journal, run_id, run_token = _require_session(session)
+    state_dir = getattr(session, "_state_dir", None)
     state = journal["state"]
     allowed = _EXPIRY_ENTRY_STATES | _ACTIVE_ACTOR_STATES | {
         "watchdog_unmounted",
@@ -140,6 +144,16 @@ def _run_watchdog_expiry(
         if candidate_inspector is not None
         else candidate_process_scope.inspect_candidate_scope
     )
+    quiesce_finalizer = (
+        finalizer_quiescer
+        if finalizer_quiescer is not None
+        else finalizer_process_scope.quiesce_finalizer_scope
+    )
+    inspect_finalizer = (
+        finalizer_inspector
+        if finalizer_inspector is not None
+        else finalizer_process_scope.inspect_finalizer_scope
+    )
     unmount = (
         unmount_actor
         if unmount_actor is not None
@@ -157,7 +171,8 @@ def _run_watchdog_expiry(
 
     # Re-check the current service identity while stopping only its exact timer.
     # This helper never issues a stop for the service that is executing it.
-    stop_timer(lease, run_id, expected_executable, expected_argv, runner=runner)
+    if state != "watchdog_unmount_intent":
+        stop_timer(lease, run_id, expected_executable, expected_argv, runner=runner)
 
     if state == "watchdog_expiry_intent":
         if candidate is not None:
@@ -204,6 +219,21 @@ def _run_watchdog_expiry(
             )
             if not final_candidate.get("empty") or final_candidate.get("populated"):
                 raise RuntimeError("candidate scope is not empty before workspace unmount")
+        finalizer_quiesced = quiesce_finalizer(
+            run_id, run_token, cgroup_root=cgroup_root, runner=runner,
+            state_dir=state_dir,
+        )
+        if not finalizer_quiesced.get("quiesced"):
+            if finalizer_quiesced.get("launch_pending") or finalizer_quiesced.get("launcher_pending"):
+                return {"journal": session.read(), "deferred": True}
+            raise RuntimeError("finalizer scope quiescence was not independently verified")
+        if not finalizer_quiesced.get("empty"):
+            raise RuntimeError("finalizer scope quiescence was not independently verified")
+        finalizer_observation = inspect_finalizer(
+            run_id, run_token, cgroup_root=cgroup_root, runner=runner
+        )
+        if not finalizer_observation.get("empty") or finalizer_observation.get("populated"):
+            raise RuntimeError("finalizer scope is not independently confirmed empty")
         unmount(session, Path(workspace["path"]))
         journal = session.read()
         if (
@@ -244,9 +274,15 @@ def main(argv: list[str] | None = None) -> int:
     journal = ext4_workspace_helper.read_journal(state_dir, args.run_id)
     if journal.get("run_token") != args.run_token:
         raise ValueError("watchdog run token does not match the journal")
-    with ext4_workspace_helper.lifecycle_session(state_dir, args.run_id) as session:
-        run_watchdog_expiry(session)
-    return 0
+    for _ in range(300):
+        with ext4_workspace_helper.lifecycle_session(state_dir, args.run_id) as session:
+            result = run_watchdog_expiry(session)
+        if not result.get("deferred"):
+            return 0
+        # Never hold the per-run lifecycle lock while waiting for the runner
+        # to finish creating or exiting its exact finalizer scope.
+        time.sleep(0.1)
+    raise RuntimeError("finalizer launcher did not quiesce within the watchdog retry window")
 
 
 if __name__ == "__main__":

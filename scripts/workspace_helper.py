@@ -45,6 +45,12 @@ _PUBLIC_FIELDS = {
     "ready",
     "verification",
     "prepare_reused",
+    "finalizer_scope_unit",
+    "finalizer_intent_state",
+    "finalization_complete",
+    "deferred",
+    "recovery_handoff",
+    "service_active",
 }
 _PUBLIC_NESTED_FIELDS = {
     "workspace": {
@@ -255,6 +261,8 @@ def dispatch_request(
     invoker: dict,
     prepare_handler,
     inspect_handler,
+    finalizer_intent_handler=None,
+    finalize_handler=None,
 ) -> dict:
     """Validate one request, call exactly one allowlisted handler, and bound output."""
     request = protocol_module.parse_request(payload)
@@ -263,6 +271,8 @@ def dispatch_request(
         invoker=invoker,
         prepare_handler=prepare_handler,
         inspect_handler=inspect_handler,
+        finalizer_intent_handler=finalizer_intent_handler,
+        finalize_handler=finalize_handler,
     )
 
 
@@ -272,6 +282,8 @@ def _dispatch_validated_request(
     invoker: dict,
     prepare_handler,
     inspect_handler,
+    finalizer_intent_handler=None,
+    finalize_handler=None,
 ) -> dict:
     if (
         type(invoker) is not dict
@@ -282,7 +294,15 @@ def _dispatch_validated_request(
     ):
         raise ValueError("resolved caller identity is invalid")
 
-    handler = prepare_handler if request["operation"] == "prepare" else inspect_handler
+    handlers = {
+        "prepare": prepare_handler,
+        "inspect": inspect_handler,
+        "finalizer_intent": finalizer_intent_handler,
+        "finalize": finalize_handler,
+    }
+    handler = handlers.get(request["operation"])
+    if handler is None:
+        raise ValueError("requested helper operation is not enabled")
     status = handler(request, invoker)
     status = _validate_public_status(status)
     return {
@@ -305,6 +325,24 @@ def _validate_public_status(status: object) -> dict:
             raise ValueError("operation handler returned an unsafe nested status shape")
     if "prepare_reused" in status and type(status["prepare_reused"]) is not bool:
         raise ValueError("operation handler returned an invalid prepare reuse marker")
+    for key in ("finalization_complete", "deferred", "recovery_handoff", "service_active"):
+        if key in status and type(status[key]) is not bool:
+            raise ValueError("operation handler returned an invalid finalization state marker")
+    if status.get("finalization_complete") is True and status.get("deferred") is True:
+        raise ValueError("completed finalization cannot also be deferred")
+    if "journal_revision" in status and (
+        type(status["journal_revision"]) is not int or status["journal_revision"] < 0
+    ):
+        raise ValueError("operation handler returned an invalid journal revision")
+    if "finalizer_scope_unit" in status:
+        if (
+            type(status["finalizer_scope_unit"]) is not str
+            or re.fullmatch(r"agent-finalizer-[A-Za-z0-9_.-]{1,80}-[0-9a-f]{64}\.scope", status["finalizer_scope_unit"]) is None
+            or status.get("finalizer_intent_state") != "launch_intent"
+        ):
+            raise ValueError("operation handler returned an invalid finalizer launch identity")
+    elif "finalizer_intent_state" in status:
+        raise ValueError("operation handler returned a finalizer state without its scope identity")
     try:
         json.dumps(status, ensure_ascii=True, allow_nan=False)
     except (TypeError, ValueError) as error:
@@ -739,6 +777,82 @@ def _inspect_operation(request: dict, invoker: dict, modules) -> dict:
         return redact_status(journal, mount_observation, lease_observation)
 
 
+def _finalizer_intent_operation(request: dict, invoker: dict, modules) -> dict:
+    """Persist one exact, root-owned finalizer launch intent under the run lock."""
+    modules.diagnostic_stage = "finalizer_intent_storage_layout"
+    paths = derive_storage_paths(request["run_id"])
+    _verify_storage_layout(paths)
+
+    modules.diagnostic_stage = "finalizer_intent_lifecycle_lock"
+    with modules.workspace_helper.lifecycle_session(
+        paths["state_dir"], request["run_id"]
+    ) as session:
+        journal = session.read()
+        if (
+            journal.get("schema_version") != 8
+            or journal.get("run_id") != request["run_id"]
+            or journal.get("state") != "lease_armed"
+            or not isinstance(journal.get("run_token"), str)
+        ):
+            raise ValueError("finalizer launch requires the exact ready schema-v8 journal")
+        run_token = journal["run_token"]
+        modules.diagnostic_stage = "finalizer_intent_ready_verification"
+        _observe_ready_run(journal, paths, modules)
+        if session.read() != journal:
+            raise ValueError("workspace journal changed during finalizer launch verification")
+
+        modules.diagnostic_stage = "finalizer_intent_scope_collision_check"
+        available = modules.finalizer_process_scope.assert_finalizer_scope_available(
+            request["run_id"], run_token
+        )
+        if available.get("available") is not True:
+            raise ValueError("finalizer scope is not proven available")
+
+        modules.diagnostic_stage = "finalizer_intent_record_creation"
+        record = modules.finalizer_launch_intent.create_finalizer_launch_intent(
+            paths["state_dir"],
+            request["run_id"],
+            run_token,
+            request["launcher_pid"],
+            invoker["uid"],
+            owner_uid=0,
+        )
+        if session.read() != journal:
+            raise ValueError("workspace journal changed while finalizer launch intent was created")
+        return {
+            "finalizer_scope_unit": record["scope_unit"],
+            "finalizer_intent_state": record["state"],
+        }
+
+
+def _finalize_operation(request: dict, invoker: dict, modules) -> dict:
+    """Run the state-driven normal finalization coordinator for the exact caller."""
+    modules.diagnostic_stage = "finalize_storage_layout"
+    paths = derive_storage_paths(request["run_id"])
+    _verify_storage_layout(paths)
+
+    modules.diagnostic_stage = "normal_finalization_coordinator"
+    result = modules.normal_finalization_coordinator.finalize_normal_workspace(
+        paths["state_dir"],
+        request["run_id"],
+        request["launcher_pid"],
+        invoker["uid"],
+    )
+    journal = modules.workspace_helper.read_journal(
+        paths["state_dir"], request["run_id"]
+    )
+    if journal.get("run_id") != request["run_id"] or journal.get("schema_version") != 8:
+        raise ValueError("normal finalization result is not bound to the exact schema-v8 journal")
+    return {
+        "state": journal["state"],
+        "journal_revision": journal["revision"],
+        "finalization_complete": result.get("finalization_complete") is True,
+        "deferred": result.get("deferred") is True,
+        "recovery_handoff": result.get("recovery_handoff") is True,
+        "service_active": result.get("service_active") is True,
+    }
+
+
 def _load_trusted_modules():
     trusted_parent = str(LIBRARY_ROOT.parent)
     if trusted_parent in sys.path:
@@ -747,12 +861,20 @@ def _load_trusted_modules():
     from scripts import (  # noqa: PLC0415 - import only after trusted-path verification
         ext4_workspace_controller,
         ext4_workspace_helper,
+        finalizer_launch_intent,
+        finalizer_process_scope,
+        finalization_lease,
+        normal_finalization_coordinator,
         systemd_lease,
         workspace_helper_protocol,
     )
     return SimpleNamespace(
         controller=ext4_workspace_controller,
         workspace_helper=ext4_workspace_helper,
+        finalizer_launch_intent=finalizer_launch_intent,
+        finalizer_process_scope=finalizer_process_scope,
+        finalization_lease=finalization_lease,
+        normal_finalization_coordinator=normal_finalization_coordinator,
         systemd_lease=systemd_lease,
         protocol=workspace_helper_protocol,
     )
@@ -795,6 +917,8 @@ def main(stdin=None, stdout=None, environ=None) -> int:
                         invoker=invoker,
                         prepare_handler=lambda item, caller: _prepare_operation(item, caller, modules),
                         inspect_handler=lambda item, caller: _inspect_operation(item, caller, modules),
+                        finalizer_intent_handler=lambda item, caller: _finalizer_intent_operation(item, caller, modules),
+                        finalize_handler=lambda item, caller: _finalize_operation(item, caller, modules),
                     )
                 except Exception:
                     response = {

@@ -59,12 +59,14 @@ def validate_request(value: object) -> dict:
         raise ValueError("unsupported protocol version")
 
     operation = value.get("operation")
-    if type(operation) is not str or operation not in {"prepare", "inspect"}:
+    if type(operation) is not str or operation not in {"prepare", "inspect", "finalizer_intent", "finalize"}:
         raise ValueError("unsupported operation")
 
     expected_fields = (
         {"protocol_version", "operation", "run_id"}
         if operation == "inspect"
+        else {"protocol_version", "operation", "run_id", "launcher_pid"}
+        if operation in {"finalizer_intent", "finalize"}
         else {
             "protocol_version",
             "operation",
@@ -79,6 +81,11 @@ def validate_request(value: object) -> dict:
     run_id = value["run_id"]
     if type(run_id) is not str or _RUN_ID_PATTERN.fullmatch(run_id) is None:
         raise ValueError("invalid run_id")
+
+    if operation in {"finalizer_intent", "finalize"}:
+        launcher_pid = value["launcher_pid"]
+        if type(launcher_pid) is not int or launcher_pid <= 1:
+            raise ValueError("invalid finalizer launcher PID")
 
     if operation == "prepare":
         image_bytes = value["workspace_image_bytes"]
