@@ -8,8 +8,8 @@
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
 - PR #27: Draft/open, не merged; ветка `feat/gate-e-normal-finalization`.
-- Точный PR HEAD: `c04710b2e0462b99670ce24c943799282951489f`.
-- Required CI run `48773012007`: **SUCCESS** на том же точном HEAD; Windows finalization-lock и Linux documentation/validation jobs завершились успешно.
+- Точный PR HEAD на контрольной точке: `b61cf58ca13d59fbee6545a803859f27d1580985`.
+- Required CI run `48787255456` (#1531): **SUCCESS** на том же точном HEAD; Linux documentation/validation и Windows finalization-lock jobs завершились успешно.
 - PR содержит 22 изменённых файла: Generic Runner, trusted helper/protocol, finalizer scope/launch intent, normal finalization coordinator, watchdog/recovery, packaging и regression tests.
 - Generic Runner ext4 finalization интегрирован с root-owned helper и state-driven coordinator. Acceptance выполняется в детерминированном run-bound scope; FINALIZING и launch intent предотвращают повторный запуск; неоднозначный результат блокирует HARNESS_PASS; prepared evidence перепроверяется после acceptance; terminal evidence допускается только после подтверждённого lifecycle complete.
 - Проведён focused security review ключевых путей Generic Runner, helper/protocol, coordinator, watchdog и finalizer scope/launch-intent. Полный diff sign-off и privileged acceptance handoff ещё не завершены; Gate E пока **не объявляется завершённым**.
