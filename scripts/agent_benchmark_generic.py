@@ -1074,6 +1074,7 @@ def run_command(
             "print('PASS: aggregate cgroup limits verified', flush=True)\n"
             "os.execvpe(target[0], target, os.environ)\n"
         )
+        target_command = command
         command = [
             sudo, "-n", systemd_run, "--scope", "--quiet",
             "--unit", unit,
@@ -1095,7 +1096,7 @@ def run_command(
             sys.executable, "-S", "-c", cgroup_guard,
             str(limits["memory_bytes"]), str(tasks_max), str(limits["cpu_quota_percent"]),
             systemd_scope_unit or "",
-            *command,
+            *target_command,
         ])
         systemd_scope = (sudo, systemctl, unit)
 
