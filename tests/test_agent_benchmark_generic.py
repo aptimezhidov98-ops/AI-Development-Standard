@@ -1783,7 +1783,7 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
             events,
             [
                 "intent", "acceptance", "lifecycle",
-                ("verify-pending", {"run_name": ".run.json.pending", "pending": True}, True, "FINALIZING"),
+                ("verify-pending", {"run_name": ".run.json.pending", "pending": True, "root_fd": None}, True, "FINALIZING"),
             ],
         )
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
@@ -1819,7 +1819,7 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
         self.assertEqual(result, 2)
         verify_pending.assert_called_once()
         self.assertEqual(verify_pending.call_args.kwargs, {
-            "run_name": ".run.json.pending", "pending": True,
+            "run_name": ".run.json.pending", "pending": True, "root_fd": None,
         })
         run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["status"], "FINALIZING")
