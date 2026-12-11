@@ -217,7 +217,8 @@ def reconcile_interrupted_watchdog_expiry(
                 if not observed.get("empty") or observed.get("populated"):
                     raise RuntimeError("candidate scope is not empty before workspace unmount")
             finalizer_stopped = quiesce_finalizer(
-                run_id, token, cgroup_root=cgroup_root, runner=runner
+                run_id, token, cgroup_root=cgroup_root, runner=runner,
+                state_dir=getattr(session, "_state_dir", None),
             )
             if not finalizer_stopped.get("quiesced") or not finalizer_stopped.get("empty"):
                 raise RuntimeError("finalizer scope quiescence was not independently verified")
