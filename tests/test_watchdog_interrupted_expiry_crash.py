@@ -28,6 +28,20 @@ class InterruptedWatchdogExpiryCrashTests(unittest.TestCase):
         self.token = "e" * 64
         self.unmount_marker = self.root / "unmounted"
         self.quiesce_marker = self.root / "candidate-quiesced"
+        self.finalizer_quiesce_patch = mock.patch.object(
+            watchdog_recovery.finalizer_process_scope,
+            "quiesce_finalizer_scope",
+            return_value={"quiesced": True, "empty": True},
+        )
+        self.finalizer_inspect_patch = mock.patch.object(
+            watchdog_recovery.finalizer_process_scope,
+            "inspect_finalizer_scope",
+            return_value={"empty": True, "populated": False},
+        )
+        self.finalizer_quiesce_patch.start()
+        self.finalizer_inspect_patch.start()
+        self.addCleanup(self.finalizer_quiesce_patch.stop)
+        self.addCleanup(self.finalizer_inspect_patch.stop)
         self._create_expiry_intent()
 
     def tearDown(self):
