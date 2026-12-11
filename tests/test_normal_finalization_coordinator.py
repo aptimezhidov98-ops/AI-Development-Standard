@@ -208,6 +208,53 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
         )
         self.assertFalse(self.locked)
 
+
+    def test_process_reentry_after_each_normal_actor_commit_resumes_remaining_stages(self):
+        cases = (
+            ("snapshot_actor", "snapshot", "snapshot_verified", ["unmount", "restore", "cleanup"]),
+            ("unmount_actor", "unmount", "loop_detached", ["restore", "cleanup"]),
+            ("restore_actor", "restore", "workspace_restored", ["cleanup"]),
+            ("cleanup_actor", "cleanup", "complete", ["cleanup"]),
+        )
+
+        for actor_key, actor_name, committed_state, expected_events in cases:
+            with self.subTest(actor=actor_name):
+                self.journal = {
+                    "schema_version": 8,
+                    "run_id": "run-1",
+                    "run_token": "a" * 64,
+                    "state": "lease_armed",
+                    "revision": 10,
+                    "identity": {
+                        "lease": {"timer_unit": "timer", "service_unit": "service"},
+                        "candidate": None,
+                        "mount_history": [{"generation": 1}],
+                    },
+                }
+                self.events.clear()
+                self.locked = False
+
+                def crash_after_commit(state_dir, run_id, *, _name=actor_name,
+                                       _state=committed_state):
+                    self.assertFalse(self.locked)
+                    self.events.append(_name + "_committed")
+                    self.journal["state"] = _state
+                    self.journal["revision"] += 1
+                    raise SystemExit("simulated process death after " + _state)
+
+                with self.assertRaisesRegex(SystemExit, "simulated process death"):
+                    self._run(**{actor_key: crash_after_commit})
+
+                self.assertEqual(self.journal["state"], committed_state)
+                self.assertFalse(self.locked)
+
+                self.events.clear()
+                result = self._run()
+                self.assertEqual(result["state"], "complete")
+                self.assertTrue(result["finalization_complete"])
+                self.assertEqual(self.events, expected_events)
+                self.assertFalse(self.locked)
+
     def test_complete_state_uses_only_read_only_cleanup_verification(self):
         self.journal["state"] = "complete"
         result = self._run()
