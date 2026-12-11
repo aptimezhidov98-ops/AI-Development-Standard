@@ -525,6 +525,30 @@ def _prepare_ext4_workspace(config: dict, workspace: Path) -> dict:
     return combined
 
 
+def _copy_fixture_contents(fixture: Path, workspace: Path) -> None:
+    """Copy fixture entries without applying fixture-root metadata to a mounted workspace."""
+    fixture_stat = fixture.lstat()
+    workspace_stat = workspace.lstat()
+    if (
+        stat.S_ISLNK(fixture_stat.st_mode)
+        or not stat.S_ISDIR(fixture_stat.st_mode)
+        or stat.S_ISLNK(workspace_stat.st_mode)
+        or not stat.S_ISDIR(workspace_stat.st_mode)
+    ):
+        raise ValueError("fixture and ext4 workspace must be real directories")
+
+    for source in fixture.iterdir():
+        destination = workspace / source.name
+        if source.is_symlink():
+            os.symlink(os.readlink(source), destination)
+        elif source.is_dir():
+            shutil.copytree(source, destination, symlinks=True)
+        elif source.is_file():
+            shutil.copy2(source, destination, follow_symlinks=False)
+        else:
+            raise ValueError("unsupported file type in fixture tree")
+
+
 def _verify_ext4_workspace_initially_empty(workspace: Path) -> None:
     """Allow only mkfs.ext4's untouched, root-owned lost+found directory."""
     entries = list(workspace.iterdir())
@@ -1347,7 +1371,10 @@ def prepare(args: argparse.Namespace) -> int:
             workspace_stat = workspace.lstat()
             created_directories.append((workspace, workspace_stat.st_dev, workspace_stat.st_ino))
 
-        shutil.copytree(fixture, workspace, symlinks=True, dirs_exist_ok=True)
+        if ext4_enabled:
+            _copy_fixture_contents(fixture, workspace)
+        else:
+            shutil.copytree(fixture, workspace, symlinks=True, dirs_exist_ok=True)
         if ext4_enabled:
             _verify_ext4_workspace_path(workspace, ext4_status)
             _inspect_ext4_workspace(workspace, ext4_status)
