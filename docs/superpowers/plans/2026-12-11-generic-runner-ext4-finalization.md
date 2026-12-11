@@ -82,7 +82,7 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 - PR validation run `48764057984`: SUCCESS on that exact HEAD.
 - Linux validation: 770 unit tests passed; Windows finalization-lock validation: 5 tests passed.
 - Added deterministic finalizer scope identity/inspection/quiescence, root-owned token-bound launch intent, strict helper protocol/dispatcher support, and watchdog/recovery deferral until the launcher is safe to proceed.
-- These are preparatory E1/E2 components only. Generic Runner does not yet launch acceptance in the derived scope, and the normal finalization coordinator plus evidence commit ordering are not yet integrated. Gate E is therefore incomplete.
+- The state-driven normal finalization coordinator is now implemented and covered by ordering/deferral tests. Validation run `48765783749` passed on the coordinator-containing PR HEAD: 778 Linux unit tests and 5 Windows finalization-lock tests. The coordinator is not yet wired into the privileged helper protocol or Generic Runner, and acceptance is not yet launched in the derived scope. Evidence commit ordering and crash/re-entry integration remain incomplete. Gate E is therefore incomplete.
 
 ## Gate E completion contract
 
