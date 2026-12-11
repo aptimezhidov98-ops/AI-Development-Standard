@@ -215,11 +215,12 @@ class FinalizerScopeObservationTests(unittest.TestCase):
             ["show", "--no-pager", "--property=" + ",".join(finalizer._PROPERTIES), self.systemd.unit],
         )
         self.assertEqual(
-            self.systemd.commands[-3:],
+            self.systemd.commands[-4:],
             [
                 ["kill", "--kill-whom=all", "--signal=SIGKILL", self.systemd.unit],
                 ["--job-mode=fail", "stop", self.systemd.unit],
                 ["show", "--no-pager", "--property=" + ",".join(finalizer._PROPERTIES), self.systemd.unit],
+                ["list-jobs", "--no-legend", "--no-pager"],
             ],
         )
 
