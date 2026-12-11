@@ -21,7 +21,7 @@ _MAX_OUTPUT = 64 * 1024
 _COMMAND_TIMEOUT_SECONDS = 10
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 _RUN_TOKEN = re.compile(r"^[0-9a-f]{64}$")
-_UNIT = re.compile(r"^[A-Za-z0-9:_.@-]+\\.scope$")
+_UNIT = re.compile(r"^[A-Za-z0-9:_.@-]+\.scope$")
 _PROPERTIES = (
     "Id", "Description", "LoadState", "ActiveState", "SubState",
     "ControlGroup", "Slice", "KillMode", "SendSIGKILL", "Delegate",
@@ -39,8 +39,8 @@ def finalizer_scope_unit(run_id: str, run_token: str) -> str:
     ):
         raise ValueError("invalid finalizer scope journal identity")
     digest = hashlib.sha256(
-        b"ai-development-standard-finalizer\\0"
-        + run_id.encode("ascii") + b"\\0" + run_token.encode("ascii")
+        b"ai-development-standard-finalizer\0"
+        + run_id.encode("ascii") + b"\0" + run_token.encode("ascii")
     ).hexdigest()
     unit = f"agent-finalizer-{run_id}-{digest}.scope"
     if len(unit.encode("utf-8")) > 255 or not _UNIT.fullmatch(unit):
