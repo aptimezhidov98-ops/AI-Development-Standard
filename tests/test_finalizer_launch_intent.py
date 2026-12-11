@@ -55,10 +55,20 @@ class FinalizerLaunchIntentTests(unittest.TestCase):
         self.assertNotIn("a" * 64, (self.state / "finalizer-run-1.json").read_text())
         self.assertEqual((self.state / "finalizer-run-1.json").stat().st_mode & 0o777, 0o600)
 
-    def test_intent_is_one_way_and_never_overwritten(self):
+    def test_intent_is_one_way_and_existing_record_survives_duplicate_create(self):
         self._create()
+        path = self.state / "finalizer-run-1.json"
+        original = path.read_bytes()
         with self.assertRaises(FileExistsError):
             self._create()
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(
+            intent.read_finalizer_launch_intent(
+                self.state, "run-1", "a" * 64, owner_uid=self.uid,
+            )["launcher"]["start_time_ticks"],
+            12345,
+        )
 
     def test_read_rejects_wrong_run_token(self):
         self._create()
