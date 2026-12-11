@@ -168,6 +168,40 @@ def _validate_scope(properties: dict[str, str], unit: str, control_group: str,
     raise ValueError("finalizer scope is not loaded or safely garbage-collected")
 
 
+def assert_finalizer_worker_scope(
+    run_id: str,
+    scope_unit: str,
+    *,
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+    proc_cgroup_path: Path = Path("/proc/self/cgroup"),
+) -> dict:
+    """Prove the current unprivileged worker is inside its exact run-bound scope."""
+    if (
+        not isinstance(run_id, str) or not _RUN_ID.fullmatch(run_id)
+        or run_id in {".", ".."}
+        or not isinstance(scope_unit, str)
+        or not scope_unit.startswith(f"agent-finalizer-{run_id}-")
+        or not _UNIT.fullmatch(scope_unit)
+    ):
+        raise ValueError("finalizer worker scope identity is invalid")
+    try:
+        lines = Path(proc_cgroup_path).read_text(encoding="ascii").splitlines()
+    except OSError as error:
+        raise ValueError("finalizer worker cgroup membership is unavailable") from error
+    memberships = [
+        line[3:] for line in lines if line.startswith("0::")
+    ]
+    expected = "/system.slice/" + scope_unit
+    if len(memberships) != 1 or memberships[0] != expected:
+        raise ValueError("finalizer worker is not running inside its exact systemd scope")
+    observation = process_scope.inspect_cgroup_v2_scope(
+        expected, scope_unit, cgroup_root, allow_missing=False
+    )
+    if not observation.get("populated"):
+        raise ValueError("finalizer worker scope is not populated")
+    return observation
+
+
 def assert_finalizer_scope_available(
     run_id: str, run_token: str,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
