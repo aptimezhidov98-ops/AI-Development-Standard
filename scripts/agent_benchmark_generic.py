@@ -1871,6 +1871,24 @@ def _finalize_ext4_locked(
         },
         directory_fd=artifacts_fd,
     )
+    # Verify the exact pending terminal bytes and complete artifact set before
+    # making a terminal status visible as run.json. On failure, FINALIZING
+    # remains the durable public state and watchdog/re-entry owns recovery.
+    expected_manifest_digest = hash_protected_file(
+        artifacts, "evidence-manifest.json", root_fd=artifacts_fd
+    )
+    verification = verify(
+        argparse.Namespace(
+            artifacts=artifacts,
+            expected_manifest_sha256=expected_manifest_digest,
+        ),
+        run_name=pending_name,
+        pending=True,
+    )
+    if verification != 0:
+        print("Terminal evidence verification failed; run.json remains FINALIZING.", file=sys.stderr)
+        return 2
+
     if artifacts_fd is not None:
         os.replace(pending_name, "run.json", src_dir_fd=artifacts_fd, dst_dir_fd=artifacts_fd)
         os.fsync(artifacts_fd)
@@ -2067,7 +2085,17 @@ def _finalize_locked(
         return 2
 
 
-def verify(args: argparse.Namespace) -> int:
+def verify(
+    args: argparse.Namespace,
+    *,
+    run_name: str = "run.json",
+    pending: bool = False,
+) -> int:
+    """Verify terminal evidence, optionally before atomically publishing run.json."""
+    if pending and run_name != ".run.json.pending":
+        raise ValueError("pending evidence must use the exact internal pending filename")
+    if not pending and run_name != "run.json":
+        raise ValueError("published evidence must use run.json")
     artifacts_fd = None
     try:
         artifacts = external_dir(args.artifacts, "artifacts")
@@ -2115,17 +2143,20 @@ def verify(args: argparse.Namespace) -> int:
             if artifacts_fd is not None
             else {path.name for path in artifacts.iterdir()}
         )
-        if entries != expected | {"evidence-manifest.json"}:
+        run_entry = run_name
+        expected_entries = (expected - {"run.json"}) | {run_entry, "evidence-manifest.json"}
+        if entries != expected_entries:
             raise ValueError("unexpected or missing artifact directory entries")
         for name, digest in data["files"].items():
+            actual_name = run_entry if name == "run.json" else name
             if (not isinstance(digest, str)
                     or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                    or hashlib.sha256(read_artifact(name)).hexdigest() != digest):
+                    or hashlib.sha256(read_artifact(actual_name)).hexdigest() != digest):
                 raise ValueError("evidence hash mismatch: " + name)
 
         # Hash consistency alone does not prove that the report describes its
         # own final result. Validate the cross-file status contract as well.
-        run = json.loads(read_artifact_text("run.json"))
+        run = json.loads(read_artifact_text(run_name))
         final = json.loads(read_artifact_text("final.json"))
         if not isinstance(run, dict) or not isinstance(final, dict):
             raise ValueError("run/final evidence must be JSON objects")
