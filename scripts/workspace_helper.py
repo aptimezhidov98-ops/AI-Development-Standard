@@ -814,6 +814,7 @@ def _load_trusted_modules():
         ext4_workspace_helper,
         finalizer_launch_intent,
         finalizer_process_scope,
+        normal_finalization_coordinator,
         systemd_lease,
         workspace_helper_protocol,
     )
@@ -822,6 +823,7 @@ def _load_trusted_modules():
         workspace_helper=ext4_workspace_helper,
         finalizer_launch_intent=finalizer_launch_intent,
         finalizer_process_scope=finalizer_process_scope,
+        normal_finalization_coordinator=normal_finalization_coordinator,
         systemd_lease=systemd_lease,
         protocol=workspace_helper_protocol,
     )
