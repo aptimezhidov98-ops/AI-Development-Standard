@@ -396,6 +396,8 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             args, config, fixture, workspace_root, workspace, artifacts, status = self.make_inputs(temporary)
             events = []
+            original_copy_fixture_contents = runner._copy_fixture_contents
+
             def prepare_helper(_config, path):
                 events.append("helper")
                 path.mkdir()
@@ -403,7 +405,7 @@ class GenericRunnerExt4PrepareFlowTests(unittest.TestCase):
 
             def copy_fixture_contents(*copy_args, **copy_kwargs):
                 events.append("copy")
-                return None
+                return original_copy_fixture_contents(*copy_args, **copy_kwargs)
 
             def inspect(path, expected):
                 events.append("inspect")
