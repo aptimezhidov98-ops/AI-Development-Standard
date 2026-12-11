@@ -40,7 +40,47 @@ jobs:
           test "$GITHUB_ACTOR" = "aptimezhidov98-ops"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           sudo apt-get update
-          sudo apt-get install --yes e2fsprogs util-linux systemd sudo
+          sudo apt-get install --yes bubblewrap apparmor-profiles e2fsprogs util-linux systemd sudo
+
+      - name: Enable the narrow Bubblewrap AppArmor profile when required
+        shell: bash
+        run: |
+          set -euo pipefail
+          profile_source=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          profile_target=/etc/apparmor.d/bwrap-userns-restrict
+
+          probe() {
+            bwrap \
+              --unshare-all \
+              --die-with-parent \
+              --new-session \
+              --ro-bind /usr /usr \
+              --ro-bind /lib /lib \
+              --ro-bind /lib64 /lib64 \
+              --proc /proc \
+              --dev /dev \
+              --tmpfs /tmp \
+              -- /usr/bin/true
+          }
+
+          if ! probe; then
+            if [[ ! -f "$profile_source" ]]; then
+              echo "::error::Bubblewrap failed and Ubuntu's bwrap-userns-restrict profile is unavailable."
+              exit 1
+            fi
+            sudo install -D -m 0644 "$profile_source" "$profile_target"
+            sudo apparmor_parser -r "$profile_target"
+          fi
+
+          probe
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            value=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)
+            echo "kernel.apparmor_restrict_unprivileged_userns=$value"
+            if [[ "$value" != "1" ]]; then
+              echo "::error::The workflow must not disable Ubuntu's global user-namespace restriction."
+              exit 1
+            fi
+          fi
 
       - name: Run focused Gate E and Generic Runner regression suites
         shell: bash
