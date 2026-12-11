@@ -26,6 +26,7 @@ TRUSTED_MODULES = (
     "ext4_workspace_controller.py",
     "ext4_workspace_helper.py",
     "finalizer_process_scope.py",
+    "finalization_lease.py",
     "finalizer_launch_intent.py",
     "normal_finalization_coordinator.py",
     "initial_image_orphan_inspection.py",
