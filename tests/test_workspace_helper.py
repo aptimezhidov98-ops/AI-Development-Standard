@@ -439,6 +439,47 @@ class WorkspaceHelperDispatchTests(unittest.TestCase):
         self.assertEqual(calls, [("inspect", "run-1", 1001)])
         self.assertEqual(result["status"], {"state": "lease_armed"})
 
+    def test_dispatch_calls_only_the_finalizer_intent_handler(self):
+        calls = []
+        request = {
+            "protocol_version": 1,
+            "operation": "finalizer_intent",
+            "run_id": "run-1",
+            "launcher_pid": 1234,
+        }
+
+        def finalizer_handler(item, invoker):
+            calls.append((item["operation"], item["launcher_pid"], invoker["uid"]))
+            return {
+                "finalizer_scope_unit": "agent-finalizer-run-1-" + "a" * 64 + ".scope",
+                "finalizer_intent_state": "launch_intent",
+            }
+
+        result = helper.dispatch_request(
+            json.dumps(request).encode("utf-8"),
+            protocol_module=protocol,
+            invoker={"uid": 1001, "gid": 1002, "username": "runner"},
+            prepare_handler=lambda item, invoker: self.fail("prepare handler must not run"),
+            inspect_handler=lambda item, invoker: self.fail("inspect handler must not run"),
+            finalizer_intent_handler=finalizer_handler,
+        )
+        self.assertEqual(calls, [("finalizer_intent", 1234, 1001)])
+        self.assertEqual(result["status"]["finalizer_intent_state"], "launch_intent")
+
+    def test_finalizer_public_status_requires_matching_scope_and_intent_state(self):
+        valid = {
+            "finalizer_scope_unit": "agent-finalizer-run-1-" + "a" * 64 + ".scope",
+            "finalizer_intent_state": "launch_intent",
+        }
+        self.assertEqual(helper._validate_public_status(valid), valid)
+        for invalid in (
+            dict(valid, finalizer_scope_unit="unrelated.scope"),
+            dict(valid, finalizer_intent_state="started"),
+            {"finalizer_intent_state": "launch_intent"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                helper._validate_public_status(invalid)
+
     def test_public_status_requires_boolean_prepare_reuse_marker(self):
         for value in ("false", 0, 1, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
