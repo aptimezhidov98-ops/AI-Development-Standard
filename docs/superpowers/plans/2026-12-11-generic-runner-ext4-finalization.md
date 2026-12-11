@@ -79,8 +79,9 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 ## Implementation checkpoint — 2026-12-11 (updated)
 
 - PR #27 remains Draft/open and unmerged; branch `feat/gate-e-normal-finalization`; base `main` at `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
-- Latest verified PR HEAD: `47a6200ab317b51a6a9a9936bd842b656e2acee4`.
-- Required CI run `48788603028` (#1535): **SUCCESS** on that exact HEAD. Windows finalization-lock and Linux documentation/validation jobs both completed successfully.
+- Latest PR HEAD: `d253c792fc3f49074a929810b35efb43370ca9c6`; CI for this security-fix HEAD is pending.
+- Last fully verified CI before this fix: run `48788603028` (#1535), **SUCCESS** on `47a6200ab317b51a6a9a9936bd842b656e2acee4`.
+- Security review found that an `O_EXCL` failure during duplicate launch-intent creation could unlink the pre-existing one-way intent. The exception cleanup now removes only the same inode created by the current invocation; a regression test verifies the existing file's exact bytes survive duplicate creation.
 - Fixed coordinator re-entry when no candidate exists and the durable journal is already `lease_stopped`. Regression tests simulate process death after lease stop and after each normal actor commit (snapshot, unmount, restore, cleanup), then verify that re-entry skips committed stages and resumes only the remaining stages.
 - CI success does not close Gate E: full diff/security sign-off and privileged Gate E acceptance remain outstanding.
 - Integrated the schema-v8 normal-finalization path into Generic Runner and the trusted helper protocol: durable root-owned finalizer launch intent, run-bound deterministic systemd scope, acceptance execution inside that scope, one-way FINALIZING/re-entry protection, coordinator-driven lifecycle handoff, deferred/watchdog recovery handling, and terminal evidence publication only after lifecycle completion.
