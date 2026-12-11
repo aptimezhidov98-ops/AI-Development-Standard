@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 from scripts import process_scope
 
@@ -229,14 +230,63 @@ def quiesce_finalizer_scope(
     run_id: str, run_token: str,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
     runner=subprocess.run,
+    *,
+    state_dir: Path | None = None,
+    launcher_wait_seconds: float = 30.0,
+    poll_interval_seconds: float = 0.1,
+    sleep_fn=time.sleep,
+    monotonic_fn=time.monotonic,
+    proc_root: Path = Path("/proc"),
 ) -> dict:
-    """Stop only the exact run-derived finalizer scope and prove it empty."""
+    """Stop the exact scope and prove both it and its outer launcher are gone.
+
+    When a root-owned launch-intent record exists, an absent scope is not
+    considered quiescent while the recorded launcher is still alive: it may
+    be between the durable intent and systemd scope creation. After stopping
+    the scope, wait for systemd-run's outer launcher to return before allowing
+    watchdog unmount. Timeout is fail-closed.
+    """
+    intent = None
+    if state_dir is not None:
+        from scripts import finalizer_launch_intent
+        try:
+            intent = finalizer_launch_intent.read_finalizer_launch_intent(
+                state_dir, run_id, run_token, owner_uid=0
+            )
+        except FileNotFoundError:
+            intent = None
+
+    deadline = monotonic_fn() + launcher_wait_seconds
     observed = inspect_finalizer_scope(run_id, run_token, cgroup_root, runner)
-    if observed["empty"]:
-        return {**observed, "quiesced": True}
-    unit = finalizer_scope_unit(run_id, run_token)
-    _invoke_systemctl(["--job-mode=fail", "stop", unit], runner)
-    final = inspect_finalizer_scope(run_id, run_token, cgroup_root, runner)
-    if not final["empty"] or final["active_state"] != "inactive":
+    while (
+        intent is not None
+        and observed["empty"]
+        and finalizer_launch_intent.launcher_identity_alive(
+            intent["launcher"], proc_root
+        )
+    ):
+        if monotonic_fn() >= deadline:
+            raise RuntimeError(
+                "finalizer launcher is alive but its exact scope is not observable"
+            )
+        sleep_fn(poll_interval_seconds)
+        observed = inspect_finalizer_scope(run_id, run_token, cgroup_root, runner)
+
+    if not observed["empty"]:
+        unit = finalizer_scope_unit(run_id, run_token)
+        _invoke_systemctl(["--job-mode=fail", "stop", unit], runner)
+        observed = inspect_finalizer_scope(run_id, run_token, cgroup_root, runner)
+    if not observed["empty"] or observed["active_state"] != "inactive":
         raise ValueError("finalizer scope did not become inactive and empty")
-    return {**final, "quiesced": True}
+
+    if intent is not None:
+        while finalizer_launch_intent.launcher_identity_alive(
+            intent["launcher"], proc_root
+        ):
+            if monotonic_fn() >= deadline:
+                raise RuntimeError(
+                    "finalizer scope is empty but its outer launcher has not exited"
+                )
+            sleep_fn(poll_interval_seconds)
+
+    return {**observed, "quiesced": True, "launcher_gone": True}
