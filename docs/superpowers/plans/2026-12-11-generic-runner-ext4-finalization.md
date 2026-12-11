@@ -79,8 +79,8 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 ## Implementation checkpoint — 2026-12-11 (updated)
 
 - PR #27 remains Draft/open and unmerged; branch `feat/gate-e-normal-finalization`; base `main` at `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
-- Implementation HEAD after control-documentation commits: `c04710b2e0462b99670ce24c943799282951489f`.
-- Required CI run `48773012007`: **SUCCESS** on that exact HEAD. Windows finalization-lock job and Linux documentation/validation job both completed successfully.
+- Implementation HEAD at the latest verified checkpoint: `b61cf58ca13d59fbee6545a803859f27d1580985`.
+- Required CI run `48787255456` (#1531): **SUCCESS** on that exact HEAD. Windows finalization-lock job and Linux documentation/validation job both completed successfully.
 - Integrated the schema-v8 normal-finalization path into Generic Runner and the trusted helper protocol: durable root-owned finalizer launch intent, run-bound deterministic systemd scope, acceptance execution inside that scope, one-way FINALIZING/re-entry protection, coordinator-driven lifecycle handoff, deferred/watchdog recovery handling, and terminal evidence publication only after lifecycle completion.
 - Acceptance outcome is persisted before lifecycle handoff; prepared evidence is re-hashed after acceptance to detect mutation. Ambiguous acceptance/re-entry fails closed and cannot be promoted to HARNESS_PASS.
 - PR diff at this checkpoint: 22 files. Reviewed the critical Generic Runner, trusted helper/protocol, coordinator, watchdog, finalizer scope/launch-intent, packaging and regression-test changes. This is a focused security review, not yet the final complete diff sign-off.
