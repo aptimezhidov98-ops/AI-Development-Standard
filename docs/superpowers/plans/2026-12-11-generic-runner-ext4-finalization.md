@@ -79,15 +79,16 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 ## Implementation checkpoint — 2026-12-11 (updated)
 
 - PR #27 remains Draft/open and unmerged; branch `feat/gate-e-normal-finalization`; base `main` at `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
-- Latest verified PR HEAD before this documentation sync: `b91517fd718a2d444347d1948992e778830a5a40`.
-- Required CI run `48790459419` (#1545): **SUCCESS** on that exact HEAD. Linux validation and Windows finalization-lock jobs both completed successfully.
+- Latest PR HEAD: `46b685a14e860c9c684991716fab8bba39d53dbf`; final documentation synchronization CI is pending.
+- Last fully verified CI: run `48790459419` (#1545), **SUCCESS** on `b91517fd718a2d444347d1948992e778830a5a40`.
 - Security review found that an `O_EXCL` failure during duplicate launch-intent creation could unlink the pre-existing one-way intent. The exception cleanup now removes only the same inode created by the current invocation; a regression test verifies the existing file's exact bytes survive duplicate creation.
 - Removed the 30-second caller timeout from the normal-finalization lifecycle budget: the trusted `finalize` helper request now has a separate 6-hour ceiling so large ext4 snapshot/restore operations are not killed by the short request timeout used for inspect/intent operations. Added a regression test for the exact timeout.
 - Fixed coordinator re-entry when no candidate exists and the durable journal is already `lease_stopped`. Coordinator tests simulate an interruption after lease stop and after each normal actor commit (snapshot, unmount, restore, cleanup), then verify that a subsequent call skips committed stages and resumes only the remaining stages. Abrupt process-death behavior is covered separately by the fork-based watchdog recovery suite.
+- Updated `docs/benchmark-runs/PRIVILEGED-WORKSPACE-HELPER-INSTALL.md` to reflect the actual protocol-v1 allowlist (`prepare`, `inspect`, `finalizer_intent`, `finalize`) and document the narrow run-bound finalization contract; the previous text incorrectly claimed that `finalize` was not exposed.
 - CI success does not close Gate E: full diff/security sign-off and privileged Gate E acceptance remain outstanding.
 - Integrated the schema-v8 normal-finalization path into Generic Runner and the trusted helper protocol: durable root-owned finalizer launch intent, run-bound deterministic systemd scope, acceptance execution inside that scope, one-way FINALIZING/re-entry protection, coordinator-driven lifecycle handoff, deferred/watchdog recovery handling, and terminal evidence publication only after lifecycle completion.
 - Acceptance outcome is persisted before lifecycle handoff; prepared evidence is re-hashed after acceptance to detect mutation. Ambiguous acceptance/re-entry fails closed and cannot be promoted to HARNESS_PASS.
-- PR diff at this checkpoint: 22 files. Reviewed the critical Generic Runner, trusted helper/protocol, coordinator, watchdog, finalizer scope/launch-intent, packaging and regression-test changes. This is a focused security review, not yet the final complete diff sign-off.
+- PR diff at this checkpoint: 23 files. Reviewed the critical Generic Runner, trusted helper/protocol, coordinator, watchdog, finalizer scope/launch-intent, packaging and regression-test changes. This is a focused security review, not yet the final complete diff sign-off.
 - Gate E remains **incomplete**: finish the full diff/security review and prepare the separate privileged acceptance handoff. No privileged live acceptance was dispatched, no PR merge was performed, no persistent ext4 quotas were enabled, and shipped profiles remain unchanged.
 - Next: complete the remaining diff review, prepare the privileged acceptance workflow, then stop for explicit owner authorization before dispatch. No privileged live acceptance, merge, or persistent quota change has occurred.
 
