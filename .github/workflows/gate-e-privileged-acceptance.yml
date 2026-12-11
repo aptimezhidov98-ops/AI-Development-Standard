@@ -50,6 +50,8 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_finalizer_*.py' -v
           python3 -m unittest discover -s tests -p 'test_normal_finalization_coordinator.py' -v
           python3 -m unittest discover -s tests -p 'test_generic_runner_ext4_prepare.py' -v
+          python3 -m unittest discover -s tests -p 'test_agent_benchmark_generic.py' -v
+          python3 -m unittest discover -s tests -p 'test_workspace_helper*.py' -v
 
       - name: Install the trusted helper and configure a disposable runner account
         shell: bash
