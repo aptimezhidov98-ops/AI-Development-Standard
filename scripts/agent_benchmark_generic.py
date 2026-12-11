@@ -1889,13 +1889,44 @@ def _finalize_locked(
         workspace = external_dir(args.workspace, "workspace")
         artifacts = artifacts if artifacts is not None else external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, True, root_fd=artifacts_fd)
+        run = json.loads(read_protected_text(artifacts, "run.json", root_fd=artifacts_fd))
+        if not isinstance(run, dict):
+            raise ValueError("run metadata is invalid")
+        sandbox_settings = config.get("sandbox", {})
+        ext4_enabled = (
+            type(sandbox_settings) is dict
+            and "workspace_image_bytes" in sandbox_settings
+            and "workspace_inode_limit" in sandbox_settings
+        )
+        if ext4_enabled and run.get("status") == "FINALIZING":
+            # The prior launcher may have started acceptance before it died.
+            # Never rerun it from a new process; preserve resources for watchdog
+            # recovery and make the ambiguous outcome explicit in run evidence.
+            run["status"] = "BLOCKED"
+            run["evidence_complete"] = False
+            integrity_errors = run.get("integrity_errors", [])
+            if not isinstance(integrity_errors, list):
+                integrity_errors = []
+            integrity_errors.append(
+                "finalization was re-entered after its one-way start intent; "
+                "acceptance will not be retried and watchdog recovery owns resources"
+            )
+            run["integrity_errors"] = integrity_errors
+            run["finalization_reentry_blocked"] = True
+            write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+            print(
+                "Ext4 finalization re-entry blocked; acceptance was not repeated. "
+                "Watchdog recovery must reconcile the workspace.",
+                file=sys.stderr,
+            )
+            return 2
+
         entries = set(os.listdir(artifacts_fd)) if artifacts_fd is not None else {
             path.name for path in artifacts.iterdir()
         }
         if entries != set(ARTIFACT_FILES[:6]):
             raise ValueError("unexpected or missing entries in prepared artifacts")
-        run = json.loads(read_protected_text(artifacts, "run.json", root_fd=artifacts_fd))
-        if not isinstance(run, dict) or run.get("status") != "PREPARED":
+        if run.get("status") != "PREPARED":
             raise ValueError("run metadata is invalid or not PREPARED")
         expected_prepare_seal = run.get("prepare_evidence_sha256")
         if (not isinstance(expected_prepare_seal, str)
