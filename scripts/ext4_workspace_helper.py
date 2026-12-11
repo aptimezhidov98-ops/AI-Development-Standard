@@ -1396,9 +1396,10 @@ def _transition_journal_at(
 class LifecycleSession:
     """Journal operations performed while one per-run lifecycle lock stays held."""
 
-    def __init__(self, dir_fd: int, run_id: str):
+    def __init__(self, dir_fd: int, run_id: str, state_dir: Path | None = None):
         self._dir_fd = dir_fd
         self._run_id = run_id
+        self._state_dir = Path(state_dir) if state_dir is not None else None
 
     def read(self) -> dict:
         return _read_journal_at(self._dir_fd, self._run_id)
@@ -1439,7 +1440,7 @@ def lifecycle_session(state_dir: Path, run_id: str, blocking: bool = False):
     """
     journal_path(state_dir, run_id)
     with _locked_state_dir(state_dir, run_id, blocking=blocking) as (dir_fd, _):
-        yield LifecycleSession(dir_fd, run_id)
+        yield LifecycleSession(dir_fd, run_id, state_dir)
 
 
 def resume_initial_image_creation(
