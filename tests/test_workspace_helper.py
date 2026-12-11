@@ -450,7 +450,7 @@ class WorkspaceHelperFinalizerIntentTests(unittest.TestCase):
         modules.finalizer_launch_intent.create_finalizer_launch_intent.assert_called_once_with(
             paths["state_dir"], "run-1", "a" * 64, 1234, 1001, owner_uid=0
         )
-        self.assertEqual(session.read.call_count, 2)
+        self.assertEqual(session.read.call_count, 3)
         self.assertNotIn("run_token", json.dumps(result))
 
     def test_finalizer_intent_rejects_non_ready_or_legacy_journal_before_scope_work(self):
