@@ -79,8 +79,8 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 ## Implementation checkpoint — 2026-12-11 (updated)
 
 - PR #27 remains Draft/open and unmerged; branch `feat/gate-e-normal-finalization`; base `main` at `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
-- Latest verified PR HEAD: `de669f1831ff10207276af1e37b9ae65aab8d3fa`.
-- Required CI run `48791464489` (#1553): **SUCCESS** on that exact HEAD. Linux validation and Windows finalization-lock jobs both completed successfully.
+- Latest verified PR HEAD before this documentation sync: `75f8f9c18132c61dd9096612faf79cd506679a60`.
+- Required CI run `48791722641` (#1555): **SUCCESS** on that exact HEAD. Linux validation and Windows finalization-lock jobs both completed successfully.
 - Security review found that an `O_EXCL` failure during duplicate launch-intent creation could unlink the pre-existing one-way intent. The exception cleanup now removes only the same inode created by the current invocation; a regression test verifies the existing file's exact bytes survive duplicate creation.
 - Removed the 30-second caller timeout from the normal-finalization lifecycle budget: the trusted `finalize` helper request now has a separate 6-hour ceiling so large ext4 snapshot/restore operations are not killed by the short request timeout used for inspect/intent operations. Added a regression test for the exact timeout.
 - Hardened watchdog quiescence of the untrusted finalizer scope: send `SIGKILL` to all processes in the exact run-bound scope before stopping the unit, then independently verify empty/inactive state. The regression test asserts the exact-scope `kill` precedes `stop`.
