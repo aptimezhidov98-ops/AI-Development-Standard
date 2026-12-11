@@ -36,6 +36,9 @@ _EXT4_HELPER_COMMAND = [
     "/usr/libexec/ai-development-standard/workspace_helper.py",
 ]
 _EXT4_HELPER_TIMEOUT_SECONDS = 30
+# Finalization may snapshot/restore a large ext4 image; never kill the trusted
+# lifecycle coordinator after the short request timeout used by inspect/intent.
+_EXT4_FINALIZE_HELPER_TIMEOUT_SECONDS = 6 * 60 * 60
 _EXT4_MAX_REQUEST_BYTES = 8 * 1024
 _EXT4_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
 ARTIFACT_FILES = (
@@ -283,7 +286,11 @@ def _invoke_workspace_helper(request: dict) -> dict:
             capture_output=True,
             check=False,
             shell=False,
-            timeout=_EXT4_HELPER_TIMEOUT_SECONDS,
+            timeout=(
+                _EXT4_FINALIZE_HELPER_TIMEOUT_SECONDS
+                if operation == "finalize"
+                else _EXT4_HELPER_TIMEOUT_SECONDS
+            ),
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise RuntimeError("installed workspace helper invocation failed") from error
