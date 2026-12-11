@@ -240,6 +240,8 @@ def _invoke_workspace_helper(request: dict) -> dict:
     expected_fields = (
         {"protocol_version", "operation", "run_id"}
         if operation == "inspect"
+        else {"protocol_version", "operation", "run_id", "launcher_pid"}
+        if operation == "finalizer_intent"
         else {
             "protocol_version", "operation", "run_id",
             "workspace_image_bytes", "workspace_inode_limit",
@@ -252,6 +254,9 @@ def _invoke_workspace_helper(request: dict) -> dict:
     run_id = request.get("run_id")
     if type(run_id) is not str or _EXT4_RUN_ID.fullmatch(run_id) is None:
         raise ValueError("workspace helper run ID is invalid")
+    if operation == "finalizer_intent":
+        if type(request["launcher_pid"]) is not int or request["launcher_pid"] <= 1:
+            raise ValueError("workspace helper launcher PID is invalid")
     if operation == "prepare":
         image_bytes = request["workspace_image_bytes"]
         inode_limit = request["workspace_inode_limit"]
@@ -606,6 +611,46 @@ def _inspect_ext4_workspace(workspace: Path, expected_status: dict) -> dict:
     if _ext4_status_identity(expected_status) != _ext4_status_identity(inspected):
         raise ValueError("ext4 workspace identity changed after preparation")
     return inspected
+
+
+def _request_finalizer_scope_intent(workspace: Path) -> str:
+    """Ask the trusted helper to persist and return this run's exact scope identity."""
+    if (
+        not isinstance(workspace, Path)
+        or not workspace.is_absolute()
+        or workspace.parent != _EXT4_WORKSPACE_ROOT
+        or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+    ):
+        raise ValueError("finalizer workspace path is not a canonical ext4 run path")
+    run_id = workspace.name
+    response = _invoke_workspace_helper({
+        "protocol_version": 1,
+        "operation": "finalizer_intent",
+        "run_id": run_id,
+        "launcher_pid": os.getpid(),
+    })
+    if (
+        type(response) is not dict
+        or set(response) != {"protocol_version", "ok", "operation", "run_id", "status"}
+        or response.get("protocol_version") != 1
+        or response.get("ok") is not True
+        or response.get("operation") != "finalizer_intent"
+        or response.get("run_id") != run_id
+        or type(response.get("status")) is not dict
+    ):
+        raise ValueError("finalizer launch-intent helper response envelope is invalid")
+    status = response["status"]
+    if (
+        set(status) != {"finalizer_scope_unit", "finalizer_intent_state"}
+        or status.get("finalizer_intent_state") != "launch_intent"
+        or type(status.get("finalizer_scope_unit")) is not str
+        or re.fullmatch(
+            re.escape("agent-finalizer-" + run_id + "-") + r"[0-9a-f]{64}\\.scope",
+            status["finalizer_scope_unit"],
+        ) is None
+    ):
+        raise ValueError("finalizer launch-intent helper returned an invalid scope identity")
+    return status["finalizer_scope_unit"]
 
 
 def load_config(path: Path) -> tuple[dict, Path, str]:
