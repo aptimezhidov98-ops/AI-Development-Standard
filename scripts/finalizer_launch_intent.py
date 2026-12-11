@@ -9,6 +9,8 @@ from pathlib import Path
 import re
 import stat
 
+from scripts import finalizer_process_scope
+
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
 _TOKEN = re.compile(r"^[0-9a-f]{64}$")
@@ -120,7 +122,7 @@ def create_finalizer_launch_intent(
         "launcher": launcher,
         "state": "launch_intent",
     }
-    payload = (json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\\n").encode("ascii")
+    payload = (json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode("ascii")
     if len(payload) > _MAX_RECORD_BYTES:
         raise ValueError("finalizer launch intent exceeds the record size limit")
 
@@ -194,9 +196,7 @@ def read_finalizer_launch_intent(
             "schema_version": 1,
             "run_id": run_id,
             "token_sha256": hashlib.sha256(run_token.encode("ascii")).hexdigest(),
-            "scope_unit": __import__(
-                "scripts.finalizer_process_scope", fromlist=["finalizer_scope_unit"]
-            ).finalizer_scope_unit(run_id, run_token),
+            "scope_unit": finalizer_process_scope.finalizer_scope_unit(run_id, run_token),
             "state": "launch_intent",
         }
         if (
