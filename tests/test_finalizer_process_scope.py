@@ -1,6 +1,7 @@
 """Tests for the run-derived, separate Generic Runner finalizer scope."""
 
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,6 +76,34 @@ class FinalizerScopeIdentityTests(unittest.TestCase):
             finalizer.finalizer_scope_control_group(run_id, token),
             "/system.slice/" + unit,
         )
+
+    def test_worker_scope_membership_requires_exact_run_bound_cgroup(self):
+        unit = finalizer.finalizer_scope_unit("run-1", "a" * 64)
+        with tempfile.TemporaryDirectory() as temporary:
+            membership = Path(temporary) / "cgroup"
+            membership.write_text("0::/system.slice/" + unit + "\\n", encoding="ascii")
+            with mock.patch.object(
+                finalizer.process_scope,
+                "inspect_cgroup_v2_scope",
+                return_value={"populated": True, "empty": False},
+            ) as inspect:
+                result = finalizer.assert_finalizer_worker_scope(
+                    "run-1", unit, proc_cgroup_path=membership
+                )
+        self.assertTrue(result["populated"])
+        inspect.assert_called_once_with(
+            "/system.slice/" + unit, unit, Path("/sys/fs/cgroup"), allow_missing=False
+        )
+
+    def test_worker_scope_membership_rejects_other_run_or_cgroup(self):
+        unit = finalizer.finalizer_scope_unit("run-1", "a" * 64)
+        with tempfile.TemporaryDirectory() as temporary:
+            membership = Path(temporary) / "cgroup"
+            membership.write_text("0::/system.slice/unrelated.scope\\n", encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "exact systemd scope"):
+                finalizer.assert_finalizer_worker_scope(
+                    "run-1", unit, proc_cgroup_path=membership
+                )
 
     def test_identity_rejects_invalid_run_ids_and_tokens(self):
         for run_id, token in (
