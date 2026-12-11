@@ -79,8 +79,8 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 ## Implementation checkpoint — 2026-12-11 (updated)
 
 - PR #27 remains Draft/open and unmerged; branch `feat/gate-e-normal-finalization`; base `main` at `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
-- Latest PR HEAD: `72a58f0d45882465f480d7ec878d3be7d8d22090`; CI for the extended finalization-timeout change is pending.
-- Last fully verified CI before this change: run `48789634802` (#1541), **SUCCESS** on `5bd2980a5e69b7607c8f3e7e8d309e33d5611b1a`.
+- Latest verified PR HEAD: `c619110b87b520176fa1a31458727dce98a5ed4`.
+- Required CI run `48790230598` (#1544): **SUCCESS** on that exact HEAD. Linux validation and Windows finalization-lock jobs both completed successfully.
 - Security review found that an `O_EXCL` failure during duplicate launch-intent creation could unlink the pre-existing one-way intent. The exception cleanup now removes only the same inode created by the current invocation; a regression test verifies the existing file's exact bytes survive duplicate creation.
 - Removed the 30-second caller timeout from the normal-finalization lifecycle budget: the trusted `finalize` helper request now has a separate 6-hour ceiling so large ext4 snapshot/restore operations are not killed by the short request timeout used for inspect/intent operations. Added a regression test for the exact timeout.
 - Fixed coordinator re-entry when no candidate exists and the durable journal is already `lease_stopped`. Regression tests simulate process death after lease stop and after each normal actor commit (snapshot, unmount, restore, cleanup), then verify that re-entry skips committed stages and resumes only the remaining stages.
