@@ -46,18 +46,18 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 - Cover exact actor order, state verification after each actor, no-progress/wrong-state responses, unknown states, and watchdog takeover.
 - Add process-death/re-entry tests around every coordinator hand-off. Reuse existing actor-level process-crash suites.
 - Add explicit tests proving acceptance intent prevents a second acceptance launch after a crash, including the ambiguous-result case.
-- Add tests for a deterministic final-acceptance scope distinct from the candidate-agent scope, bound to the exact run identity and visible to watchdog/re-entry. Reject unrelated, reused, missing, or ambiguous scopes.
+- Add schema-v9 validation/transition tests while retaining v5-v8 fixtures. Test a deterministic finalizer scope distinct from the candidate-agent scope, bound to the exact run identity and visible to watchdog/re-entry. Reject unrelated, reused, missing, or ambiguous scopes.
 - Add protocol and dispatcher tests for each new allowlisted operation, exact request fields, redacted response fields, and fail-closed unsupported operations.
 
 ### E2 — Trusted helper lifecycle API
-- Extend the strict helper protocol and dispatcher with only the minimum lifecycle operations needed by Generic Runner.
+- Extend schema-v8 to v9 without rewriting historical journals; update every affected validator/actor contract and preserve v5-v8 compatibility. Extend the strict helper protocol and dispatcher with only the minimum lifecycle operations needed by Generic Runner.
 - Load only the required modules from the already verified root-owned installation tree.
 - Extend the Debian package's trusted module allowlist and packaging tests for any new root-owned module.
 - Keep the existing fixed sudo command; do not broaden sudoers to arbitrary executables or arguments.
 
 ### E3 — Normal finalization coordinator
 - Implement a dedicated normal-finalization coordinator over the existing schema-v8 journal and actors.
-- Reconcile the candidate-agent scope and the separate final-acceptance scope independently. Persist acceptance-scope intent before launch; watchdog expiry must quiesce the exact acceptance scope before it can unmount. Do not treat candidate-scope emptiness as proof that runner-owned acceptance subprocesses have stopped.
+- Reconcile the candidate-agent scope and the separate final-acceptance scope independently. Persist finalizer launch intent before starting acceptance; watchdog expiry must quiesce the exact finalizer scope before it can unmount. Do not treat candidate-scope emptiness as proof that runner-owned acceptance subprocesses have stopped. The runner's scope-launch adapter must execute acceptance only as the invoking unprivileged user; any additional authorization must be a narrowly anchored rule for the fixed adapter, never a general command allowance.
 - Stop the watchdog timer only through the existing race-aware external-recovery operation. If the service is active, return a bounded deferred result with no lifecycle lock held; retry from a fresh journal read.
 - Detect watchdog takeover and hand off to the existing recovery orchestrator.
 - Resume only from supported durable states. Unknown or contradictory states remain blocked and preserve resources.
