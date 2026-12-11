@@ -1884,6 +1884,7 @@ def _finalize_ext4_locked(
         ),
         run_name=pending_name,
         pending=True,
+        root_fd=artifacts_fd,
     )
     if verification != 0:
         print("Terminal evidence verification failed; run.json remains FINALIZING.", file=sys.stderr)
@@ -2090,6 +2091,7 @@ def verify(
     *,
     run_name: str = "run.json",
     pending: bool = False,
+    root_fd: int | None = None,
 ) -> int:
     """Verify terminal evidence, optionally before atomically publishing run.json."""
     if pending and run_name != ".run.json.pending":
@@ -2106,7 +2108,11 @@ def verify(
             and nofollow
             and directory
         )
-        if supports_dir_fd:
+        if root_fd is not None:
+            if not stat.S_ISDIR(os.fstat(root_fd).st_mode):
+                raise ValueError("pinned artifacts descriptor is not a directory")
+            artifacts_fd = os.dup(root_fd)
+        elif supports_dir_fd:
             flags = os.O_RDONLY | directory | nofollow | getattr(os, "O_CLOEXEC", 0)
             try:
                 artifacts_fd = os.open(artifacts, flags)
