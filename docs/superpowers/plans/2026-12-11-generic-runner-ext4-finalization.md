@@ -76,6 +76,14 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 - Prepare (but do not dispatch) privileged live acceptance. Stop before any new privileged live run until the owner gives separate explicit authorization.
 - Do not merge the PR or enable quotas without separate authorization.
 
+## Implementation checkpoint — 2026-12-11
+
+- Current implementation HEAD at this checkpoint: `7d340768d0f088705bb4d5a782b088b9fb17bbfc`.
+- PR validation run `48764057984`: SUCCESS on that exact HEAD.
+- Linux validation: 770 unit tests passed; Windows finalization-lock validation: 5 tests passed.
+- Added deterministic finalizer scope identity/inspection/quiescence, root-owned token-bound launch intent, strict helper protocol/dispatcher support, and watchdog/recovery deferral until the launcher is safe to proceed.
+- These are preparatory E1/E2 components only. Generic Runner does not yet launch acceptance in the derived scope, and the normal finalization coordinator plus evidence commit ordering are not yet integrated. Gate E is therefore incomplete.
+
 ## Gate E completion contract
 
 Gate E is complete only when the normal finalization path is integrated end-to-end, focused and process-crash/re-entry tests pass, full CI is green on the exact PR HEAD, the full diff is reviewed, and `HARNESS_PASS` is demonstrably unreachable before durable `complete` plus final evidence publication. Preparing a privileged workflow is not the same as running it. Gate F remains separate.
