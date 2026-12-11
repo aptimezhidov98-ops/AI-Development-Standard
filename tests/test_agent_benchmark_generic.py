@@ -1695,6 +1695,55 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
 
 class DeterministicFinalizerScopeLaunchTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "systemd scope command is Linux-only")
+    def test_run_command_reuses_inherited_finalizer_scope_without_nested_scope(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / "run-123"
+            workspace.mkdir()
+            unit = "agent-finalizer-run-123-" + "a" * 64 + ".scope"
+            config = {
+                "command": [sys.executable, "-c", "print('accepted')"],
+                "timeout_seconds": 10,
+                "sandbox": {"mode": "required", "cgroup_mode": "required"},
+            }
+
+            class FakeProcess:
+                def __init__(self):
+                    read_fd, write_fd = os.pipe()
+                    os.close(write_fd)
+                    self.stdout = os.fdopen(read_fd, "rb")
+                    self.returncode = 0
+                    self.pid = os.getpid()
+
+                def poll(self):
+                    return 0
+
+                def wait(self):
+                    return self.returncode
+
+            with (
+                mock.patch("scripts.agent_benchmark_generic._EXT4_WORKSPACE_ROOT", root),
+                mock.patch("scripts.agent_benchmark_generic.shutil.which",
+                           side_effect=lambda name: "/usr/bin/bwrap" if name == "bwrap" else None),
+                mock.patch("scripts.finalizer_process_scope.assert_finalizer_worker_scope",
+                           return_value={"populated": True}) as membership,
+                mock.patch("scripts.agent_benchmark_generic.subprocess.Popen",
+                           return_value=FakeProcess()) as popen,
+                mock.patch("scripts.agent_benchmark_generic.subprocess.run") as subprocess_run,
+            ):
+                result = run_command(
+                    config, workspace, inherited_systemd_scope_unit=unit
+                )
+
+            self.assertEqual(result.returncode, 0)
+            membership.assert_called_once_with("run-123", unit)
+            command = popen.call_args.args[0]
+            self.assertEqual(command[:3], [sys.executable, "-S", "-c"])
+            self.assertIn("membership == '/system.slice/' + expected_scope", command[3])
+            self.assertIn(unit, command)
+            self.assertNotIn("systemd-run", command)
+            subprocess_run.assert_not_called()
+
     def test_run_command_uses_helper_derived_scope_and_exact_guard(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
