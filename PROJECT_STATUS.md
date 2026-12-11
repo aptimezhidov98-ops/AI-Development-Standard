@@ -8,8 +8,8 @@
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
 - PR #27: Draft/open, не merged; ветка `feat/gate-e-normal-finalization`.
-- Последний проверенный PR HEAD: `4d6228e1d1eeb0a1165322ddf85ba4de1fca6d1b`.
-- Required CI run `48793148189` (#1565): **SUCCESS** на том же точном HEAD; Linux validation и Windows finalization-lock jobs завершились успешно.
+- Последний проверенный PR HEAD: `2063b9f4ac773f0e936d5ffc301ff416c5f46e55`.
+- Required CI run `48793388879` (#1567): **SUCCESS** на том же точном HEAD; Linux validation и Windows finalization-lock jobs завершились успешно.
 - Security review выявил и исправил ошибку rollback: при `O_EXCL`-отказе повторное создание launch intent могло удалить уже существовавший one-way intent. Теперь удаляется только inode, созданный текущим вызовом; duplicate-create regression test проверяет сохранность точных байтов существующего файла.
 - Устранён 30-секундный предел для trusted `finalize` helper request: snapshot/restore большого ext4 image может занимать существенно дольше коротких `inspect`/intent операций. Для lifecycle handoff задан отдельный 6-часовой timeout; добавлен regression test, проверяющий точный предел.
 - Watchdog при остановке недоверенного finalizer scope сначала посылает `SIGKILL` всем процессам только в точном run-bound scope, затем останавливает unit и независимо подтверждает пустое состояние; тест фиксирует порядок `kill` → `stop`.
