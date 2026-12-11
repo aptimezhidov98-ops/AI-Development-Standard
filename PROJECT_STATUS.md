@@ -8,9 +8,10 @@
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
 - PR #27: Draft/open, не merged; ветка `feat/gate-e-normal-finalization`.
-- Последний проверенный implementation HEAD: `301a4e874591f8992ab01489340cc6ea53b71313`.
-- Required CI run `48788132818` (#1533): **SUCCESS** на том же HEAD; Linux documentation/validation и Windows finalization-lock jobs завершились успешно.
-- В coordinator исправлен re-entry после durable `lease_stopped` при отсутствии candidate; добавлен regression test, имитирующий process death сразу после перехода. Повторный запуск теперь продолжает snapshot/unmount/restore/cleanup, не отклоняя допустимое состояние.
+- Последний проверенный PR HEAD: `47a6200ab317b51a6a9a9936bd842b656e2acee4`.
+- Required CI run `48788603028` (#1535): **SUCCESS** на том же точном HEAD; Linux documentation/validation и Windows finalization-lock jobs завершились успешно.
+- В coordinator исправлен re-entry после durable `lease_stopped` при отсутствии candidate. Regression tests моделируют process death после lease stop и после каждого normal actor commit (snapshot, unmount, restore, cleanup); повторный запуск проверяет пропуск уже зафиксированных стадий и продолжение оставшихся.
+- Обычный CI зелёный, но полный diff/security sign-off и privileged Gate E acceptance ещё не завершены; Gate E остаётся незакрытым.
 - PR содержит 22 изменённых файла: Generic Runner, trusted helper/protocol, finalizer scope/launch intent, normal finalization coordinator, watchdog/recovery, packaging и regression tests.
 - Generic Runner ext4 finalization интегрирован с root-owned helper и state-driven coordinator. Acceptance выполняется в детерминированном run-bound scope; FINALIZING и launch intent предотвращают повторный запуск; неоднозначный результат блокирует HARNESS_PASS; prepared evidence перепроверяется после acceptance; terminal evidence допускается только после подтверждённого lifecycle complete.
 - Проведён focused security review ключевых путей Generic Runner, helper/protocol, coordinator, watchdog и finalizer scope/launch-intent. Полный diff sign-off и privileged acceptance handoff ещё не завершены; Gate E пока **не объявляется завершённым**.
