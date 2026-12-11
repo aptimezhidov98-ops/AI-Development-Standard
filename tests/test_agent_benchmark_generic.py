@@ -147,7 +147,7 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             mock.patch("scripts.agent_benchmark_generic.os.getgid", return_value=1001),
         ):
             with self.assertRaisesRegex(
-                ValueError, r"mismatch: mode \\(actual=0o0750, expected=0o755\\)"
+                ValueError, r"mismatch: mode \(actual=0o0750, expected=0o755\)"
             ):
                 _derive_ext4_workspace_root_identity(
                     workspace, {"major": 7, "minor": 42}, workspace_status
