@@ -1693,6 +1693,119 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
         self.assertEqual(finalized.returncode, 1)
 
 
+    def _make_ext4_prepared_run_for_finalization_test(self):
+        from scripts import agent_benchmark_generic as runner
+
+        self.prepare()
+        config = json.loads(self.config.read_text(encoding="utf-8"))
+        config["sandbox"] = {
+            "mode": "required",
+            "cgroup_mode": "required",
+            "workspace_image_bytes": 16 * 1024 * 1024,
+            "workspace_inode_limit": 128,
+        }
+        self.config.write_text(json.dumps(config), encoding="utf-8")
+        shutil.copy2(self.config, self.artifacts / "config.json")
+
+        run_path = self.artifacts / "run.json"
+        run = json.loads(run_path.read_text(encoding="utf-8"))
+        run["config_sha256"] = hashlib.sha256(self.config.read_bytes()).hexdigest()
+        run["workspace_ext4"] = {
+            "journal_schema_version": 8,
+            "run_id": self.workspace.name,
+            "state": "lease_armed",
+            "journal_revision": 1,
+        }
+        run["prepare_evidence_sha256"] = runner.prepared_evidence_hash(
+            self.artifacts, runner.run_identity(run)
+        )
+        run_path.write_text(json.dumps(run), encoding="utf-8")
+        args = type("Args", (), {
+            "config": self.config,
+            "workspace": self.workspace,
+            "artifacts": self.artifacts,
+        })()
+        return runner, args
+
+    def test_ext4_finalize_runs_acceptance_in_recorded_scope_before_resource_handoff(self):
+        from scripts import agent_benchmark_generic as runner
+
+        runner, args = self._make_ext4_prepared_run_for_finalization_test()
+        scope = "agent-finalizer-run-123-" + "a" * 64 + ".scope"
+        completed = {
+            "state": "complete",
+            "journal_revision": 9,
+            "finalization_complete": True,
+            "deferred": False,
+            "recovery_handoff": False,
+            "service_active": False,
+        }
+        events = []
+
+        def intent(_workspace):
+            events.append("intent")
+            return scope
+
+        def acceptance(config, workspace, **kwargs):
+            events.append("acceptance")
+            self.assertEqual(kwargs.get("systemd_scope_unit"), scope)
+            return subprocess.CompletedProcess([], 0, stdout="acceptance output\\n")
+
+        def lifecycle(_workspace):
+            events.append("lifecycle")
+            current = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(current["status"], "FINALIZING")
+            return completed
+
+        with (
+            mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 7, "inode": 10}),
+            mock.patch.object(runner, "_inspect_ext4_workspace", return_value={}),
+            mock.patch.object(runner, "_request_finalizer_scope_intent", side_effect=intent),
+            mock.patch.object(runner, "run_command", side_effect=acceptance),
+            mock.patch.object(runner, "_request_normal_finalization", side_effect=lifecycle),
+            mock.patch.object(runner, "final_status_errors", return_value=[]),
+        ):
+            result = runner._finalize_locked(args, self.artifacts)
+
+        self.assertEqual(result, 0)
+        self.assertEqual(events, ["intent", "acceptance", "lifecycle"])
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "HARNESS_PASS")
+        self.assertEqual(run["workspace_ext4_finalization"], completed)
+        self.assertEqual(runner.verify(type("VerifyArgs", (), {
+            "artifacts": self.artifacts,
+            "expected_manifest_sha256": None,
+        })()), 0)
+
+    def test_ext4_finalize_never_publishes_pass_when_resource_handoff_is_deferred(self):
+        from scripts import agent_benchmark_generic as runner
+
+        runner, args = self._make_ext4_prepared_run_for_finalization_test()
+        deferred = {
+            "state": "lease_stop_intent",
+            "journal_revision": 8,
+            "finalization_complete": False,
+            "deferred": True,
+            "recovery_handoff": False,
+            "service_active": True,
+        }
+        with (
+            mock.patch.object(runner, "_verify_ext4_workspace_path", return_value={"device": 7, "inode": 10}),
+            mock.patch.object(runner, "_inspect_ext4_workspace", return_value={}),
+            mock.patch.object(runner, "_request_finalizer_scope_intent", return_value="agent-finalizer-run-123-" + "a" * 64 + ".scope"),
+            mock.patch.object(runner, "run_command", return_value=subprocess.CompletedProcess([], 0, stdout="acceptance output\\n")),
+            mock.patch.object(runner, "_request_normal_finalization", return_value=deferred),
+            mock.patch.object(runner, "final_status_errors", return_value=[]),
+        ):
+            result = runner._finalize_locked(args, self.artifacts)
+
+        self.assertEqual(result, 2)
+        run = json.loads((self.artifacts / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["status"], "FINALIZING")
+        self.assertNotEqual(run["status"], "HARNESS_PASS")
+        self.assertFalse((self.artifacts / "evidence-manifest.json").exists())
+
+
 class DeterministicFinalizerScopeLaunchTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "systemd scope command is Linux-only")
     def test_run_command_reuses_inherited_finalizer_scope_without_nested_scope(self):
