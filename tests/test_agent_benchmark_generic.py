@@ -1693,5 +1693,72 @@ _unittest.defaultTestLoader.suiteClass = _ForgedSuite
         self.assertEqual(finalized.returncode, 1)
 
 
+class DeterministicFinalizerScopeLaunchTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "systemd scope command is Linux-only")
+    def test_run_command_uses_helper_derived_scope_and_exact_guard(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            workspace = root / "run-123"
+            workspace.mkdir()
+            unit = "agent-finalizer-run-123-" + "a" * 64 + ".scope"
+            description = (
+                "AI Development Standard finalizer run_id=run-123 "
+                + "identity_sha256=" + "a" * 64
+            )
+            config = {
+                "command": [sys.executable, "-c", "print('accepted')"],
+                "timeout_seconds": 10,
+                "sandbox": {"mode": "required", "cgroup_mode": "required"},
+            }
+
+            class FakeProcess:
+                def __init__(self):
+                    read_fd, write_fd = os.pipe()
+                    os.close(write_fd)
+                    self.stdout = os.fdopen(read_fd, "rb")
+                    self.returncode = 0
+                    self.pid = os.getpid()
+
+                def poll(self):
+                    return 0
+
+            def which(name):
+                if os.path.isabs(name) and os.path.exists(name):
+                    return name
+                return {
+                    "bwrap": "/usr/bin/bwrap",
+                    "sudo": "/usr/bin/sudo",
+                    "systemd-run": "/usr/bin/systemd-run",
+                    "runuser": "/usr/sbin/runuser",
+                    "systemctl": "/usr/bin/systemctl",
+                }.get(name)
+
+            def cleanup_run(command, **kwargs):
+                if "show" in command:
+                    return subprocess.CompletedProcess(command, 1, stdout="", stderr="Unit not found")
+                return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+            with (
+                mock.patch("scripts.agent_benchmark_generic._EXT4_WORKSPACE_ROOT", root),
+                mock.patch("scripts.agent_benchmark_generic.shutil.which", side_effect=which),
+                mock.patch("scripts.agent_benchmark_generic.subprocess.Popen", return_value=FakeProcess()) as popen,
+                mock.patch("scripts.agent_benchmark_generic.subprocess.run", side_effect=cleanup_run),
+            ):
+                result = run_command(
+                    config, workspace, systemd_scope_unit=unit
+                )
+
+            self.assertEqual(result.returncode, 0)
+            command = popen.call_args.args[0]
+            self.assertEqual(command[command.index("--unit") + 1], unit)
+            self.assertEqual(command[command.index("--description") + 1], description)
+            self.assertIn("KillMode=control-group", command)
+            self.assertIn("SendSIGKILL=yes", command)
+            self.assertIn("Delegate=no", command)
+            guard = command[command.index("-c") + 1]
+            self.assertIn("membership == '/system.slice/' + expected_scope", guard)
+            self.assertIn(unit, command)
+
+
 if __name__ == "__main__":
     unittest.main()
