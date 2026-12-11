@@ -173,12 +173,19 @@ for name, module in tuple(sys.modules.items()):
 print(f"PASS: imported {len(modules)} trusted modules from {library_root}")
 """
             modules = sorted(name[:-3] for name in EXPECTED_TRUSTED_MODULES if name.endswith(".py") and name != "__init__.py")
-            subprocess.run(
-                [sys.executable, "-I", "-B", "-c", import_script, str(library_root), *modules],
-                check=True,
-                text=True,
-                capture_output=True,
-            )
+            try:
+                subprocess.run(
+                    [sys.executable, "-I", "-B", "-c", import_script, str(library_root), *modules],
+                    check=True,
+                    text=True,
+                    capture_output=True,
+                )
+            except subprocess.CalledProcessError as error:
+                self.fail(
+                    "trusted package import failed: "
+                    + (error.stdout or "")
+                    + (error.stderr or "")
+                )
 
     def test_all_package_payload_entries_are_root_owned(self):
         payload = [
