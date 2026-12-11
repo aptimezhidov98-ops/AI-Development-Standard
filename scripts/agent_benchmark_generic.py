@@ -1689,6 +1689,196 @@ def finalize(args: argparse.Namespace) -> int:
         return 2
 
 
+def _finalize_ext4_locked(
+    config: dict,
+    fixture: Path,
+    workspace: Path,
+    artifacts: Path,
+    run: dict,
+    before: dict,
+    before_final: dict,
+    errors: list[str],
+    artifacts_fd: int | None,
+) -> int:
+    """Finalize ext4 only after its trusted lifecycle reaches durable complete."""
+    ext4_status = run.get("workspace_ext4")
+    if (
+        type(ext4_status) is not dict
+        or ext4_status.get("journal_schema_version") != 8
+        or ext4_status.get("run_id") != workspace.name
+        or ext4_status.get("state") != "lease_armed"
+    ):
+        raise ValueError("prepared run has no exact ready schema-v8 ext4 workspace identity")
+
+    _verify_ext4_workspace_path(workspace, ext4_status)
+    _inspect_ext4_workspace(workspace, ext4_status)
+    changed_before = [
+        name for name in sorted(set(before["files"]) | set(before_final["files"]))
+        if before["files"].get(name) != before_final["files"].get(name)
+    ]
+    errors.extend(changed_before)
+
+    # FINALIZING is a one-way barrier: a retry must never infer that acceptance
+    # did not start merely because its result is absent.
+    run["status"] = "FINALIZING"
+    run["finalization_started_at_ns"] = time.time_ns()
+    run["acceptance_started"] = False
+    write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+
+    scope_unit = _request_finalizer_scope_intent(workspace)
+    run["finalizer_scope_unit"] = scope_unit
+
+    if changed_before:
+        after = before_final
+        final = {
+            "exit_code": None,
+            "skipped": True,
+            "reason": "protected files changed before acceptance",
+            "timed_out": False,
+        }
+        final_output = "Acceptance command skipped: protected files changed before acceptance.\n"
+    else:
+        # Persist the acceptance-start intent before running candidate code.
+        run["acceptance_started"] = True
+        run["acceptance_started_at_ns"] = time.time_ns()
+        write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+        try:
+            result = run_command(config, workspace, systemd_scope_unit=scope_unit)
+            final_output = result.stdout
+            final = {
+                "exit_code": result.returncode,
+                "skipped": False,
+                "timed_out": getattr(result, "timed_out", False),
+            }
+            acceptance_errors = (
+                final_status_errors(config, final_output)
+                if not final["timed_out"]
+                else ["final acceptance command timed out"]
+            )
+            if acceptance_errors:
+                final["acceptance_errors"] = acceptance_errors
+        except (OSError, RuntimeError, subprocess.SubprocessError, subprocess.TimeoutExpired) as acceptance_error:
+            # The worker may have started before the parent observed the error.
+            # Preserve ambiguity; never retry acceptance or claim success.
+            final_output = "Acceptance outcome is ambiguous: " + str(acceptance_error) + "\n"
+            final = {
+                "exit_code": None,
+                "skipped": True,
+                "timed_out": False,
+                "acceptance_errors": ["acceptance outcome is ambiguous; acceptance will not be retried"],
+            }
+            errors.append("acceptance outcome is ambiguous; resource recovery only")
+
+        _verify_ext4_workspace_path(workspace, ext4_status)
+        _inspect_ext4_workspace(workspace, ext4_status)
+        try:
+            after = manifest(workspace, config["protected_files"])
+            post_run_changes = [
+                name for name in sorted(set(before["files"]) | set(after["files"]))
+                if before["files"].get(name) != after["files"].get(name)
+            ]
+            if post_run_changes:
+                errors.extend(post_run_changes)
+                final["integrity_error"] = "Acceptance command modified protected files"
+        except (OSError, ValueError) as integrity_error:
+            after = before_final
+            errors.append("post-acceptance integrity check failed: " + str(integrity_error))
+            final["integrity_error"] = str(integrity_error)
+
+    write_json(artifacts / "manifest-after.json", after, directory_fd=artifacts_fd)
+    atomic_write(artifacts / "final.stdout.txt", final_output, directory_fd=artifacts_fd)
+    write_json(artifacts / "final.json", final, directory_fd=artifacts_fd)
+    run["acceptance_result_sha256"] = hashlib.sha256(
+        (
+            hash_protected_file(artifacts, "final.json", root_fd=artifacts_fd)
+            + hash_protected_file(artifacts, "final.stdout.txt", root_fd=artifacts_fd)
+            + hash_protected_file(artifacts, "manifest-after.json", root_fd=artifacts_fd)
+        ).encode("ascii")
+    ).hexdigest()
+    run["final_exit_code"] = final["exit_code"]
+    run["tests_skipped"] = final["skipped"]
+    run["integrity_errors"] = list(errors)
+    write_json(artifacts / "run.json", run, directory_fd=artifacts_fd)
+
+    # The helper verifies the root-owned launch intent, empty finalizer scope,
+    # launcher identity, journal and each lifecycle stage independently.
+    lifecycle = _request_normal_finalization(workspace)
+    if lifecycle.get("deferred") or lifecycle.get("recovery_handoff"):
+        print("Ext4 finalization deferred; run remains FINALIZING and cannot pass.", file=sys.stderr)
+        return 2
+    if lifecycle.get("finalization_complete") is not True or lifecycle.get("state") != "complete":
+        raise RuntimeError("trusted ext4 finalization did not confirm durable complete")
+
+    # The restore actor must publish the exact snapshotted workspace before
+    # evidence is committed. Recheck protected content after publication.
+    restored = manifest(workspace, config["protected_files"])
+    restore_changes = [
+        name for name in sorted(set(after["files"]) | set(restored["files"]))
+        if after["files"].get(name) != restored["files"].get(name)
+    ]
+    if restore_changes:
+        errors.extend(
+            "restored workspace differs from acceptance snapshot: " + name
+            for name in restore_changes
+        )
+
+    changed = make_diff(fixture, workspace, artifacts / "result.diff", output_dir_fd=artifacts_fd)
+    run.update({
+        "changed_files": changed,
+        "integrity_errors": errors,
+        "workspace_ext4_finalization": lifecycle,
+        "final_exit_code": final["exit_code"],
+        "tests_skipped": final["skipped"],
+        "evidence_complete": True,
+    })
+    if errors:
+        run["status"] = "BLOCKED"
+    elif (
+        final["exit_code"] == 0
+        and not final["skipped"]
+        and not final.get("timed_out")
+        and not final.get("acceptance_errors")
+    ):
+        run["status"] = "HARNESS_PASS"
+    else:
+        run["status"] = "FAIL"
+
+    pending_name = ".run.json.pending"
+    pending_path = artifacts / pending_name
+    if artifacts_fd is None and pending_path.exists():
+        raise ValueError("pending terminal run record already exists")
+    write_json(pending_path, run, directory_fd=artifacts_fd)
+    hashes = {
+        name: hash_protected_file(artifacts, name, root_fd=artifacts_fd)
+        for name in ARTIFACT_FILES if name != "run.json"
+    }
+    hashes["run.json"] = hash_protected_file(artifacts, pending_name, root_fd=artifacts_fd)
+    write_json(
+        artifacts / "evidence-manifest.json",
+        {
+            "schema_version": 1,
+            "algorithm": "sha256",
+            "manifest_excludes_itself": True,
+            "files": hashes,
+        },
+        directory_fd=artifacts_fd,
+    )
+    if artifacts_fd is not None:
+        os.replace(pending_name, "run.json", src_dir_fd=artifacts_fd, dst_dir_fd=artifacts_fd)
+        os.fsync(artifacts_fd)
+    else:
+        os.replace(pending_path, artifacts / "run.json")
+
+    print("Status: " + run["status"])
+    print("Evidence manifest SHA-256: " + hashlib.sha256(
+        read_protected_file(artifacts, "evidence-manifest.json", root_fd=artifacts_fd)
+    ).hexdigest())
+    print("Changed files: " + (", ".join(changed) if changed else "(none)"))
+    if errors:
+        print("Protected files changed: " + ", ".join(errors), file=sys.stderr)
+    return 0 if run["status"] == "HARNESS_PASS" else 1
+
+
 def _finalize_locked(
     args: argparse.Namespace,
     artifacts: Path | None = None,
@@ -1696,7 +1886,6 @@ def _finalize_locked(
 ) -> int:
     try:
         config, fixture, config_hash = load_config(args.config)
-        _reject_unintegrated_ext4_workspace_settings(config)
         workspace = external_dir(args.workspace, "workspace")
         artifacts = artifacts if artifacts is not None else external_dir(args.artifacts, "artifacts")
         validate_artifacts(artifacts, True, root_fd=artifacts_fd)
@@ -1737,6 +1926,17 @@ def _finalize_locked(
         before_final = manifest(workspace, config["protected_files"])
         errors = [name for name in sorted(set(before["files"]) | set(before_final["files"]))
                   if before["files"].get(name) != before_final["files"].get(name)]
+
+        sandbox_settings = config.get("sandbox", {})
+        if (
+            type(sandbox_settings) is dict
+            and "workspace_image_bytes" in sandbox_settings
+            and "workspace_inode_limit" in sandbox_settings
+        ):
+            return _finalize_ext4_locked(
+                config, fixture, workspace, artifacts, run,
+                before, before_final, errors, artifacts_fd,
+            )
 
         # Persist the one-way transition before running candidate-controlled acceptance code.
         # If the process crashes, a retry sees FINALIZING and cannot execute tests twice.
