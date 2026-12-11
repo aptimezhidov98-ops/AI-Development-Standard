@@ -20,7 +20,6 @@ from scripts import (
     recovery_freeze_snapshot,
     recovery_restore_publish,
     recovery_unmount_detach,
-    systemd_lease,
 )
 
 
