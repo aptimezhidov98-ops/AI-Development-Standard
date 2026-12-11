@@ -99,7 +99,7 @@ def _stop_candidate_and_record_intent(
         if candidate is None:
             if state == "lease_armed":
                 session.transition("lease_armed", "lease_stop_intent")
-            elif state != "lease_stop_intent":
+            elif state not in {"lease_stop_intent", "lease_stopped"}:
                 raise ValueError("normal finalization has no candidate at an unsupported state")
             return session.read()
 
