@@ -160,7 +160,8 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
         ) as run:
             response = _invoke_workspace_helper(request)
         self.assertTrue(response["ok"])
-        self.assertEqual(run.call_args.args[0], _EXT4_HELPER_COMMAND if "_EXT4_HELPER_COMMAND" in globals() else run.call_args.args[0])
+        self.assertEqual(json.loads(run.call_args.kwargs["input"]), request)
+        self.assertIs(run.call_args.kwargs["shell"], False)
 
     def test_ext4_fixture_copy_preserves_mount_root_mode(self):
         fixture = self.root / "fixture-with-restricted-root"
