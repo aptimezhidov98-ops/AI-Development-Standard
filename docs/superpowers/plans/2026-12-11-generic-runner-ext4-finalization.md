@@ -44,7 +44,7 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 ### E1 — Contract and TDD coverage
 - Add tests for a normal-finalization coordinator driven only by durable journal state.
 - Cover exact actor order, state verification after each actor, no-progress/wrong-state responses, unknown states, and watchdog takeover.
-- Add process-death/re-entry tests around every coordinator hand-off. Reuse existing actor-level process-crash suites.
+- Add coordinator-interruption/re-entry tests after each durable actor commit to prove already committed stages are skipped. Reuse the existing fork-based actor-level process-crash suites to verify true abrupt process death and watchdog recovery.
 - Add explicit tests proving acceptance intent prevents a second acceptance launch after a crash, including the ambiguous-result case.
 - Test a deterministic finalizer scope distinct from the candidate-agent scope, bound to the exact run identity and visible to watchdog/re-entry. Reject unrelated, reused, missing, or ambiguous scopes. Retain all existing schema-v5 through v8 fixtures unchanged.
 - Add protocol and dispatcher tests for each new allowlisted operation, exact request fields, redacted response fields, and fail-closed unsupported operations.
@@ -91,4 +91,4 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 
 ## Gate E completion contract
 
-Gate E is complete only when the normal finalization path is integrated end-to-end, focused and process-crash/re-entry tests pass, full CI is green on the exact PR HEAD, the full diff is reviewed, and `HARNESS_PASS` is demonstrably unreachable before durable `complete` plus final evidence publication. Preparing a privileged workflow is not the same as running it. Gate F remains separate.
+Gate E is complete only when the normal finalization path is integrated end-to-end, focused and coordinator-interruption/re-entry tests and fork-based watchdog process-crash tests pass, full CI is green on the exact PR HEAD, the full diff is reviewed, and `HARNESS_PASS` is demonstrably unreachable before durable `complete` plus final evidence publication. Preparing a privileged workflow is not the same as running it. Gate F remains separate.
