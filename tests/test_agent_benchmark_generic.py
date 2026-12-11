@@ -1722,6 +1722,9 @@ class DeterministicFinalizerScopeLaunchTests(unittest.TestCase):
                 def poll(self):
                     return 0
 
+                def wait(self):
+                    return self.returncode
+
             def which(name):
                 if os.path.isabs(name) and os.path.exists(name):
                     return name
