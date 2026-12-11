@@ -20,11 +20,15 @@ from scripts import (
     recovery_restore_publish,
     recovery_unmount_detach,
     systemd_lease,
-    workspace_helper,
 )
 
 
-_WATCHDOG_SCRIPT = workspace_helper.LIBRARY_ROOT / "watchdog_expiry.py"
+# Resolve the watchdog from this trusted module's own installed directory.
+# In the Debian package this is the fixed root-owned library directory; do not
+# import the workspace_helper entrypoint as a package module because it is
+# deliberately installed separately under /usr/libexec.
+_WATCHDOG_EXECUTABLE = Path("/usr/bin/python3")
+_WATCHDOG_SCRIPT = Path(__file__).resolve().parent / "watchdog_expiry.py"
 
 
 def _read_exact_journal(state_dir: Path, run_id: str, reader: Callable) -> dict:
@@ -210,7 +214,7 @@ def finalize_normal_workspace(
     if state == "lease_stop_intent":
         lease = journal["identity"]["lease"]
         executable, argv = systemd_lease._watchdog_command(
-            str(workspace_helper.WATCHDOG_EXECUTABLE),
+            str(_WATCHDOG_EXECUTABLE),
             (str(_WATCHDOG_SCRIPT), "--state-dir", str(state_dir)),
             run_id,
             journal["run_token"],
