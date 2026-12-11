@@ -316,7 +316,7 @@ def _validate_public_status(status: object) -> dict:
     if "finalizer_scope_unit" in status:
         if (
             type(status["finalizer_scope_unit"]) is not str
-            or re.fullmatch(r"agent-finalizer-[A-Za-z0-9_.-]{1,80}-[0-9a-f]{64}\\.scope", status["finalizer_scope_unit"]) is None
+            or re.fullmatch(r"agent-finalizer-[A-Za-z0-9_.-]{1,80}-[0-9a-f]{64}\.scope", status["finalizer_scope_unit"]) is None
             or status.get("finalizer_intent_state") != "launch_intent"
         ):
             raise ValueError("operation handler returned an invalid finalizer launch identity")
