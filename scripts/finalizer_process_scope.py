@@ -289,6 +289,11 @@ def quiesce_finalizer_scope(
     scope_was_present = observed["unit_loaded"] or not observed["removed"]
     if not observed["empty"]:
         unit = finalizer_scope_unit(run_id, run_token)
+        # Acceptance is untrusted code. Match Generic Runner's timeout cleanup:
+        # kill every process in this exact scope immediately, then stop the unit.
+        _invoke_systemctl(
+            ["kill", "--kill-whom=all", "--signal=SIGKILL", unit], runner
+        )
         _invoke_systemctl(["--job-mode=fail", "stop", unit], runner)
         observed = inspect_finalizer_scope(run_id, run_token, cgroup_root, runner)
     if not observed["empty"] or observed["active_state"] != "inactive":
