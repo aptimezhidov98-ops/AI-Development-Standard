@@ -11,7 +11,8 @@ from unittest import mock
 from pathlib import Path
 
 from scripts.agent_benchmark_generic import (
-    _derive_ext4_workspace_root_identity, _verify_ext4_workspace_initially_empty,
+    _copy_fixture_contents, _derive_ext4_workspace_root_identity,
+    _verify_ext4_workspace_initially_empty,
     atomic_write, make_diff, read_protected_file, run_command, tree,
 )
 
@@ -92,6 +93,27 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "--model", "test-model", "--plan-file", self.plan,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_ext4_fixture_copy_preserves_mount_root_mode(self):
+        fixture = self.root / "fixture-with-restricted-root"
+        fixture.mkdir()
+        fixture.chmod(0o750)
+        (fixture / "nested").mkdir()
+        (fixture / "nested").chmod(0o710)
+        (fixture / "payload.txt").write_text("fixture payload", encoding="utf-8")
+        (fixture / "payload-link").symlink_to("payload.txt")
+
+        workspace = self.root / "mounted-workspace"
+        workspace.mkdir()
+        workspace.chmod(0o755)
+
+        _copy_fixture_contents(fixture, workspace)
+
+        self.assertEqual(stat.S_IMODE(workspace.stat().st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE((workspace / "nested").stat().st_mode), 0o710)
+        self.assertEqual((workspace / "payload.txt").read_text(encoding="utf-8"), "fixture payload")
+        self.assertTrue((workspace / "payload-link").is_symlink())
+        self.assertEqual(os.readlink(workspace / "payload-link"), "payload.txt")
 
     def test_ext4_workspace_root_identity_reports_gid_mismatch(self):
         workspace = self.root / "ext4-parent" / "workspace"
