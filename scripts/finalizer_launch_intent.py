@@ -208,7 +208,11 @@ def read_finalizer_launch_intent(
         launcher = record["launcher"]
         if type(launcher) is not dict or set(launcher) != {"pid", "start_time_ticks", "uid"}:
             raise ValueError("finalizer launch intent launcher identity is malformed")
-        if any(type(launcher.get(key)) is not int or launcher[key] < 0 for key in launcher):
+        if (
+            type(launcher["pid"]) is not int or launcher["pid"] <= 1
+            or type(launcher["start_time_ticks"]) is not int or launcher["start_time_ticks"] <= 0
+            or type(launcher["uid"]) is not int or launcher["uid"] <= 0
+        ):
             raise ValueError("finalizer launch intent launcher identity is invalid")
         return record
     finally:
