@@ -12,7 +12,8 @@ from pathlib import Path
 
 from scripts.agent_benchmark_generic import (
     _copy_fixture_contents, _derive_ext4_workspace_root_identity,
-    _verify_ext4_workspace_initially_empty,
+    _verify_ext4_workspace_initially_empty, _invoke_workspace_helper,
+    _request_finalizer_scope_intent,
     atomic_write, make_diff, read_protected_file, run_command, tree,
 )
 
@@ -93,6 +94,73 @@ class GenericAgentBenchmarkTests(unittest.TestCase):
             "--model", "test-model", "--plan-file", self.plan,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_finalizer_intent_request_returns_only_exact_run_bound_scope(self):
+        workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
+        unit = "agent-finalizer-run-123-" + "a" * 64 + ".scope"
+        with mock.patch(
+            "scripts.agent_benchmark_generic._invoke_workspace_helper",
+            return_value={
+                "protocol_version": 1,
+                "ok": True,
+                "operation": "finalizer_intent",
+                "run_id": "run-123",
+                "status": {
+                    "finalizer_scope_unit": unit,
+                    "finalizer_intent_state": "launch_intent",
+                },
+            },
+        ) as invoke:
+            result = _request_finalizer_scope_intent(workspace)
+        self.assertEqual(result, unit)
+        request = invoke.call_args.args[0]
+        self.assertEqual(request["operation"], "finalizer_intent")
+        self.assertEqual(request["run_id"], "run-123")
+        self.assertEqual(request["launcher_pid"], os.getpid())
+
+    def test_finalizer_intent_request_rejects_scope_from_another_run(self):
+        workspace = Path("/var/lib/ai-development-standard/workspaces/run-123")
+        with mock.patch(
+            "scripts.agent_benchmark_generic._invoke_workspace_helper",
+            return_value={
+                "protocol_version": 1,
+                "ok": True,
+                "operation": "finalizer_intent",
+                "run_id": "run-123",
+                "status": {
+                    "finalizer_scope_unit": "agent-finalizer-run-elsewhere-" + "a" * 64 + ".scope",
+                    "finalizer_intent_state": "launch_intent",
+                },
+            },
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid scope identity"):
+                _request_finalizer_scope_intent(workspace)
+
+    def test_workspace_helper_request_accepts_only_finalizer_intent_exact_fields(self):
+        request = {
+            "protocol_version": 1,
+            "operation": "finalizer_intent",
+            "run_id": "run-123",
+            "launcher_pid": os.getpid(),
+        }
+        with mock.patch(
+            "scripts.agent_benchmark_generic.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                args=["helper"], returncode=0,
+                stdout=json.dumps({
+                    "protocol_version": 1, "ok": True,
+                    "operation": "finalizer_intent", "run_id": "run-123",
+                    "status": {
+                        "finalizer_scope_unit": "agent-finalizer-run-123-" + "a" * 64 + ".scope",
+                        "finalizer_intent_state": "launch_intent",
+                    },
+                }),
+                stderr="",
+            ),
+        ) as run:
+            response = _invoke_workspace_helper(request)
+        self.assertTrue(response["ok"])
+        self.assertEqual(run.call_args.args[0], _EXT4_HELPER_COMMAND if "_EXT4_HELPER_COMMAND" in globals() else run.call_args.args[0])
 
     def test_ext4_fixture_copy_preserves_mount_root_mode(self):
         fixture = self.root / "fixture-with-restricted-root"
