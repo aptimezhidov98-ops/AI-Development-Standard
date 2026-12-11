@@ -8,11 +8,11 @@
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.
 - PR #27: Draft/open, не merged; ветка `feat/gate-e-normal-finalization`.
-- Точный PR HEAD: `bdaed7951e5d1a1347c4c90fff9b7dce8b0c5eaf`.
-- Required CI run `48772104808`: **SUCCESS** на том же точном HEAD; Windows finalization-lock и Linux validation jobs завершились успешно.
-- PR содержит 21 изменённый файл: Generic Runner, trusted helper/protocol, finalizer scope/launch intent, normal finalization coordinator, watchdog/recovery, packaging и regression tests.
+- Точный PR HEAD: `c04710b2e0462b99670ce24c943799282951489f`.
+- Required CI run `48773012007`: **SUCCESS** на том же точном HEAD; Windows finalization-lock и Linux documentation/validation jobs завершились успешно.
+- PR содержит 22 изменённых файла: Generic Runner, trusted helper/protocol, finalizer scope/launch intent, normal finalization coordinator, watchdog/recovery, packaging и regression tests.
 - Generic Runner ext4 finalization интегрирован с root-owned helper и state-driven coordinator. Acceptance выполняется в детерминированном run-bound scope; FINALIZING и launch intent предотвращают повторный запуск; неоднозначный результат блокирует HARNESS_PASS; prepared evidence перепроверяется после acceptance; terminal evidence допускается только после подтверждённого lifecycle complete.
-- Gate E пока **не объявляется завершённым**: требуется полный построчный security/diff review и подготовка отдельного privileged acceptance handoff.
+- Проведён focused security review ключевых путей Generic Runner, helper/protocol, coordinator, watchdog и finalizer scope/launch-intent. Полный diff sign-off и privileged acceptance handoff ещё не завершены; Gate E пока **не объявляется завершённым**.
 - Privileged live acceptance не запускался; PR не объединялся; persistent ext4 quotas не включались; shipped profiles не менялись.
 - Следующий шаг: завершить полный diff/security review, затем подготовить privileged acceptance workflow и запросить отдельное разрешение владельца до его запуска.
 
