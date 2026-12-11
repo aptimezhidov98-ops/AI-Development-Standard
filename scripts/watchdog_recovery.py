@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from scripts import candidate_process_scope, ext4_workspace_helper, systemd_lease
+from scripts import candidate_process_scope, ext4_workspace_helper, finalizer_process_scope, systemd_lease
 
 
 def _transition_verified(session, expected_state: str, new_state: str) -> dict:
@@ -96,7 +96,8 @@ def reconcile_watchdog_service_exit(
 def reconcile_interrupted_watchdog_expiry(
     session, *, cgroup_root: Path = Path("/sys/fs/cgroup"),
     runner=subprocess.run, candidate_quiescer=None,
-    candidate_inspector=None, unmount_actor=None,
+    candidate_inspector=None, finalizer_quiescer=None,
+    finalizer_inspector=None, unmount_actor=None,
     expected_executable: str | None = None,
     expected_argv: list[str] | None = None,
 ) -> dict:
@@ -182,6 +183,8 @@ def reconcile_interrupted_watchdog_expiry(
         candidate = identity.get("candidate")
         quiesce = candidate_quiescer or candidate_process_scope.quiesce_candidate_scope
         inspect = candidate_inspector or candidate_process_scope.inspect_candidate_scope
+        quiesce_finalizer = finalizer_quiescer or finalizer_process_scope.quiesce_finalizer_scope
+        inspect_finalizer = finalizer_inspector or finalizer_process_scope.inspect_finalizer_scope
         unmount = unmount_actor or ext4_workspace_helper._unmount_image_and_record_at
 
         state = session.read().get("state")
@@ -213,6 +216,16 @@ def reconcile_interrupted_watchdog_expiry(
                 observed = inspect(candidate, run_id, token, cgroup_root, runner)
                 if not observed.get("empty") or observed.get("populated"):
                     raise RuntimeError("candidate scope is not empty before workspace unmount")
+            finalizer_stopped = quiesce_finalizer(
+                run_id, token, cgroup_root=cgroup_root, runner=runner
+            )
+            if not finalizer_stopped.get("quiesced") or not finalizer_stopped.get("empty"):
+                raise RuntimeError("finalizer scope quiescence was not independently verified")
+            finalizer_observed = inspect_finalizer(
+                run_id, token, cgroup_root=cgroup_root, runner=runner
+            )
+            if not finalizer_observed.get("empty") or finalizer_observed.get("populated"):
+                raise RuntimeError("finalizer scope is not independently confirmed empty")
             unmount(session, target)
             journal = session.read()
             if journal.get("state") != "watchdog_unmounted" or journal.get("identity", {}).get("current_mount") is not None:
