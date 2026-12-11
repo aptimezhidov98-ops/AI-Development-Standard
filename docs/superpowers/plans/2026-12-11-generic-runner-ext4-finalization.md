@@ -46,18 +46,18 @@ Permanent ext4 quotas remain disabled. Shipped profiles remain unchanged.
 - Cover exact actor order, state verification after each actor, no-progress/wrong-state responses, unknown states, and watchdog takeover.
 - Add process-death/re-entry tests around every coordinator hand-off. Reuse existing actor-level process-crash suites.
 - Add explicit tests proving acceptance intent prevents a second acceptance launch after a crash, including the ambiguous-result case.
-- Add schema-v9 validation/transition tests while retaining v5-v8 fixtures. Test a deterministic finalizer scope distinct from the candidate-agent scope, bound to the exact run identity and visible to watchdog/re-entry. Reject unrelated, reused, missing, or ambiguous scopes.
+- Test a deterministic finalizer scope distinct from the candidate-agent scope, bound to the exact run identity and visible to watchdog/re-entry. Reject unrelated, reused, missing, or ambiguous scopes. Retain all existing schema-v5 through v8 fixtures unchanged.
 - Add protocol and dispatcher tests for each new allowlisted operation, exact request fields, redacted response fields, and fail-closed unsupported operations.
 
 ### E2 — Trusted helper lifecycle API
-- Extend schema-v8 to v9 without rewriting historical journals; update every affected validator/actor contract and preserve v5-v8 compatibility. Extend the strict helper protocol and dispatcher with only the minimum lifecycle operations needed by Generic Runner.
+- Extend the strict helper protocol and dispatcher with only the minimum operations needed to derive/validate the finalizer scope and run normal finalization. Add a narrowly anchored systemd-scope launch authorization only if required; it must invoke a fixed wrapper and run the acceptance command strictly as the unprivileged caller, never as root. Do not authorize arbitrary root commands.
 - Load only the required modules from the already verified root-owned installation tree.
 - Extend the Debian package's trusted module allowlist and packaging tests for any new root-owned module.
 - Keep the existing fixed sudo command; do not broaden sudoers to arbitrary executables or arguments.
 
 ### E3 — Normal finalization coordinator
 - Implement a dedicated normal-finalization coordinator over the existing schema-v8 journal and actors.
-- Reconcile the candidate-agent scope and the separate final-acceptance scope independently. Persist finalizer launch intent before starting acceptance; watchdog expiry must quiesce the exact finalizer scope before it can unmount. Do not treat candidate-scope emptiness as proof that runner-owned acceptance subprocesses have stopped. The runner's scope-launch adapter must execute acceptance only as the invoking unprivileged user; any additional authorization must be a narrowly anchored rule for the fixed adapter, never a general command allowance.
+- Reconcile the candidate-agent scope and the separate final-acceptance scope independently. Derive the finalizer scope from the journal identity, check that it is unused before launch, and ensure watchdog expiry quiesces it before unmount. Do not treat candidate-scope emptiness as proof that runner-owned acceptance subprocesses have stopped. Persist the one-way acceptance intent in protected runner evidence before launch; if the result is missing on re-entry, never rerun acceptance and never report `HARNESS_PASS`.
 - Stop the watchdog timer only through the existing race-aware external-recovery operation. If the service is active, return a bounded deferred result with no lifecycle lock held; retry from a fresh journal read.
 - Detect watchdog takeover and hand off to the existing recovery orchestrator.
 - Resume only from supported durable states. Unknown or contradictory states remain blocked and preserve resources.
