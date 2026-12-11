@@ -189,7 +189,7 @@ def assert_finalizer_scope_available(
         raise ValueError("finalizer cgroup path already exists; refusing collision")
     if _read_snapshot(unit, runner) != before:
         raise ValueError("finalizer scope changed during collision check")
-    return {"unit": unit, "control_group": control_group, "available": True}
+    return {\n        "unit": unit, "control_group": control_group,\n        "description": description, "available": True,\n    }
 
 
 def inspect_finalizer_scope(
