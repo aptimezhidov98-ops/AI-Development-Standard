@@ -890,7 +890,11 @@ def final_status_errors(config: dict, output: str) -> list[str]:
     return errors
 
 def run_command(
-    config: dict, workspace: Path, *, systemd_scope_unit: str | None = None
+    config: dict,
+    workspace: Path,
+    *,
+    systemd_scope_unit: str | None = None,
+    inherited_systemd_scope_unit: str | None = None,
 ) -> subprocess.CompletedProcess:
     sandbox_required, cgroup_mode, limits = _validate_sandbox_settings(
         config.get("sandbox", {"mode": "disabled"})
@@ -1011,24 +1015,47 @@ def run_command(
         env = {"PATH": os.path.dirname(bwrap), "LANG": env.get("LANG", "C.UTF-8")}
 
     systemd_scope = None
-    if systemd_scope_unit is not None and cgroup_mode != "required":
+    if systemd_scope_unit is not None and inherited_systemd_scope_unit is not None:
+        raise ValueError("cannot launch and inherit a finalizer scope at the same time")
+    if (systemd_scope_unit is not None or inherited_systemd_scope_unit is not None) and cgroup_mode != "required":
         raise ValueError("deterministic finalizer scope requires systemd cgroup mode")
     if cgroup_mode == "required":
-        sudo = shutil.which("sudo")
-        systemd_run = shutil.which("systemd-run")
-        runuser = shutil.which("runuser")
-        systemctl = shutil.which("systemctl")
-        if not all((sudo, systemd_run, runuser, systemctl)):
-            raise RuntimeError(
-                "required systemd cgroup controls need sudo, systemd-run, runuser and systemctl"
+        inherited_scope = inherited_systemd_scope_unit is not None
+        if inherited_scope:
+            if (
+                workspace.parent != _EXT4_WORKSPACE_ROOT
+                or _EXT4_RUN_ID.fullmatch(workspace.name) is None
+                or not isinstance(inherited_systemd_scope_unit, str)
+                or re.fullmatch(
+                    rf"agent-finalizer-{re.escape(workspace.name)}-[0-9a-f]{{64}}\\.scope",
+                    inherited_systemd_scope_unit,
+                ) is None
+            ):
+                raise ValueError("inherited finalizer scope does not match the canonical run workspace")
+            from scripts import finalizer_process_scope
+            observed_scope = finalizer_process_scope.assert_finalizer_worker_scope(
+                workspace.name, inherited_systemd_scope_unit
             )
-        try:
-            import grp
-            import pwd
-            host_username = pwd.getpwuid(os.getuid()).pw_name
-            host_group = grp.getgrgid(os.getgid()).gr_name
-        except (ImportError, KeyError) as error:
-            raise RuntimeError("cannot resolve the unprivileged host runner identity") from error
+            if observed_scope.get("populated") is not True:
+                raise ValueError("inherited finalizer scope is not independently populated")
+            sudo = systemd_run = runuser = systemctl = None
+            host_username = host_group = None
+        else:
+            sudo = shutil.which("sudo")
+            systemd_run = shutil.which("systemd-run")
+            runuser = shutil.which("runuser")
+            systemctl = shutil.which("systemctl")
+            if not all((sudo, systemd_run, runuser, systemctl)):
+                raise RuntimeError(
+                    "required systemd cgroup controls need sudo, systemd-run, runuser and systemctl"
+                )
+            try:
+                import grp
+                import pwd
+                host_username = pwd.getpwuid(os.getuid()).pw_name
+                host_group = grp.getgrgid(os.getgid()).gr_name
+            except (ImportError, KeyError) as error:
+                raise RuntimeError("cannot resolve the unprivileged host runner identity") from error
         finalizer_scope = systemd_scope_unit is not None
         if finalizer_scope:
             if (
@@ -1075,30 +1102,39 @@ def run_command(
             "os.execvpe(target[0], target, os.environ)\n"
         )
         target_command = command
-        command = [
-            sudo, "-n", systemd_run, "--scope", "--quiet",
-            "--unit", unit,
-        ]
-        if finalizer_scope:
+        if inherited_scope:
+            command = [
+                sys.executable, "-S", "-c", cgroup_guard,
+                str(limits["memory_bytes"]), str(tasks_max),
+                str(limits["cpu_quota_percent"]), inherited_systemd_scope_unit,
+                *target_command,
+            ]
+        else:
+            command = [
+                sudo, "-n", systemd_run, "--scope", "--quiet",
+                "--unit", unit,
+            ]
+        if not inherited_scope:
+            if finalizer_scope:
+                command.extend([
+                    "--description", scope_description,
+                    "--property", "Slice=system.slice",
+                    "--property", "KillMode=control-group",
+                    "--property", "SendSIGKILL=yes",
+                    "--property", "Delegate=no",
+                ])
             command.extend([
-                "--description", scope_description,
-                "--property", "Slice=system.slice",
-                "--property", "KillMode=control-group",
-                "--property", "SendSIGKILL=yes",
-                "--property", "Delegate=no",
+                "--expand-environment=no",
+                "--property", f"MemoryMax={limits['memory_bytes']}",
+                "--property", f"TasksMax={tasks_max}",
+                "--property", f"CPUQuota={limits['cpu_quota_percent']}%",
+                runuser, "-u", host_username, "-g", host_group, "--",
+                sys.executable, "-S", "-c", cgroup_guard,
+                str(limits["memory_bytes"]), str(tasks_max), str(limits["cpu_quota_percent"]),
+                systemd_scope_unit or "",
+                *target_command,
             ])
-        command.extend([
-            "--expand-environment=no",
-            "--property", f"MemoryMax={limits['memory_bytes']}",
-            "--property", f"TasksMax={tasks_max}",
-            "--property", f"CPUQuota={limits['cpu_quota_percent']}%",
-            runuser, "-u", host_username, "-g", host_group, "--",
-            sys.executable, "-S", "-c", cgroup_guard,
-            str(limits["memory_bytes"]), str(tasks_max), str(limits["cpu_quota_percent"]),
-            systemd_scope_unit or "",
-            *target_command,
-        ])
-        systemd_scope = (sudo, systemctl, unit)
+            systemd_scope = (sudo, systemctl, unit)
 
     timeout = config.get("timeout_seconds", 300)
 
