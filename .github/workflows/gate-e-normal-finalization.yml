@@ -130,6 +130,7 @@ jobs:
             "protected_files": ["TASK.md"],
             "sandbox": {
               "mode": "required",
+              "cgroup_mode": "required",
               "workspace_image_bytes": 67108864,
               "workspace_inode_limit": 1024
             }
@@ -142,13 +143,11 @@ jobs:
 
           sudo -n install -d -o root -g "$probe_group" -m 0750 \
             "$source_root" "$source_root/scripts" "$source_root/$fixture_name"
-          sudo -n install -o root -g "$probe_group" -m 0640 \
-            "$GITHUB_WORKSPACE/scripts/agent_benchmark_generic.py" \
-            "$source_root/scripts/agent_benchmark_generic.py"
-          sudo -n install -o root -g "$probe_group" -m 0640 \
-            "$fixture/TASK.md" "$source_root/$fixture_name/TASK.md"
-          sudo -n install -o root -g "$probe_group" -m 0640 \
-            "$fixture/gate_e_probe.py" "$source_root/$fixture_name/gate_e_probe.py"
+          sudo -n cp -a "$GITHUB_WORKSPACE/scripts/." "$source_root/scripts/"
+          sudo -n cp -a "$fixture/." "$source_root/$fixture_name/"
+          sudo -n chown -R root:"$probe_group" "$source_root"
+          sudo -n find "$source_root" -type d -exec chmod 0750 {} +
+          sudo -n find "$source_root" -type f -exec chmod 0640 {} +
 
           sudo -n /usr/sbin/runuser -u "$probe_user" -- \
             /usr/bin/python3 -I -B "$source_root/scripts/agent_benchmark_generic.py" \
