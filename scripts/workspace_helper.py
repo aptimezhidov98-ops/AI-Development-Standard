@@ -841,6 +841,7 @@ def _finalize_operation(request: dict, invoker: dict, modules) -> dict:
             modules, "diagnostic_stage", "normal_finalization_" + stage
         ),
     )
+    modules.diagnostic_stage = "normal_finalization_result_verification"
     journal = modules.workspace_helper.read_journal(
         paths["state_dir"], request["run_id"]
     )
