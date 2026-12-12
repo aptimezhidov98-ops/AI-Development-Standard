@@ -837,6 +837,9 @@ def _finalize_operation(request: dict, invoker: dict, modules) -> dict:
         request["run_id"],
         request["launcher_pid"],
         invoker["uid"],
+        stage_observer=lambda stage: setattr(
+            modules, "diagnostic_stage", "normal_finalization_" + stage
+        ),
     )
     journal = modules.workspace_helper.read_journal(
         paths["state_dir"], request["run_id"]
