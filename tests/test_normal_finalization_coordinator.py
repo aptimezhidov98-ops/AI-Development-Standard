@@ -111,6 +111,24 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
         )
         self.assertFalse(self.locked)
 
+    def test_stage_observer_reports_ordered_lifecycle_boundaries(self):
+        stages = []
+        result = self._run(stage_observer=stages.append)
+        self.assertEqual(result["state"], "complete")
+        self.assertEqual(stages, [
+            "validate_request", "read_initial_journal", "verify_finalizer_owner",
+            "stop_candidate", "stop_watchdog_lease", "snapshot_actor",
+            "unmount_actor", "restore_actor", "cleanup_actor",
+        ])
+
+    def test_stage_observer_identifies_the_actor_that_raises(self):
+        stages = []
+        def fail_snapshot(*args):
+            raise RuntimeError("injected actor failure")
+        with self.assertRaisesRegex(RuntimeError, "injected actor failure"):
+            self._run(snapshot_actor=fail_snapshot, stage_observer=stages.append)
+        self.assertEqual(stages[-1], "snapshot_actor")
+
     def test_candidate_scope_is_stopped_before_watchdog_lease(self):
         self.journal["state"] = "candidate_started"
         self.journal["identity"]["candidate"] = {"unit": "candidate.scope"}

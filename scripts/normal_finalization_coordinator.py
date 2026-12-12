@@ -142,6 +142,7 @@ def finalize_normal_workspace(
     cleanup_actor: Callable = recovery_cleanup.cleanup_recovery_artifacts,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
     runner=subprocess.run,
+    stage_observer: Callable[[str], None] | None = None,
 ) -> dict:
     """Stop candidate/lease, then resume normal snapshot-to-cleanup actors.
 
@@ -150,6 +151,8 @@ def finalize_normal_workspace(
     remain alive because it is the authorized caller performing the trusted
     lifecycle handoff; watchdog expiry separately waits for this PID to exit.
     """
+    observe_stage = stage_observer if stage_observer is not None else (lambda _stage: None)
+    observe_stage("validate_request")
     if (
         not isinstance(run_id, str) or not ext4_workspace_helper._RUN_ID.fullmatch(run_id)
         or type(launcher_pid) is not int or launcher_pid <= 1
@@ -157,6 +160,7 @@ def finalize_normal_workspace(
     ):
         raise ValueError("normal finalization caller identity is invalid")
 
+    observe_stage("read_initial_journal")
     journal = _read_exact_journal(state_dir, run_id, journal_reader)
     state = journal["state"]
     history = journal["identity"].get("mount_history")
@@ -167,16 +171,19 @@ def finalize_normal_workspace(
         or (isinstance(history, list) and len(history) > 1)
     )
     if recovery_path:
+        observe_stage("recovery_handoff")
         return {
             "run_id": run_id, "state": state, "deferred": True,
             "recovery_handoff": True, "finalization_complete": False,
         }
     if state == "complete":
+        observe_stage("verify_completed_cleanup")
         result = cleanup_actor(state_dir, run_id)
         if result.get("state") != "complete":
             raise RuntimeError("completed normal finalization failed terminal cleanup verification")
         return {**result, "finalization_complete": True}
 
+    observe_stage("verify_finalizer_owner")
     owner = _verify_finalizer_owner(
         state_dir, run_id, journal, launcher_pid, launcher_uid,
         intent_reader=intent_reader,
@@ -199,6 +206,7 @@ def finalize_normal_workspace(
         "candidate_stop_intent", "candidate_stopped", "lease_stop_intent",
         "lease_stopped",
     }:
+        observe_stage("stop_candidate")
         journal = _stop_candidate_and_record_intent(
             state_dir, run_id,
             cgroup_root=cgroup_root, runner=runner,
@@ -210,6 +218,7 @@ def finalize_normal_workspace(
         state = journal["state"]
 
     if state in {"lease_armed", "candidate_stopped", "lease_stop_intent", "lease_stopped"}:
+        observe_stage("stop_watchdog_lease")
         lease_result = lease_finalizer(
             state_dir,
             run_id,
@@ -245,6 +254,7 @@ def finalize_normal_workspace(
         state = journal["state"]
         if state not in states:
             continue
+        observe_stage(name + "_actor")
         result = actor(state_dir, run_id)
         if type(result) is not dict or result.get("state") != expected:
             raise RuntimeError(f"normal {name} actor did not report {expected}")
@@ -262,6 +272,7 @@ def finalize_normal_workspace(
                 "quota_enabled": False,
             }
 
+    observe_stage("verify_terminal_journal")
     final = _read_exact_journal(state_dir, run_id, journal_reader)
     if final.get("state") == "complete":
         return {

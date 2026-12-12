@@ -622,7 +622,12 @@ class WorkspaceHelperDispatchTests(unittest.TestCase):
                 {"uid": 1001, "gid": 1002, "username": "runner"},
                 modules,
             )
-        coordinator.assert_called_once_with(paths["state_dir"], "run-1", 1234, 1001)
+        coordinator.assert_called_once()
+        call = coordinator.call_args
+        self.assertEqual(call.args, (paths["state_dir"], "run-1", 1234, 1001))
+        self.assertTrue(call.kwargs["stage_observer"] is not None)
+        call.kwargs["stage_observer"]("snapshot_actor")
+        self.assertEqual(modules.diagnostic_stage, "normal_finalization_snapshot_actor")
         self.assertEqual(result, {
             "state": "complete", "journal_revision": 42,
             "finalization_complete": True, "deferred": False,
