@@ -255,7 +255,13 @@ def finalize_normal_workspace(
         if state not in states:
             continue
         observe_stage(name + "_actor")
-        result = actor(state_dir, run_id)
+        if name == "snapshot" and actor is recovery_freeze_snapshot.freeze_and_snapshot_recovery_workspace:
+            result = actor(
+                state_dir, run_id,
+                stage_observer=lambda stage: observe_stage("snapshot_" + stage),
+            )
+        else:
+            result = actor(state_dir, run_id)
         if type(result) is not dict or result.get("state") != expected:
             raise RuntimeError(f"normal {name} actor did not report {expected}")
         verified = _read_exact_journal(state_dir, run_id, journal_reader)
