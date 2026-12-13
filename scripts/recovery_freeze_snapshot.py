@@ -21,7 +21,7 @@ from scripts import (
     workspace_snapshot,
 )
 
-_DIAGNOSTIC_STAGES = frozenset(["validate_run_id","open_workspace_target","verify_parent_identity","verify_image_identity","verify_loop_attachment","verify_watchdog_quiescence","inspect_candidate_quiescence","verify_initial_live_mount","sync_filesystem","persist_freeze_intent","verify_mount_before_freeze","freeze_filesystem","persist_frozen_state","read_source_manifest","inventory_source","publish_source_manifest","verify_source_manifest","persist_snapshot_copy_intent","inspect_snapshot_destination","create_snapshot","verify_snapshot","verify_snapshot_directory","verify_frozen_source","verify_final_live_mount","thaw_filesystem","persist_snapshot_verified","verify_snapshot_verified_journal","cleanup_thaw"])
+_DIAGNOSTIC_STAGES = frozenset(["validate_run_id","acquire_ownership_lock","acquire_lifecycle_lock","read_journal","validate_journal","verify_workspace_ownership","verify_snapshot_reservation","verify_lease_identity","open_loop_device","duplicate_state_directory","close_descriptors","close_loop_attachment","open_workspace_target","verify_parent_identity","verify_image_identity","verify_loop_attachment","verify_watchdog_quiescence","inspect_candidate_quiescence","verify_initial_live_mount","sync_filesystem","persist_freeze_intent","verify_mount_before_freeze","freeze_filesystem","persist_frozen_state","read_source_manifest","inventory_source","publish_source_manifest","verify_source_manifest","persist_snapshot_copy_intent","inspect_snapshot_destination","create_snapshot","verify_snapshot","verify_snapshot_directory","verify_frozen_source","verify_final_live_mount","thaw_filesystem","persist_snapshot_verified","verify_snapshot_verified_journal","cleanup_thaw"])
 
 
 def _observe_stage(observer: Callable | None, stage: str) -> None:
@@ -277,9 +277,13 @@ def freeze_and_snapshot_recovery_workspace(
         import subprocess
         systemd_runner = subprocess.run
 
+    _observe_stage(stage_observer, "acquire_ownership_lock")
     with helper.workspace_ownership_lock(state_dir) as ownership_dir_fd:
+        _observe_stage(stage_observer, "acquire_lifecycle_lock")
         with helper.lifecycle_session(state_dir, run_id) as session:
+            _observe_stage(stage_observer, "read_journal")
             journal = session.read()
+            _observe_stage(stage_observer, "validate_journal")
             if journal.get("schema_version") != 8 or journal.get("run_id") != run_id:
                 raise ValueError("recovery freeze/snapshot requires the exact schema-v8 journal")
             state = journal.get("state")
@@ -324,11 +328,14 @@ def freeze_and_snapshot_recovery_workspace(
             if destination.parent != Path(workspace["path"]).parent:
                 raise ValueError("recovery snapshot must be an external sibling of the workspace")
 
+            _observe_stage(stage_observer, "verify_workspace_ownership")
             helper.assert_workspace_unowned(
                 ownership_dir_fd, run_id, workspace["path"], image["path"],
                 workspace, image,
             )
+            _observe_stage(stage_observer, "verify_snapshot_reservation")
             _assert_snapshot_unreserved(ownership_dir_fd, run_id, destination)
+            _observe_stage(stage_observer, "verify_lease_identity")
             expected_lease = systemd_lease.systemd_lease_identity(run_id, journal["run_token"])
             if lease != expected_lease:
                 raise ValueError("watchdog lease pair differs from the exact run identity")
@@ -350,6 +357,7 @@ def freeze_and_snapshot_recovery_workspace(
                     raise ValueError("workspace parent identity changed")
                 _observe_stage(stage_observer, "verify_image_identity")
                 image_verifier(Path(image["path"]), image)
+                _observe_stage(stage_observer, "open_loop_device")
                 loop_attachment = loop_opener(journal)
                 _observe_stage(stage_observer, "verify_loop_attachment")
                 live_loop = loop_verifier(loop_attachment, {
@@ -386,6 +394,7 @@ def freeze_and_snapshot_recovery_workspace(
                     mount_fd, Path(workspace["path"]), loop, generation, mount_observer
                 )
                 # Reuse the directory inode protected by the global ownership lock.
+                _observe_stage(stage_observer, "duplicate_state_directory")
                 state_fd = os.dup(ownership_dir_fd)
 
                 # A retry may have died after the kernel freeze but before the
@@ -520,10 +529,12 @@ def freeze_and_snapshot_recovery_workspace(
                         _thaw_if_frozen(mount_fd, ioctl_fn)
                     except BaseException as error:
                         thaw_error = error
+                _observe_stage(stage_observer, "close_descriptors")
                 for descriptor in (state_fd, mount_fd, target_fd, parent_fd):
                     if descriptor is not None:
                         os.close(descriptor)
                 if loop_attachment is not None:
+                    _observe_stage(stage_observer, "close_loop_attachment")
                     loop_attachment.close()
                 if thaw_error is not None:
                     raise RuntimeError("failed to release the recovery filesystem freeze") from thaw_error
