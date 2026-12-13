@@ -202,6 +202,22 @@ class RecoveryFreezeSnapshotTests(unittest.TestCase):
             "durable candidate result",
         )
 
+    def test_stage_observer_reports_allowlisted_snapshot_substages_in_order(self):
+        stages = []
+        result = actor.freeze_and_snapshot_recovery_workspace(
+            self.state_dir, self.run_id,
+            **self.dependencies(stage_observer=stages.append),
+        )
+        self.assertEqual(result["state"], "recovery_snapshot_verified")
+        self.assertEqual(stages[0], "validate_run_id")
+        self.assertLess(stages.index("freeze_filesystem"), stages.index("create_snapshot"))
+        self.assertLess(stages.index("create_snapshot"), stages.index("thaw_filesystem"))
+        self.assertTrue(all(stage in actor._DIAGNOSTIC_STAGES for stage in stages))
+
+    def test_stage_observer_rejects_non_allowlisted_stage(self):
+        with self.assertRaisesRegex(ValueError, "not allowlisted"):
+            actor._observe_stage(lambda stage: None, "secret-run-token")
+
     def test_retry_accepts_complete_existing_snapshot_only_after_manifest_verification(self):
         dependencies = self.dependencies()
         real_creator = actor.workspace_snapshot.create_verified_snapshot
