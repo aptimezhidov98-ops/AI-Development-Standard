@@ -96,7 +96,8 @@ def _entry_name(name: str) -> str:
     return name
 
 
-def _inventory_directory(directory_fd: int, root_device: int, prefix: str = "") -> list[dict]:
+def _inventory_directory(directory_fd: int, root_device: int, prefix: str = "",
+                         ownership: bool = False) -> list[dict]:
     before_directory = os.fstat(directory_fd)
     entries: list[dict] = []
     for raw_name in sorted(os.listdir(directory_fd)):
@@ -116,10 +117,11 @@ def _inventory_directory(directory_fd: int, root_device: int, prefix: str = "") 
                     "path": relative,
                     "type": "directory",
                     "mode": stat.S_IMODE(before.st_mode),
+                    **({"uid": before.st_uid, "gid": before.st_gid} if ownership else {}),
                     "size": 0,
                     "mtime_ns": before.st_mtime_ns,
                 })
-                entries.extend(_inventory_directory(child_fd, root_device, relative))
+                entries.extend(_inventory_directory(child_fd, root_device, relative, ownership))
                 after = os.fstat(child_fd)
                 if not _same_object(opened, after):
                     raise ValueError("workspace directory changed during inventory: " + relative)
@@ -146,6 +148,7 @@ def _inventory_directory(directory_fd: int, root_device: int, prefix: str = "") 
                     "path": relative,
                     "type": "file",
                     "mode": stat.S_IMODE(before.st_mode),
+                    **({"uid": before.st_uid, "gid": before.st_gid} if ownership else {}),
                     "size": before.st_size,
                     "mtime_ns": before.st_mtime_ns,
                     "sha256": digest.hexdigest(),
@@ -174,23 +177,35 @@ def _inventory_directory(directory_fd: int, root_device: int, prefix: str = "") 
     return entries
 
 
-def _inventory_fd(root_fd: int) -> list[dict]:
+def _inventory_fd(root_fd: int, ownership: bool = False) -> list[dict]:
     root = os.fstat(root_fd)
     if not stat.S_ISDIR(root.st_mode):
         raise ValueError("workspace root must be a real directory")
-    return _inventory_directory(root_fd, root.st_dev)
+    return _inventory_directory(root_fd, root.st_dev, ownership=ownership)
 
 
-def inventory_tree(root: Path) -> list[dict]:
+def inventory_tree(root: Path, *, ownership: bool = False) -> list[dict]:
     """Return a stable, sorted manifest without following symlinks or mounts."""
     root_fd = _open_directory(Path(root))
     try:
-        return _inventory_fd(root_fd)
+        return _inventory_fd(root_fd, ownership)
     finally:
         os.close(root_fd)
 
 
-def _copy_file(source_fd: int, destination_fd: int, name: str, before: os.stat_result) -> None:
+def _apply_entry_mode(fd: int, source: os.stat_result, owner: tuple[int, int] | None) -> None:
+    mode = stat.S_IMODE(source.st_mode)
+    if owner is not None:
+        # Only the verified launcher and root-created ext4 metadata (lost+found).
+        identity = (source.st_uid, source.st_gid)
+        if identity not in (owner, (0, 0)) or mode & (stat.S_ISUID | stat.S_ISGID):
+            raise ValueError("unsupported owner or special mode in normal workspace")
+        os.fchown(fd, *identity)
+    os.fchmod(fd, mode)
+
+
+def _copy_file(source_fd: int, destination_fd: int, name: str, before: os.stat_result,
+               owner: tuple[int, int] | None = None) -> None:
     if before.st_nlink != 1:
         raise ValueError("hard link is not supported: " + name)
     input_fd = os.open(name, _FILE_FLAGS, dir_fd=source_fd)
@@ -200,7 +215,7 @@ def _copy_file(source_fd: int, destination_fd: int, name: str, before: os.stat_r
         if not stat.S_ISREG(opened.st_mode) or not _same_object(before, opened):
             raise ValueError("workspace file changed before snapshot: " + name)
         output_fd = os.open(
-            name, _WRITE_FLAGS, stat.S_IMODE(before.st_mode), dir_fd=destination_fd
+            name, _WRITE_FLAGS, 0o600, dir_fd=destination_fd
         )
         digest = hashlib.sha256()
         while True:
@@ -217,7 +232,7 @@ def _copy_file(source_fd: int, destination_fd: int, name: str, before: os.stat_r
         after = os.fstat(input_fd)
         if not _same_object(opened, after):
             raise ValueError("workspace file changed while snapshotting: " + name)
-        os.fchmod(output_fd, stat.S_IMODE(before.st_mode))
+        _apply_entry_mode(output_fd, before, owner)
         os.utime(output_fd, ns=(before.st_atime_ns, before.st_mtime_ns))
         os.fsync(output_fd)
     finally:
@@ -226,7 +241,8 @@ def _copy_file(source_fd: int, destination_fd: int, name: str, before: os.stat_r
         os.close(input_fd)
 
 
-def _copy_directory(source_fd: int, destination_fd: int, root_device: int, prefix: str = "") -> None:
+def _copy_directory(source_fd: int, destination_fd: int, root_device: int, prefix: str = "",
+                    owner: tuple[int, int] | None = None) -> None:
     before_directory = os.fstat(source_fd)
     for raw_name in sorted(os.listdir(source_fd)):
         name = _entry_name(raw_name)
@@ -244,8 +260,8 @@ def _copy_directory(source_fd: int, destination_fd: int, root_device: int, prefi
                 os.mkdir(name, 0o700, dir_fd=destination_fd)
                 child_destination_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=destination_fd)
                 try:
-                    _copy_directory(child_source_fd, child_destination_fd, root_device, relative)
-                    os.fchmod(child_destination_fd, stat.S_IMODE(before.st_mode))
+                    _copy_directory(child_source_fd, child_destination_fd, root_device, relative, owner)
+                    _apply_entry_mode(child_destination_fd, before, owner)
                     os.utime(
                         child_destination_fd,
                         ns=(before.st_atime_ns, before.st_mtime_ns),
@@ -258,7 +274,7 @@ def _copy_directory(source_fd: int, destination_fd: int, root_device: int, prefi
             finally:
                 os.close(child_source_fd)
         elif stat.S_ISREG(before.st_mode):
-            _copy_file(source_fd, destination_fd, name, before)
+            _copy_file(source_fd, destination_fd, name, before, owner)
         elif stat.S_ISLNK(before.st_mode):
             link_text = os.readlink(name, dir_fd=source_fd)
             after = os.stat(name, dir_fd=source_fd, follow_symlinks=False)
@@ -285,7 +301,8 @@ def _manifest_digest(entries: list[dict]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def create_verified_snapshot(source: Path, destination: Path) -> dict:
+def create_verified_snapshot(source: Path, destination: Path, *,
+                             mounted_owner_uid: int | None = None) -> dict:
     """Copy a workspace to an absent sibling directory and verify it before return."""
     source = Path(source)
     destination = Path(destination)
@@ -314,7 +331,14 @@ def create_verified_snapshot(source: Path, destination: Path) -> dict:
             raise ValueError("destination must not exist")
 
         source_before = os.fstat(source_fd)
-        entries = _inventory_fd(source_fd)
+        owner = None
+        if mounted_owner_uid is not None:
+            if (type(mounted_owner_uid) is not int or mounted_owner_uid <= 0
+                    or source_before.st_uid != mounted_owner_uid
+                    or stat.S_IMODE(source_before.st_mode) != 0o755):
+                raise ValueError("normal snapshot source differs from the verified mounted root")
+            owner = (mounted_owner_uid, source_before.st_gid)
+        entries = _inventory_fd(source_fd, ownership=owner is not None)
         os.mkdir(name, 0o700, dir_fd=parent_fd)
         os.fsync(parent_fd)
         snapshot_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
@@ -326,8 +350,9 @@ def create_verified_snapshot(source: Path, destination: Path) -> dict:
         ):
             raise ValueError("snapshot destination is not on its parent's filesystem")
 
-        _copy_directory(source_fd, snapshot_fd, source_before.st_dev)
-        os.fchmod(snapshot_fd, stat.S_IMODE(source_before.st_mode))
+        _copy_directory(source_fd, snapshot_fd, source_before.st_dev, owner=owner)
+        # Keep user-owned entries inaccessible until the helper confirms complete.
+        os.fchmod(snapshot_fd, 0o700 if owner else stat.S_IMODE(source_before.st_mode))
         os.utime(
             snapshot_fd,
             ns=(source_before.st_atime_ns, source_before.st_mtime_ns),
@@ -335,9 +360,9 @@ def create_verified_snapshot(source: Path, destination: Path) -> dict:
         os.fsync(snapshot_fd)
         if not _same_object(source_before, os.fstat(source_fd)):
             raise ValueError("workspace root changed during snapshot")
-        if entries != _inventory_fd(source_fd):
+        if entries != _inventory_fd(source_fd, ownership=owner is not None):
             raise ValueError("workspace changed while snapshot was being created")
-        if entries != _inventory_fd(snapshot_fd):
+        if entries != _inventory_fd(snapshot_fd, ownership=owner is not None):
             raise ValueError("snapshot verification failed")
         os.fsync(parent_fd)
         return {
@@ -358,7 +383,9 @@ def verify_snapshot(source_manifest: list[dict], snapshot: Path) -> None:
     if not isinstance(source_manifest, list):
         raise ValueError("snapshot verification failed: manifest must be a list")
     try:
-        actual = inventory_tree(Path(snapshot))
+        ownership = any(isinstance(entry, dict) and ("uid" in entry or "gid" in entry)
+                        for entry in source_manifest)
+        actual = inventory_tree(Path(snapshot), ownership=ownership)
     except (OSError, ValueError, RuntimeError) as error:
         raise ValueError("snapshot verification failed: " + str(error)) from error
     if actual != source_manifest:

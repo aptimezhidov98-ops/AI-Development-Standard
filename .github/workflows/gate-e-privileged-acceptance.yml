@@ -281,7 +281,10 @@ jobs:
           workspace = Path("/var/lib/ai-development-standard/workspaces") / run_id
           marker = workspace / "gate-e-finalization-acceptance.txt"
           expected = "Gate E normal-finalization preserves restored workspace contents.\n"
-          if not marker.is_file() or marker.read_text(encoding="utf-8") != expected:
+          info = marker.lstat()
+          if info.st_uid != uid or info.st_gid != os.getgid() or info.st_mode & 0o7777 != 0o600:
+              raise RuntimeError("restored private marker owner, group or mode changed")
+          if marker.is_symlink() or not marker.is_file() or marker.read_text(encoding="utf-8") != expected:
               raise RuntimeError("normal finalization did not restore the exact workspace contents")
           if os.path.ismount(workspace):
               raise RuntimeError("workspace mount remained active after normal finalization")

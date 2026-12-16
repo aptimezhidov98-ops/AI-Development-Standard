@@ -593,8 +593,29 @@ class WorkspaceHelperDispatchTests(unittest.TestCase):
         self.assertEqual(calls, [("finalize", 1234, 1001)])
         self.assertTrue(result["status"]["finalization_complete"])
 
+    def test_release_checks_snapshot_inode_and_durable_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            root.chmod(0o700)
+            info = root.stat()
+            record = {"device": info.st_dev, "inode": info.st_ino}
+            journal = {"identity": {"snapshot": record}, "state": "cleanup_intent"}
+            with self.assertRaises(ValueError):
+                helper._release_verified_root(root, journal, allow_release=True, owner_uid=info.st_uid)
+            journal["state"] = "complete"
+            record["inode"] += 1
+            with self.assertRaises(ValueError):
+                helper._release_verified_root(root, journal, allow_release=True, owner_uid=info.st_uid)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            record["inode"] = info.st_ino
+            with self.assertRaisesRegex(ValueError, "trusted review"):
+                helper._release_verified_root(root, journal, allow_release=False, owner_uid=info.st_uid)
+            helper._release_verified_root(root, journal, allow_release=True, owner_uid=info.st_uid)
+            helper._release_verified_root(root, journal, allow_release=True, owner_uid=info.st_uid)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o755)
+
     def test_normal_finalize_handler_binds_exact_launcher_and_redacts_result(self):
-        paths = {"state_dir": Path("/var/lib/ai-development-standard/state")}
+        paths = helper.derive_storage_paths("run-1")
         journal = {
             "schema_version": 8, "run_id": "run-1",
             "state": "complete", "revision": 42,
@@ -602,6 +623,7 @@ class WorkspaceHelperDispatchTests(unittest.TestCase):
         coordinator_result = {
             "state": "complete", "revision": 42,
             "finalization_complete": True, "quota_enabled": False,
+            "completed_stages": ["cleanup"],
         }
         coordinator = mock.Mock(return_value=coordinator_result)
         modules = SimpleNamespace(
@@ -616,12 +638,14 @@ class WorkspaceHelperDispatchTests(unittest.TestCase):
         with (
             mock.patch.object(helper, "derive_storage_paths", return_value=paths),
             mock.patch.object(helper, "_verify_storage_layout"),
+            mock.patch.object(helper, "_release_verified_root") as release,
         ):
             result = helper._finalize_operation(
                 {"run_id": "run-1", "launcher_pid": 1234},
                 {"uid": 1001, "gid": 1002, "username": "runner"},
                 modules,
             )
+        release.assert_called_once_with(paths["workspace"], journal, allow_release=True)
         coordinator.assert_called_once()
         call = coordinator.call_args
         self.assertEqual(call.args, (paths["state_dir"], "run-1", 1234, 1001))

@@ -825,6 +825,29 @@ def _finalizer_intent_operation(request: dict, invoker: dict, modules) -> dict:
         }
 
 
+def _release_verified_root(path: Path, journal: dict, *, allow_release: bool,
+                           owner_uid: int = 0) -> None:
+    """Restore prepare's traversal mode only on the exact completed snapshot root."""
+    if journal.get("state") != "complete":
+        raise ValueError("normal workspace is not complete")
+    snapshot = journal["identity"]["snapshot"]
+    descriptor = _open_workspace_root(path)
+    try:
+        info = os.fstat(descriptor)
+        if ((info.st_dev, info.st_ino) != (snapshot["device"], snapshot["inode"])
+                or info.st_uid != owner_uid or stat.S_IMODE(info.st_mode) not in (0o700, 0o755)):
+            raise ValueError("restored workspace identity or mode is unsafe")
+        if stat.S_IMODE(info.st_mode) == 0o700:
+            if not allow_release:
+                raise ValueError("sealed terminal workspace requires trusted review")
+            os.fchmod(descriptor, 0o755)
+        os.fsync(descriptor)
+        if stat.S_IMODE(os.fstat(descriptor).st_mode) != 0o755:
+            raise ValueError("restored workspace traversal mode not confirmed")
+    finally:
+        os.close(descriptor)
+
+
 def _finalize_operation(request: dict, invoker: dict, modules) -> dict:
     """Run the state-driven normal finalization coordinator for the exact caller."""
     modules.diagnostic_stage = "finalize_storage_layout"
@@ -847,6 +870,13 @@ def _finalize_operation(request: dict, invoker: dict, modules) -> dict:
     )
     if journal.get("run_id") != request["run_id"] or journal.get("schema_version") != 8:
         raise ValueError("normal finalization result is not bound to the exact schema-v8 journal")
+    if result.get("finalization_complete") is True:
+        if (result.get("state") != "complete" or result.get("deferred")
+                or result.get("recovery_handoff") or result.get("revision") != journal["revision"]):
+            raise ValueError("inconsistent normal finalization result")
+        modules.diagnostic_stage = "normal_finalization_release_workspace"
+        _release_verified_root(paths["workspace"], journal,
+                               allow_release="cleanup" in result.get("completed_stages", ()))
     return {
         "state": journal["state"],
         "journal_revision": journal["revision"],

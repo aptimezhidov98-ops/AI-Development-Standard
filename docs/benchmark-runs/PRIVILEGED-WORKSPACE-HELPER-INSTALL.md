@@ -80,6 +80,12 @@ The sudoers entry uses an anchored POSIX extended regular expression for the com
 - A failed or ambiguous prepare/finalize must preserve the journal and recoverable resources. Do not delete the workspace, retry acceptance, or claim success after an uncertain result.
 - This package does not enable workspace quotas or change shipped runner profiles.
 
+## Normal snapshot ownership
+
+For a verified mounted launcher, regular files and directories include UID/GID in the protected manifest. Only the mounted owner/group and root:root entries are supported. Set-ID bits are refused. Symlinks remain link text only. Existing recovery manifests retain their original format. Never upgrade with an active run.
+
+The snapshot root remains root-owned and private (0700) through publication and cleanup. After confirmed normal cleanup the trusted helper verifies the recorded device and inode before restoring the root's original traversal mode (0755). It never grants wider permissions to entries. A crash between terminal commit and release leaves a sealed tree. Re-entering an already complete journal cannot open a sealed tree and requires trusted review. Do not retry acceptance.
+
 ## Finalizer record compatibility
 
 New records use `finalizer-<run_id>.intent` and retain the same JSON payload, mode, owner and token binding. The two journal inventories still validate every potential run journal, including runs named `finalizer-…`. Never skip journals by prefix.

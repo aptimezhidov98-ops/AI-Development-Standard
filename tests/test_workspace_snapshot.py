@@ -70,6 +70,45 @@ class WorkspaceSnapshotTests(unittest.TestCase):
         self.assertFalse((destination / "outside-secret.txt").exists())
         api.verify_snapshot(result["entries"], destination)
 
+    def test_private_normal_snapshot_tracks_uid_gid_and_stays_sealed(self):
+        api = self.api()
+        user = self.source.stat().st_uid
+        if not user:
+            self.skipTest("requires non-root launcher")
+        self.source.chmod(0o755)
+        private = self.source / "private"
+        private.mkdir(mode=0o700)
+        marker = private / "data"
+        marker.write_bytes(b"secret")
+        marker.chmod(0o600)
+        target = self.root / "snapshot"
+        entries = api.inventory_tree(self.source, ownership=True)
+        result = api.create_verified_snapshot(self.source, target, mounted_owner_uid=user)
+        self.assertEqual(entries, result["entries"])
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((target / "private/data").stat().st_mode), 0o600)
+        self.assertEqual(entries[1]["uid"], user)
+        self.assertEqual(entries[1]["gid"], marker.stat().st_gid)
+        api.verify_snapshot(entries, target)
+        entries[1]["uid"] += 1
+        with self.assertRaisesRegex(ValueError, "snapshot verification"):
+            api.verify_snapshot(entries, target)
+
+    def test_copy_binds_only_verified_owner_and_never_promotes_setid(self):
+        api = self.api()
+        source = mock.Mock(st_uid=999, st_gid=985, st_mode=stat.S_IFREG | 0o600)
+        with mock.patch.object(os, "fchown") as assign, mock.patch.object(os, "fchmod") as mode:
+            api._apply_entry_mode(42, source, (999, 985))
+            assign.assert_called_once_with(42, 999, 985)
+            mode.assert_called_once_with(42, 0o600)
+            for uid, gid, bits in ((998, 985, 0o600), (999, 1, 0o600),
+                                   (999, 985, 0o4755), (0, 0, 0o2755)):
+                source.st_uid, source.st_gid, source.st_mode = uid, gid, bits
+                with self.assertRaises(ValueError):
+                    api._apply_entry_mode(42, source, (999, 985))
+            assign.assert_called_once()
+            mode.assert_called_once()
+
     def test_inventory_and_snapshot_reject_hard_linked_files(self):
         first = self.source / "first.txt"
         first.write_text("shared inode", encoding="utf-8")
