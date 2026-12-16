@@ -1,5 +1,6 @@
 """Plan read-only tasks, analyze supplied context via Codex, and compare paired trials."""
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -7,7 +8,7 @@ import re
 import subprocess
 import sys
 import time
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 REPO = "aptimezhidov98-ops/AI-Development-Standard"
 CI = ".github/workflows/validate-docs.yml"
@@ -318,10 +319,7 @@ ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+")
 
 
-def summarize_ci_log(stream):
-    limit = 8 * 1024 * 1024
-    data = stream.read(limit + 1)
-    require(len(data) <= limit, "CI log size (maximum 8 MiB)")
+def extract_ci_errors(data):
     errors = []
     seen = set()
     truncated = False
@@ -349,15 +347,72 @@ def summarize_ci_log(stream):
     return {"errors": errors, "truncated": truncated}
 
 
+def read_log_cache(path):
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(128 * 1024 + 1)
+        if len(data) > 128 * 1024:
+            return None
+        result = json.loads(data, object_pairs_hook=unique)
+    except (FileNotFoundError, ValueError, RecursionError):
+        return None
+    if isinstance(result, dict) and set(result) == {"errors", "truncated"}:
+        errors = result["errors"]
+        if (type(result["truncated"]) is bool and isinstance(errors, list)
+                and len(errors) <= 20 and all(isinstance(s, str) and len(s) <= 400 for s in errors)):
+            return result
+    return None
+
+
+def summarize_ci_log(stream, *, cache=None, identity=None):
+    limit = 8 * 1024 * 1024
+    data = stream.read(limit + 1)
+    require(len(data) <= limit, "CI log size (maximum 8 MiB)")
+    if cache is None:
+        return extract_ci_errors(data)
+    head, run_id, attempt = identity
+    require(sha(head) and natural(run_id) and run_id > 0
+            and natural(attempt) and attempt > 0, "cache identity (head, run ID and attempt)")
+    digest = hashlib.sha256(data).hexdigest()
+    # Bump the version if detection rules or the summary format change.
+    path = cache / f"v1-{head}-{run_id}-{attempt}-{digest}.json"
+    previous = read_log_cache(path)
+    if previous is not None:
+        return dict(previous, cache_hit=True)
+
+    result = extract_ci_errors(data)
+    cache.mkdir(parents=True, exist_ok=True)
+    stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache, delete=False)
+    temporary = Path(stream.name)
+    try:
+        with stream:
+            json.dump(result, stream)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return dict(result, cache_hit=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("plan", "compare", "main", "run", "pr", "logs"))
     parser.add_argument("input", nargs="?", help="PR number, JSON file, or CI log path (- for stdin)")
     parser.add_argument("--wait", type=int, metavar="SECONDS", help="Wait for PR CI (1-3600 seconds)")
     parser.add_argument("--head", help="Require a specific full PR head SHA")
+    parser.add_argument("--cache", type=Path, help="Local directory for cached log summaries")
+    parser.add_argument("--run-id", type=int, help="GitHub Actions run ID for a cached log")
+    parser.add_argument("--attempt", type=int, help="GitHub Actions attempt for a cached log")
     args = parser.parse_args()
-    if args.command != "pr" and (args.wait is not None or args.head is not None):
-        parser.error("--wait and --head require pr")
+    cache_args = (args.cache, args.run_id, args.attempt)
+    if args.command == "logs" and any(v is not None for v in (*cache_args, args.head)):
+        if any(v is None for v in (*cache_args, args.head)):
+            parser.error("log caching requires --cache, --head, --run-id and --attempt")
+    elif any(v is not None for v in cache_args):
+        parser.error("--cache, --run-id and --attempt require logs")
+    if args.command != "pr" and args.wait is not None:
+        parser.error("--wait requires pr")
+    if args.command not in ("pr", "logs") and args.head is not None:
+        parser.error("--head requires pr or logs")
     try:
         require(args.command == "main" or args.input is not None, "input file")
         if args.command == "pr":
@@ -368,11 +423,12 @@ def main():
                 return {"success": 0, "failed": 3, "missing": 4, "pending": 4}[result["checks"]["ci"]]
             return 0
         if args.command == "logs":
+            options = {"cache": args.cache, "identity": (args.head, args.run_id, args.attempt)}
             if args.input == "-":
-                result = summarize_ci_log(sys.stdin.buffer)
+                result = summarize_ci_log(sys.stdin.buffer, **options)
             else:
                 with Path(args.input).open("rb") as stream:
-                    result = summarize_ci_log(stream)
+                    result = summarize_ci_log(stream, **options)
             print(json.dumps(result, indent=2))
             return 0
         data = (json.loads(Path(args.input).read_text(encoding="utf-8-sig"), object_pairs_hook=unique)

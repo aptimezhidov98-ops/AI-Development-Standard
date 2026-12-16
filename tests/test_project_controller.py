@@ -368,3 +368,40 @@ class CiLogTests(unittest.TestCase):
                 self.assertEqual(pc.main(), 0)
         process.assert_not_called()
         self.assertEqual(json.loads(output.getvalue())["errors"], ["##[error]test failed"])
+
+    def test_log_cache_reuses_only_same_run_attempt_head_and_bytes(self):
+        log = b"##[error]compile failed\n"
+        with TemporaryDirectory() as workdir:
+            cache = Path(workdir) / "cache"
+            key = (HEAD, 42, 1)
+            first = pc.summarize_ci_log(io.BytesIO(log), cache=cache, identity=key)
+            self.assertFalse(first["cache_hit"])
+            with patch.object(pc, "extract_ci_errors", wraps=pc.extract_ci_errors) as extract:
+                repeat = pc.summarize_ci_log(io.BytesIO(log), cache=cache, identity=key)
+                extract.assert_not_called()
+            self.assertEqual(repeat, dict(first, cache_hit=True))
+            for variant, data in (
+                (("b" * 40, 42, 1), log), ((HEAD, 43, 1), log), ((HEAD, 42, 2), log),
+                (key, b"##[error]different failure\n"),
+            ):
+                with self.subTest(variant=variant, data=data):
+                    result = pc.summarize_ci_log(io.BytesIO(data), cache=cache, identity=variant)
+                    self.assertFalse(result["cache_hit"])
+
+    def test_log_cache_recovers_from_invalid_entry_via_cli(self):
+        with TemporaryDirectory() as workdir:
+            root = Path(workdir)
+            path = root / "job.txt"
+            path.write_bytes(b"##[error]test failed\n")
+            cache = root / "cache"
+            argv = ["controller", "logs", str(path), "--cache", str(cache),
+                    "--head", HEAD, "--run-id", "42", "--attempt", "1"]
+            for index, hit in enumerate((False, False, True)):
+                output = io.StringIO()
+                with patch.object(sys, "argv", argv), redirect_stdout(output):
+                    self.assertEqual(pc.main(), 0)
+                self.assertEqual(json.loads(output.getvalue())["cache_hit"], hit)
+                if index == 0:
+                    entry, = cache.iterdir()
+                    entry.write_text("{", encoding="utf-8")
+            self.assertEqual(list(cache.iterdir()), [entry])
