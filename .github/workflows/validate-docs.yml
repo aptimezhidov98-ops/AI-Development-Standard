@@ -98,3 +98,7 @@ jobs:
         run: python -m unittest discover -s tests -p test_finalization_lock.py -v
       - name: Verify Windows finalization fails before evidence mutation
         run: python -m unittest discover -s tests -p test_agent_benchmark_generic.py -k windows_finalize_fails_closed -v
+      - name: Test project controller on Windows
+        run: python -m unittest discover -s tests -p test_project_controller.py -v
+      - name: Replay Gate E status from the offline example
+        run: python scripts/project_controller.py plan examples/controller/gate-e-failure.json
