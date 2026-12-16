@@ -315,6 +315,23 @@ class LivePullRequestTests(unittest.TestCase):
         with patch.object(pc.time, "sleep"), self.assertRaisesRegex(ValueError, "stable PR"):
             pc.live_pr(33, Mock(side_effect=pages), wait=120)
 
+    def test_wait_never_starts_another_poll_at_deadline(self):
+        read = self.read(dict(self.run, status="queued"))
+        with (patch.object(pc.time, "monotonic", side_effect=[100, 100, 109, 110]),
+              patch.object(pc.time, "sleep") as sleep):
+            result = pc.live_pr(33, read, wait=10)
+        self.assertEqual(result["checks"]["ci"], "pending")
+        self.assertEqual(read.call_count, 4)
+        sleep.assert_called_once_with(1)
+
+    def test_wait_expires_while_loading_pr_metadata(self):
+        from unittest.mock import Mock
+        read = Mock(side_effect=[self.pr, self.files])
+        with patch.object(pc.time, "monotonic", side_effect=[100, 110]):
+            result = pc.live_pr(33, read, wait=10)
+        self.assertEqual(result["checks"]["ci"], "missing")
+        self.assertEqual(read.call_count, 2)
+
     def test_wait_exit_codes_for_failure_and_timeout(self):
         argv = ["controller", "pr", "33", "--wait", "10"]
         for read, code, state in ((self.read(dict(self.run, conclusion="failure")), 3, "failed"),
@@ -322,7 +339,7 @@ class LivePullRequestTests(unittest.TestCase):
             output = io.StringIO()
             with (patch.object(sys, "argv", argv), redirect_stdout(output),
                   patch.object(pc, "read_public", read),
-                  patch.object(pc.time, "monotonic", side_effect=[0, 11])):
+                  patch.object(pc.time, "monotonic", side_effect=[0, 1, 11])):
                 self.assertEqual(pc.main(), code)
             self.assertEqual(json.loads(output.getvalue())["checks"]["ci"], state)
 
@@ -346,6 +363,13 @@ class CiLogTests(unittest.TestCase):
             "RuntimeError: build tool failed",
         ])
         self.assertFalse(result["truncated"])
+
+    def test_deduplicates_visible_messages_after_truncation(self):
+        prefix = "Error: " + "x" * 390
+        lines = [prefix + "a" * 10, prefix + "b" * 10, "Error: another failure"]
+        result = pc.extract_ci_errors("\n".join(lines).encode())
+        self.assertEqual(result["errors"], [prefix + "...", lines[-1]])
+        self.assertTrue(result["truncated"])
 
     def test_bounds_and_empty_log(self):
         self.assertEqual(pc.summarize_ci_log(io.BytesIO(b"build started\n")),

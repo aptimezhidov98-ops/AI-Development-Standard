@@ -272,18 +272,18 @@ def live_pr(number, read, *, wait=None, expected_head=None):
     entries = read(path + "/files?per_page=100")
     require(isinstance(entries, list) and len(entries) == pr["changed_files"], "complete PR files")
     item = dict(repository=REPO, head=head, files=changed_paths(entries), event="pull_request",
-                checks=[])
-    while True:
+                runs=[], checks=[])
+    while deadline is None or time.monotonic() < deadline:
         item["runs"] = linked_runs(read, number, head)
         require(pr_snapshot(read(path), number) == snapshot, "stable PR")
-        result = plan(item, {"budget": 0, "models": []})
-        if deadline is None or result["checks"]["ci"] in ("success", "failed"):
+        if deadline is None or run_state(item, CI, "pull_request") in ("success", "failed"):
             break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         time.sleep(min(30, remaining))
 
+    result = plan(item, {"budget": 0, "models": []})
     latest = latest_run(item, CI, "pull_request")
     return {"pr": number, "branch": pr["head"]["ref"], "head": head, "base": pr["base"]["ref"],
             "draft": pr["draft"], "changed_files": len(entries),
@@ -334,15 +334,15 @@ def extract_ci_errors(data):
         if not CI_ERROR.search(message):
             continue
         entry = "".join(c for c in origin + message if c.isprintable() or c == "\t")
+        if len(entry) > 400:
+            truncated = True
+            entry = entry[:397] + "..."
         if entry in seen:
             continue
         if len(errors) == 20:
             truncated = True
             break
         seen.add(entry)
-        if len(entry) > 400:
-            truncated = True
-            entry = entry[:397] + "..."
         errors.append(entry)
     return {"errors": errors, "truncated": truncated}
 
@@ -375,7 +375,7 @@ def summarize_ci_log(stream, *, cache=None, identity=None):
             and natural(attempt) and attempt > 0, "cache identity (head, run ID and attempt)")
     digest = hashlib.sha256(data).hexdigest()
     # Bump the version if detection rules or the summary format change.
-    path = cache / f"v1-{head}-{run_id}-{attempt}-{digest}.json"
+    path = cache / f"v2-{head}-{run_id}-{attempt}-{digest}.json"
     previous = read_log_cache(path)
     if previous is not None:
         return dict(previous, cache_hit=True)
