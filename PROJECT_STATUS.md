@@ -1,6 +1,13 @@
 # PROJECT STATUS — актуальная контрольная точка
 
-## Gate E остаётся открытым · проверка 16.12.2026
+## Gate E остаётся открытым · проверка 16.12.2026 после PR #32
+
+- На [main после PR #32](https://github.com/aptimezhidov98-ops/AI-Development-Standard/commit/f082cdf250e07c4286d9d57f62f0d5cfad48f7ea) прошёл [обычный CI](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49888113930). Изменения диагностики #31 уже включены в #32.
+- [Привилегированная проверка](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49889445215) подтвердила подготовку ext4 и отключённые квоты. Сбой на `normal_finalization_snapshot_verify_workspace_ownership` произошёл до проверки UID смонтированного каталога. Эта проверка и последующие стадии ещё не подтверждены на runner.
+- Воспроизведено попадание записи запуска в два списка журналов. Предлагаемое исправление отделяет новые файлы запуска расширением `.intent`. Старые записи не удаляются. [Правила совместимости](docs/benchmark-runs/PRIVILEGED-WORKSPACE-HELPER-INSTALL.md).
+- Дальше нужны ревью, отдельное разрешение на слияние, полный CI нового main и разрешение на новую привилегированную проверку того же SHA. Предыдущее разрешение использовано. Gate F и постоянные квоты остаются заблокированы.
+
+### История до слияния PR #32
 
 - База проверки [main после PR #30](https://github.com/aptimezhidov98-ops/AI-Development-Standard/commit/f5ccf910be1c795b348eef6d0a42264a26797b81). [Обычный CI](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/48964165621) прошёл. [Отдельный запуск Gate E](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/48965298399) остановился в `normal_finalization_snapshot_actor`. Точный внутренний шаг этот запуск не записал.
 - [PR #31](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/31) добавил диагностику. [CI](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49171148041) подтверждает только его HEAD `708b82626c4ef284ec7435f5c05ac1576a5b4e66`.

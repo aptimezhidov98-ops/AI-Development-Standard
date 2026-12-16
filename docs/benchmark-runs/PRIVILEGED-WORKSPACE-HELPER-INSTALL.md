@@ -80,4 +80,10 @@ The sudoers entry uses an anchored POSIX extended regular expression for the com
 - A failed or ambiguous prepare/finalize must preserve the journal and recoverable resources. Do not delete the workspace, retry acceptance, or claim success after an uncertain result.
 - This package does not enable workspace quotas or change shipped runner profiles.
 
+## Finalizer record compatibility
+
+New records use `finalizer-<run_id>.intent` and retain the same JSON payload, mode, owner and token binding. The two journal inventories still validate every potential run journal, including runs named `finalizer-…`. Never skip journals by prefix.
+
+Upgrade the trusted helper and watchdog together on an idle host with no active runs. Do not mix versions. A legacy `finalizer-<run_id>.json` entry blocks creation. The reader can authenticate a single old record for the watchdog, but refuses ambiguous dual records. This does not migrate interrupted runs. Existing ambiguous inventories remain blocked for trusted review. Do not delete, rename or replay old records automatically.
+
 The package control file currently uses the reserved `.invalid` maintainer address as a pre-release placeholder. Replace it with the project's designated maintainer contact before distributing a release package.

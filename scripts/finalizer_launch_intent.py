@@ -95,7 +95,19 @@ def launcher_identity_alive(identity: dict, proc_root: Path = Path("/proc")) -> 
 
 
 def _record_name(run_id: str) -> str:
+    # Both ownership and snapshot inventories treat *.json as run journals.
+    return f"finalizer-{run_id}.intent"
+
+
+def _legacy_name(run_id: str) -> str:
     return f"finalizer-{run_id}.json"
+
+
+def _entry_at(directory_fd: int, name: str):
+    try:
+        return os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
 
 
 def create_finalizer_launch_intent(
@@ -131,6 +143,10 @@ def create_finalizer_launch_intent(
     fd = None
     created_identity = None
     try:
+        # Never authorize a second launch after upgrading the helper. Even a
+        # dangling symlink or an unrelated journal at this name blocks creation.
+        if _entry_at(directory_fd, _legacy_name(run_id)) is not None:
+            raise FileExistsError("legacy finalizer name is occupied")
         fd = os.open(
             name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0),
@@ -179,7 +195,22 @@ def read_finalizer_launch_intent(
     directory_fd = _open_state_dir(state_dir, owner_uid)
     fd = None
     try:
-        fd = os.open(_record_name(run_id), _FILE_FLAGS, dir_fd=directory_fd)
+        name = _record_name(run_id)
+        legacy = _legacy_name(run_id)
+        previous = _entry_at(directory_fd, legacy)
+        if previous is not None:
+            if _entry_at(directory_fd, name) is not None:
+                raise ValueError("ambiguous finalizer launch intent records")
+            if not stat.S_ISREG(previous.st_mode):
+                raise ValueError("legacy finalizer launch intent is not a regular file")
+            name = legacy
+        try:
+            fd = os.open(name, _FILE_FLAGS | os.O_NONBLOCK, dir_fd=directory_fd)
+        except FileNotFoundError as error:
+            # The watchdog treats FileNotFoundError as proof of no intent.
+            if previous is not None:
+                raise ValueError("legacy finalizer launch intent disappeared") from error
+            raise
         info = os.fstat(fd)
         if (
             not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
