@@ -308,10 +308,51 @@ def live_main(read=read_public, policy=None):
     return plan(item, policy)
 
 
+CI_ERROR = re.compile(
+    r"^(?:##\[error\]|::error(?:\s[^:]*)?::|(?:E\s+)?(?:error|fatal|failure)\s*:|"
+    r"(?:E\s+)?\w+(?:Error|Exception):|(?:FAIL|FAILED|ERROR)\s+\S)"
+    r"|:\d+(?::\d+)?:\s+(?:fatal )?error:",
+    re.IGNORECASE,
+)
+ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+LOG_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+")
+
+
+def summarize_ci_log(stream):
+    limit = 8 * 1024 * 1024
+    data = stream.read(limit + 1)
+    require(len(data) <= limit, "CI log size (maximum 8 MiB)")
+    errors = []
+    seen = set()
+    truncated = False
+    for raw in data.decode("utf-8-sig", errors="replace").splitlines():
+        line = ANSI_CSI.sub("", raw)
+        fields = line.split("\t", 2)
+        origin = ""
+        if len(fields) == 3 and LOG_TIMESTAMP.match(fields[2]):
+            origin = " > ".join(fields[:2]) + " | "
+            line = fields[2]
+        message = LOG_TIMESTAMP.sub("", line.strip())
+        if not CI_ERROR.search(message):
+            continue
+        entry = "".join(c for c in origin + message if c.isprintable() or c == "\t")
+        if entry in seen:
+            continue
+        if len(errors) == 20:
+            truncated = True
+            break
+        seen.add(entry)
+        if len(entry) > 400:
+            truncated = True
+            entry = entry[:397] + "..."
+        errors.append(entry)
+    return {"errors": errors, "truncated": truncated}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("plan", "compare", "main", "run", "pr"))
-    parser.add_argument("input", nargs="?", help="PR number or JSON file")
+    parser.add_argument("command", choices=("plan", "compare", "main", "run", "pr", "logs"))
+    parser.add_argument("input", nargs="?", help="PR number, JSON file, or CI log path (- for stdin)")
     parser.add_argument("--wait", type=int, metavar="SECONDS", help="Wait for PR CI (1-3600 seconds)")
     parser.add_argument("--head", help="Require a specific full PR head SHA")
     args = parser.parse_args()
@@ -325,6 +366,14 @@ def main():
             print(json.dumps(result))
             if args.wait:
                 return {"success": 0, "failed": 3, "missing": 4, "pending": 4}[result["checks"]["ci"]]
+            return 0
+        if args.command == "logs":
+            if args.input == "-":
+                result = summarize_ci_log(sys.stdin.buffer)
+            else:
+                with Path(args.input).open("rb") as stream:
+                    result = summarize_ci_log(stream)
+            print(json.dumps(result, indent=2))
             return 0
         data = (json.loads(Path(args.input).read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
                 if args.input else None)

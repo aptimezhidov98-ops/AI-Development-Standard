@@ -325,3 +325,46 @@ class LivePullRequestTests(unittest.TestCase):
                   patch.object(pc.time, "monotonic", side_effect=[0, 11])):
                 self.assertEqual(pc.main(), code)
             self.assertEqual(json.loads(output.getvalue())["checks"]["ci"], state)
+
+
+class CiLogTests(unittest.TestCase):
+    def test_extracts_unique_errors_from_actions_and_cli_logs(self):
+        data = (
+            b"Compile\tBuild\t2026-12-17T10:00:00Z normal output\n"
+            b"Compile\tBuild\t2026-12-17T10:00:01Z \x1b[31m##[error]compile failed\x1b[0m\n"
+            b"Compile\tBuild\t2026-12-17T10:00:02Z ##[error]compile failed\n"
+            b"Warning: previous job failed to upload its cache\n"
+            b"Run tests\tTest\t2026-12-17T10:00:03Z E   AssertionError: wrong value\n"
+            b"tests.c:5:4: error: invalid type\n"
+            b"RuntimeError: build tool failed\n"
+        )
+        result = pc.summarize_ci_log(io.BytesIO(data))
+        self.assertEqual(result["errors"], [
+            "Compile > Build | ##[error]compile failed",
+            "Run tests > Test | E   AssertionError: wrong value",
+            "tests.c:5:4: error: invalid type",
+            "RuntimeError: build tool failed",
+        ])
+        self.assertFalse(result["truncated"])
+
+    def test_bounds_and_empty_log(self):
+        self.assertEqual(pc.summarize_ci_log(io.BytesIO(b"build started\n")),
+                         {"errors": [], "truncated": False})
+        lines = [f"Error: {i} " + "x" * 800 for i in range(25)]
+        result = pc.summarize_ci_log(io.BytesIO("\n".join(lines).encode()))
+        self.assertEqual(len(result["errors"]), 20)
+        self.assertLessEqual(max(map(len, result["errors"])), 400)
+        self.assertTrue(result["truncated"])
+        with self.assertRaisesRegex(ValueError, "8 MiB"):
+            pc.summarize_ci_log(io.BytesIO(b"a" * (8 * 1024 * 1024 + 1)))
+
+    def test_logs_cli_reads_file_and_emits_only_json(self):
+        with TemporaryDirectory() as workdir:
+            path = Path(workdir) / "job.txt"
+            path.write_bytes(b"##[error]test failed\n")
+            output = io.StringIO()
+            with (patch.object(sys, "argv", ["controller", "logs", str(path)]),
+                  patch.object(pc.subprocess, "run") as process, redirect_stdout(output)):
+                self.assertEqual(pc.main(), 0)
+        process.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())["errors"], ["##[error]test failed"])
