@@ -1,6 +1,14 @@
 """Cross-platform regression cases for the offline project controller."""
 import copy
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from scripts import project_controller as pc
 
@@ -98,6 +106,87 @@ class ControllerTests(unittest.TestCase):
         item = dict(task("README.md"), minimum="strict")
         self.assertEqual(pc.plan(item, POLICY)["model"], "large")
         self.assertEqual(pc.plan(task("src/app.py"), POLICY)["mode"], "standard")
+
+
+class CodexRunTests(unittest.TestCase):
+    def test_selects_and_passes_model_and_effort_to_codex(self):
+        for path, model, effort in (
+            ("docs/notes.md", "gpt-6.2-sol", "low"),
+            ("src/app.py", "gpt-6.2-sol", "medium"),
+            (".github/workflows/test.yml", "gpt-6.3-astra", "high"),
+        ):
+            with self.subTest(path=path), patch.object(pc.subprocess, "run") as process:
+                process.return_value = subprocess.CompletedProcess([], 0, stdout="Analysis complete\n")
+                item = task(path)
+                item["runs"] = [run(conclusion="failure", unexpected="private metadata")]
+                result = pc.run_codex({"task": item, "prompt": "--analyse $(do-not-expand)"})
+
+                command = process.call_args.args[0]
+                options = process.call_args.kwargs
+                self.assertEqual(command[:4], ["codex", "-a", "never", "exec"])
+                self.assertIn("--ignore-user-config", command)
+                self.assertIn("--ephemeral", command)
+                self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
+                self.assertEqual(command[command.index("--model") + 1], model)
+                self.assertIn(f'model_reasoning_effort="{effort}"', command)
+                for feature in ("hooks", "plugins", "shell_tool", "unified_exec"):
+                    self.assertIn(("--disable", feature), zip(command, command[1:]))
+                self.assertEqual(command[-1], "-")
+                self.assertNotEqual(Path(options["cwd"]), Path.cwd())
+                self.assertFalse(Path(options["cwd"]).exists())
+                self.assertIn("--analyse $(do-not-expand)", options["input"])
+                self.assertIn("inspect:ci", options["input"])
+                self.assertNotIn("private metadata", options["input"])
+                self.assertEqual(result["checks"], {"ci": "failed"})
+                self.assertEqual(result["codex"], {"effort": effort, "response": "Analysis complete"})
+
+    def test_run_command_returns_json(self):
+        data = {"task": task("src/app.py"), "prompt": "Summarize"}
+        with TemporaryDirectory() as workdir:
+            path = Path(workdir) / "task.json"
+            path.write_text(json.dumps(data), encoding="utf-8")
+            output = io.StringIO()
+            with (patch.object(sys, "argv", ["project_controller.py", "run", str(path)]),
+                  patch.object(pc.subprocess, "run") as process, redirect_stdout(output)):
+                process.return_value = subprocess.CompletedProcess([], 0, stdout="Analysis complete")
+                self.assertEqual(pc.main(), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["model"], "gpt-6.2-sol")
+        self.assertEqual(result["codex"], {"effort": "medium", "response": "Analysis complete"})
+
+    def test_invalid_or_unroutable_inputs_do_not_launch_codex(self):
+        item = task("scripts/workspace_helper.py")
+        with patch.object(pc.subprocess, "run") as process:
+            for data in (
+                {"task": item, "prompt": " "},
+                {"task": item, "prompt": "Summarize", "policy": dict(POLICY, budget=1)},
+                {"task": task("README.md"), "prompt": "Summarize", "policy": {
+                    "budget": 1, "models": [
+                        {"name": "--oss", "level": "light", "cost": 1, "available": True},
+                    ],
+                }},
+            ):
+                with self.subTest(data=data), self.assertRaises(ValueError):
+                    pc.run_codex(data)
+            process.assert_not_called()
+
+    def test_process_failures_return_no_model_answer(self):
+        data = {"task": task("README.md"), "prompt": "Summarize"}
+        cases = (
+            (subprocess.CompletedProcess([], 5, stdout="partial"), "exit code 5"),
+            (subprocess.CompletedProcess([], 0, stdout=" "), "empty response"),
+            (subprocess.TimeoutExpired([], 1), "timed out"),
+            (FileNotFoundError(), "Codex CLI not found"),
+        )
+        for outcome, message in cases:
+            with self.subTest(message=message), patch.object(pc.subprocess, "run") as process:
+                if isinstance(outcome, Exception):
+                    process.side_effect = outcome
+                else:
+                    process.return_value = outcome
+                with self.assertRaisesRegex(ValueError, message):
+                    pc.run_codex(data)
+                process.assert_called_once()
 
 
 class LiveMainTests(unittest.TestCase):
