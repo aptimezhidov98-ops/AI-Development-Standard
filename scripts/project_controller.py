@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 
 REPO = "aptimezhidov98-ops/AI-Development-Standard"
@@ -245,14 +246,7 @@ def pr_snapshot(pr, number):
             pr["draft"], pr["changed_files"])
 
 
-def live_pr(number, read):
-    require(natural(number) and number > 0, "PR number")
-    path = f"pulls/{number}"
-    pr = read(path)
-    snapshot = pr_snapshot(pr, number)
-    head = pr["head"]["sha"]
-    entries = read(path + "/files?per_page=100")
-    require(isinstance(entries, list) and len(entries) == pr["changed_files"], "complete PR files")
+def linked_runs(read, number, head):
     runs = []
     for run in workflow_runs(read, head, pull_request=True):
         require(isinstance(run, dict) and isinstance(run.get("pull_requests"), list), "PR links")
@@ -261,11 +255,35 @@ def live_pr(number, read):
             if link.get("number") == number and link["head"].get("sha") == head:
                 runs.append(run)
                 break
-    require(pr_snapshot(read(path), number) == snapshot, "stable PR")
+    return runs
+
+
+def live_pr(number, read, *, wait=None, expected_head=None):
+    require(wait is None or (natural(wait) and 0 < wait <= 3600), "wait seconds (1-3600)")
+    require(expected_head is None or sha(expected_head), "expected HEAD")
+    deadline = time.monotonic() + wait if wait else None
+    require(natural(number) and number > 0, "PR number")
+    path = f"pulls/{number}"
+    pr = read(path)
+    snapshot = pr_snapshot(pr, number)
+    head = pr["head"]["sha"]
+    require(expected_head is None or head == expected_head, "expected HEAD")
+    entries = read(path + "/files?per_page=100")
+    require(isinstance(entries, list) and len(entries) == pr["changed_files"], "complete PR files")
     item = dict(repository=REPO, head=head, files=changed_paths(entries), event="pull_request",
-                runs=runs, checks=[])
+                checks=[])
+    while True:
+        item["runs"] = linked_runs(read, number, head)
+        require(pr_snapshot(read(path), number) == snapshot, "stable PR")
+        result = plan(item, {"budget": 0, "models": []})
+        if deadline is None or result["checks"]["ci"] in ("success", "failed"):
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(30, remaining))
+
     latest = latest_run(item, CI, "pull_request")
-    result = plan(item, {"budget": 0, "models": []})
     return {"pr": number, "branch": pr["head"]["ref"], "head": head, "base": pr["base"]["ref"],
             "draft": pr["draft"], "changed_files": len(entries),
             "run_id": latest["id"] if latest else None,
@@ -294,12 +312,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("plan", "compare", "main", "run", "pr"))
     parser.add_argument("input", nargs="?", help="PR number or JSON file")
+    parser.add_argument("--wait", type=int, metavar="SECONDS", help="Wait for PR CI (1-3600 seconds)")
+    parser.add_argument("--head", help="Require a specific full PR head SHA")
     args = parser.parse_args()
+    if args.command != "pr" and (args.wait is not None or args.head is not None):
+        parser.error("--wait and --head require pr")
     try:
         require(args.command == "main" or args.input is not None, "input file")
         if args.command == "pr":
             require(re.fullmatch(r"[1-9][0-9]*", args.input), "PR number")
-            print(json.dumps(live_pr(int(args.input), read_public)))
+            result = live_pr(int(args.input), read_public, wait=args.wait, expected_head=args.head)
+            print(json.dumps(result))
+            if args.wait:
+                return {"success": 0, "failed": 3, "missing": 4, "pending": 4}[result["checks"]["ci"]]
             return 0
         data = (json.loads(Path(args.input).read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
                 if args.input else None)

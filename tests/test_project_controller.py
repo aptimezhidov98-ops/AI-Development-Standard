@@ -284,3 +284,44 @@ class LivePullRequestTests(unittest.TestCase):
         self.pr["changed_files"] = 2
         with self.assertRaises(ValueError):
             pc.live_pr(33, self.read(self.run))
+
+    def test_wait_emits_one_report_and_reads_files_once(self):
+        missing = {"workflow_runs": [], "total_count": 0}
+        pending = {"workflow_runs": [dict(self.run, status="queued")], "total_count": 1}
+        done = {"workflow_runs": [dict(self.run, run_attempt=2)], "total_count": 1}
+        replies = [self.pr, self.files, missing, self.pr, pending, self.pr, done, self.pr]
+        output = io.StringIO()
+        argv = ["controller", "pr", "33", "--wait", "120", "--head", HEAD]
+        with (patch.object(sys, "argv", argv), redirect_stdout(output),
+              patch.object(pc, "read_public", side_effect=replies) as read,
+              patch.object(pc.time, "sleep") as sleep, patch.object(pc.subprocess, "run") as process):
+            self.assertEqual(pc.main(), 0)
+        process.assert_not_called()
+        self.assertEqual(read.call_count, 8)
+        self.assertEqual(sleep.call_count, 2)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["attempt"], 2)
+        self.assertEqual(result["checks"]["ci"], "success")
+
+    def test_wait_stops_on_mismatched_head_and_on_changes_between_polls(self):
+        from unittest.mock import Mock
+        read = Mock(return_value=self.pr)
+        with self.assertRaisesRegex(ValueError, "expected HEAD"):
+            pc.live_pr(33, read, wait=120, expected_head="b" * 40)
+        read.assert_called_once()
+        changed = dict(self.pr, head={"ref": "feature", "sha": "c" * 40})
+        pages = [self.pr, self.files, {"workflow_runs": [], "total_count": 0}, self.pr,
+                 {"workflow_runs": [self.run], "total_count": 1}, changed]
+        with patch.object(pc.time, "sleep"), self.assertRaisesRegex(ValueError, "stable PR"):
+            pc.live_pr(33, Mock(side_effect=pages), wait=120)
+
+    def test_wait_exit_codes_for_failure_and_timeout(self):
+        argv = ["controller", "pr", "33", "--wait", "10"]
+        for read, code, state in ((self.read(dict(self.run, conclusion="failure")), 3, "failed"),
+                                  (self.read(), 4, "missing")):
+            output = io.StringIO()
+            with (patch.object(sys, "argv", argv), redirect_stdout(output),
+                  patch.object(pc, "read_public", read),
+                  patch.object(pc.time, "monotonic", side_effect=[0, 11])):
+                self.assertEqual(pc.main(), code)
+            self.assertEqual(json.loads(output.getvalue())["checks"]["ci"], state)
