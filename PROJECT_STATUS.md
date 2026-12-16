@@ -1,6 +1,12 @@
 # PROJECT STATUS — актуальная контрольная точка
 
-## Gate E остаётся открытым · проверка 16.12.2026 после PR #32
+## Gate E остаётся открытым · 16.12.2026 после PR #34
+
+- [main после PR #34](https://github.com/aptimezhidov98-ops/AI-Development-Standard/commit/2d8d6b3dace48ce92f3a7e92e82e9a101333bf1d) прошёл [обычный CI](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49890458862).
+- [Проверка Gate E](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49890860786) подтвердила отключённые квоты. Helper сообщил complete. Чтение восстановленного файла 0600 от имени исходного пользователя завершилось PermissionError. Итоговые проверки отсутствия монтирования и образа не выполнены.
+- Предложено сохранять и проверять владельца файлов и каталогов при штатном снимке. Проверка на runner дополнительно требует совпадения UID, GID и режима файла. После ревью и разрешённого слияния нужны CI нового main и отдельное разрешение на Gate E. Gate F и постоянные квоты заблокированы.
+
+### История после PR #32
 
 - На [main после PR #32](https://github.com/aptimezhidov98-ops/AI-Development-Standard/commit/f082cdf250e07c4286d9d57f62f0d5cfad48f7ea) прошёл [обычный CI](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49888113930). Изменения диагностики #31 уже включены в #32.
 - [Привилегированная проверка](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49889445215) подтвердила подготовку ext4 и отключённые квоты. Сбой на `normal_finalization_snapshot_verify_workspace_ownership` произошёл до проверки UID смонтированного каталога. Эта проверка и последующие стадии ещё не подтверждены на runner.

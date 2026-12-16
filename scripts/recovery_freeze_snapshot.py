@@ -486,7 +486,8 @@ def freeze_and_snapshot_recovery_workspace(
                 if state == copying_state and not manifest_preexisting:
                     raise ValueError("retryable snapshot-copy state has no durable source manifest")
                 _observe_stage(stage_observer, "inventory_source")
-                current_entries = inventory(Path(workspace["path"]))
+                owner_options = {"ownership": True} if mounted_owner_uid is not None else {}
+                current_entries = inventory(Path(workspace["path"]), **owner_options)
                 if entries is None:
                     # A destination without a previously published manifest is
                     # not evidence of an interrupted copy and must never be adopted.
@@ -524,7 +525,11 @@ def freeze_and_snapshot_recovery_workspace(
                     os.stat(destination.name, dir_fd=parent_fd, follow_symlinks=False)
                 except FileNotFoundError:
                     _observe_stage(stage_observer, "create_snapshot")
-                    snapshot_creator(Path(workspace["path"]), destination)
+                    if mounted_owner_uid is None:
+                        snapshot_creator(Path(workspace["path"]), destination)
+                    else:
+                        snapshot_creator(Path(workspace["path"]), destination,
+                                         mounted_owner_uid=mounted_owner_uid)
                 else:
                     if state != copying_state or not manifest_preexisting:
                         raise ValueError("snapshot destination exists outside a retryable copy boundary")
@@ -535,7 +540,7 @@ def freeze_and_snapshot_recovery_workspace(
                 snapshot_identity = _verify_snapshot_directory(parent_fd, destination)
                 # Recheck source while still frozen; no writer can change it.
                 _observe_stage(stage_observer, "verify_frozen_source")
-                if inventory(Path(workspace["path"])) != entries:
+                if inventory(Path(workspace["path"]), **owner_options) != entries:
                     raise ValueError("frozen workspace changed during recovery snapshot")
                 _observe_stage(stage_observer, "verify_final_live_mount")
                 _verify_live_mount(mount_fd, Path(workspace["path"]), loop, generation, mount_observer)
