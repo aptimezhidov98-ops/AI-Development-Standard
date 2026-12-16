@@ -94,6 +94,32 @@ class ControllerTests(unittest.TestCase):
         item["checks"].append(dict(repository=REPO, name="android_tests", head_sha="c"*40, conclusion="success"))
         self.assertEqual(pc.plan(item, POLICY)["next"], "wait:android_tests")
 
+    def test_android_check_lifecycle_preserves_conclusion_only_inputs(self):
+        for status_fields, expected_state, expected_next in (
+            ({"status": "in_progress", "conclusion": None}, "pending", "wait"),
+            ({"status": "queued", "conclusion": None}, "pending", "wait"),
+            ({"conclusion": None}, "pending", "wait"),
+            ({"status": "in_progress", "conclusion": "success"}, "pending", "wait"),
+            ({"status": "completed", "conclusion": "cancelled"}, "failed", "inspect"),
+            ({"status": "completed", "conclusion": None}, "failed", "inspect"),
+            ({"status": "completed", "conclusion": "success"}, "success", None),
+            ({"conclusion": "success"}, "success", None),
+            ({"conclusion": "failure"}, "failed", "inspect"),
+        ):
+            for name in ("android_build", "android_tests"):
+                with self.subTest(name=name, fields=status_fields):
+                    item = task("app/src/main/AndroidManifest.xml")
+                    item["runs"] = [run()]
+                    item["checks"] = [
+                        dict(repository=REPO, head_sha=HEAD, name=check_name,
+                             **(status_fields if name == check_name else {"conclusion": "success"}))
+                        for check_name in ("android_build", "android_tests")
+                    ]
+                    result = pc.plan(item, POLICY)
+                    self.assertEqual(result["checks"][name], expected_state)
+                    action = f"{expected_next}:{name}" if expected_next else "human_review"
+                    self.assertEqual(result["next"], action)
+
     def test_invalid_inputs_are_rejected(self):
         for change in ({"head": "abc"}, {"files": []}, {"files": ["../readme.md"]},
                        {"event": "merge"}, {"files": ["docs\\x.md"]}):
