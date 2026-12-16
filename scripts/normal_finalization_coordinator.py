@@ -6,6 +6,7 @@ watchdog service or while invoking an actor that owns its own locks.
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 import subprocess
 from typing import Callable
@@ -136,8 +137,8 @@ def finalize_normal_workspace(
     candidate_quiescer: Callable = candidate_process_scope.quiesce_candidate_scope,
     candidate_inspector: Callable = candidate_process_scope.inspect_candidate_scope,
     lease_finalizer: Callable = finalization_lease.stop_watchdog_lease_for_finalization,
-    snapshot_actor: Callable = recovery_freeze_snapshot.freeze_and_snapshot_recovery_workspace,
-    unmount_actor: Callable = recovery_unmount_detach.unmount_and_detach_recovery_workspace,
+    snapshot_actor: Callable | None = None,
+    unmount_actor: Callable | None = None,
     restore_actor: Callable = recovery_restore_publish.restore_and_publish_recovery_workspace,
     cleanup_actor: Callable = recovery_cleanup.cleanup_recovery_artifacts,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
@@ -242,6 +243,18 @@ def finalize_normal_workspace(
             raise RuntimeError("lease_stopped was not confirmed by the durable journal")
         state = journal["state"]
 
+    # Only after matching the live launcher against the root-owned intent.
+    if snapshot_actor is None:
+        snapshot_actor = partial(
+            recovery_freeze_snapshot.freeze_and_snapshot_recovery_workspace,
+            mounted_owner_uid=launcher_uid,
+            stage_observer=lambda stage: observe_stage("snapshot_" + stage),
+        )
+    if unmount_actor is None:
+        unmount_actor = partial(
+            recovery_unmount_detach.unmount_and_detach_recovery_workspace,
+            mounted_owner_uid=launcher_uid,
+        )
     actors = {
         "snapshot": ({"lease_stopped", "freeze_intent", "frozen", "snapshot_copying"}, snapshot_actor, "snapshot_verified"),
         "unmount": ({"snapshot_verified", "unmount_intent", "unmounted", "loop_detach_intent"}, unmount_actor, "loop_detached"),
@@ -255,13 +268,7 @@ def finalize_normal_workspace(
         if state not in states:
             continue
         observe_stage(name + "_actor")
-        if name == "snapshot" and actor is recovery_freeze_snapshot.freeze_and_snapshot_recovery_workspace:
-            result = actor(
-                state_dir, run_id,
-                stage_observer=lambda stage: observe_stage("snapshot_" + stage),
-            )
-        else:
-            result = actor(state_dir, run_id)
+        result = actor(state_dir, run_id)
         if type(result) is not dict or result.get("state") != expected:
             raise RuntimeError(f"normal {name} actor did not report {expected}")
         verified = _read_exact_journal(state_dir, run_id, journal_reader)

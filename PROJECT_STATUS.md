@@ -1,9 +1,15 @@
 # PROJECT STATUS — актуальная контрольная точка
 
-**Дата:** 2026-12-11  
-**Назначение:** фактическое состояние GitHub и текущий этап. Исторический журнал ниже сохраняется; при расхождении приоритет у этого раздела и свежих данных GitHub.
+## Gate E остаётся открытым · проверка 16.12.2026
 
-## Актуальное состояние Gate E (PR #27)
+- База проверки [main после PR #30](https://github.com/aptimezhidov98-ops/AI-Development-Standard/commit/f5ccf910be1c795b348eef6d0a42264a26797b81). [Обычный CI](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/48964165621) прошёл. [Отдельный запуск Gate E](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/48965298399) остановился в `normal_finalization_snapshot_actor`. Точный внутренний шаг этот запуск не записал.
+- [PR #31](https://github.com/aptimezhidov98-ops/AI-Development-Standard/pull/31) добавил диагностику. [CI](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49171148041) подтверждает только его HEAD `708b82626c4ef284ec7435f5c05ac1576a5b4e66`.
+- В предлагаемом исправлении проверка корня смонтированного workspace при штатном снимке и размонтировании соответствует владельцу и режиму из prepare. UID берётся после проверки живого launcher и доверенной записи запуска. Автономное восстановление после аварии требует отдельной проверки. Очистка дескрипторов сохраняет исходный этап ошибки.
+- Сверить текущие GitHub HEAD и CI перед продолжением. Следующий шаг после ревью и разрешённого слияния — полный CI нового main, затем отдельно согласованный privileged Gate E acceptance на том же SHA. Gate F и постоянные квоты остаются заблокированы.
+
+## История до PR #28
+
+### Gate E на момент PR #27
 
 - Репозиторий: `aptimezhidov98-ops/AI-Development-Standard`.
 - `main` base HEAD: `b1b2756d1e0c29bc1633e85079c5df1de7ae758a`.

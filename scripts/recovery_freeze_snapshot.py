@@ -21,7 +21,48 @@ from scripts import (
     workspace_snapshot,
 )
 
-_DIAGNOSTIC_STAGES = frozenset(["validate_run_id","acquire_ownership_lock","acquire_lifecycle_lock","read_journal","validate_journal","verify_workspace_ownership","verify_snapshot_reservation","verify_lease_identity","open_loop_device","duplicate_state_directory","close_descriptors","close_loop_attachment","open_workspace_target","verify_parent_identity","verify_image_identity","verify_loop_attachment","verify_watchdog_quiescence","inspect_candidate_quiescence","verify_initial_live_mount","sync_filesystem","persist_freeze_intent","verify_mount_before_freeze","freeze_filesystem","persist_frozen_state","read_source_manifest","inventory_source","publish_source_manifest","verify_source_manifest","persist_snapshot_copy_intent","inspect_snapshot_destination","create_snapshot","verify_snapshot","verify_snapshot_directory","verify_frozen_source","verify_final_live_mount","thaw_filesystem","persist_snapshot_verified","verify_snapshot_verified_journal","cleanup_thaw"])
+_DIAGNOSTIC_STAGES = frozenset({
+    "acquire_lifecycle_lock",
+    "acquire_ownership_lock",
+    "cleanup_thaw",
+    "close_descriptors",
+    "close_loop_attachment",
+    "create_snapshot",
+    "duplicate_state_directory",
+    "freeze_filesystem",
+    "inspect_candidate_quiescence",
+    "inspect_snapshot_destination",
+    "inventory_source",
+    "open_loop_device",
+    "open_mounted_root",
+    "open_workspace_target",
+    "persist_freeze_intent",
+    "persist_frozen_state",
+    "persist_snapshot_copy_intent",
+    "persist_snapshot_verified",
+    "publish_source_manifest",
+    "read_journal",
+    "read_source_manifest",
+    "sync_filesystem",
+    "thaw_filesystem",
+    "validate_journal",
+    "validate_run_id",
+    "verify_final_live_mount",
+    "verify_frozen_source",
+    "verify_image_identity",
+    "verify_initial_live_mount",
+    "verify_lease_identity",
+    "verify_loop_attachment",
+    "verify_mount_before_freeze",
+    "verify_parent_identity",
+    "verify_snapshot",
+    "verify_snapshot_directory",
+    "verify_snapshot_reservation",
+    "verify_snapshot_verified_journal",
+    "verify_source_manifest",
+    "verify_watchdog_quiescence",
+    "verify_workspace_ownership",
+})
 
 
 def _observe_stage(observer: Callable | None, stage: str) -> None:
@@ -267,6 +308,7 @@ def freeze_and_snapshot_recovery_workspace(
     syncfs_fn: Callable = _syncfs,
     ioctl_fn: Callable = _ioctl,
     open_fn: Callable = os.open,
+    mounted_owner_uid: int | None = None,
     stage_observer: Callable[[str], None] | None = None,
 ) -> dict:
     """Freeze the exact normal or recovery mount and persist a verified snapshot."""
@@ -295,6 +337,8 @@ def freeze_and_snapshot_recovery_workspace(
                 "recovery_frozen", "recovery_snapshot_copying",
             }
             normal = state in normal_states
+            if mounted_owner_uid is not None and not normal:
+                raise ValueError("launcher ownership requires normal finalization")
             if not normal and state not in recovery_states:
                 raise ValueError("journal is not at a retryable normal/recovery freeze/snapshot boundary")
             prefix = "" if normal else "recovery_"
@@ -344,10 +388,12 @@ def freeze_and_snapshot_recovery_workspace(
             # verify its parent, then prove the mounted root by mount ID/device.
             parent_fd = target_fd = mount_fd = state_fd = loop_attachment = None
             frozen = False
+            verified_snapshot = False
             try:
                 _observe_stage(stage_observer, "open_workspace_target")
                 parent_fd, target_fd, _ = helper._open_workspace_target(
-                    Path(workspace["path"]), workspace, verify_target_identity=False
+                    Path(workspace["path"]), workspace, verify_target_identity=False,
+                    mounted_owner_uid=mounted_owner_uid,
                 )
                 _observe_stage(stage_observer, "verify_parent_identity")
                 workspace_verifier_result = os.fstat(parent_fd)
@@ -386,6 +432,7 @@ def freeze_and_snapshot_recovery_workspace(
                     ):
                         raise ValueError("candidate process scope is not proven quiescent and empty")
 
+                _observe_stage(stage_observer, "open_mounted_root")
                 mount_fd = open_fn(
                     workspace["path"], _MOUNT_ROOT_FLAGS
                 )
@@ -512,6 +559,7 @@ def freeze_and_snapshot_recovery_workspace(
                     or verified["identity"]["current_mount"] != len(history)
                 ):
                     raise RuntimeError("verified snapshot was not durably recorded")
+                verified_snapshot = True
                 return {
                     "run_id": run_id,
                     "state": verified["state"],
@@ -529,12 +577,15 @@ def freeze_and_snapshot_recovery_workspace(
                         _thaw_if_frozen(mount_fd, ioctl_fn)
                     except BaseException as error:
                         thaw_error = error
-                _observe_stage(stage_observer, "close_descriptors")
+                # Do not replace a failed operation with successful cleanup diagnostics.
+                if verified_snapshot:
+                    _observe_stage(stage_observer, "close_descriptors")
                 for descriptor in (state_fd, mount_fd, target_fd, parent_fd):
                     if descriptor is not None:
                         os.close(descriptor)
                 if loop_attachment is not None:
-                    _observe_stage(stage_observer, "close_loop_attachment")
+                    if verified_snapshot:
+                        _observe_stage(stage_observer, "close_loop_attachment")
                     loop_attachment.close()
                 if thaw_error is not None:
                     raise RuntimeError("failed to release the recovery filesystem freeze") from thaw_error

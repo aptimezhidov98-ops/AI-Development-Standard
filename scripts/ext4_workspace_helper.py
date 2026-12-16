@@ -103,6 +103,7 @@ def _open_workspace_target(
     workspace_identity: dict,
     *,
     verify_target_identity: bool = True,
+    mounted_owner_uid: int | None = None,
 ) -> tuple[int, int, tuple[int, int]]:
     """Pin the workspace parent and mountpoint without following path symlinks.
 
@@ -118,6 +119,12 @@ def _open_workspace_target(
         or target.name in {"", ".", ".."}
     ):
         raise ValueError("mount target must be a canonical absolute directory")
+    # Only normal finalization has authenticated the launcher and knows
+    # who owns the mounted root. Never apply this to the hidden mountpoint.
+    if mounted_owner_uid is not None and (
+        verify_target_identity or type(mounted_owner_uid) is not int or mounted_owner_uid <= 0
+    ):
+        raise ValueError("invalid mounted workspace owner")
     if workspace_identity.get("path") != str(target):
         raise ValueError("mount target does not match the recorded workspace path")
     parent_fd = _open_directory_path(target.parent)
@@ -142,7 +149,11 @@ def _open_workspace_target(
             != (workspace_identity["target_device"], workspace_identity["target_inode"])
         ):
             raise ValueError("workspace target directory identity changed")
-        if os.geteuid() == 0 and (
+        if mounted_owner_uid is not None:
+            if (target_stat.st_uid != mounted_owner_uid
+                    or stat.S_IMODE(target_stat.st_mode) != 0o755):
+                raise ValueError("mounted workspace must match the verified launcher and prepare mode")
+        elif os.geteuid() == 0 and (
             target_stat.st_uid != 0 or stat.S_IMODE(target_stat.st_mode) & 0o022
         ):
             raise ValueError("mount target must be root-owned and not group/world writable")
@@ -2713,6 +2724,8 @@ def _unmount_image_and_record_at(
     target: Path,
     mountinfo_path: Path = Path("/proc/thread-self/mountinfo"),
     namespace_path: Path = Path("/proc/thread-self/ns/mnt"),
+    *,
+    mounted_owner_uid: int | None = None,
 ) -> dict:
     """Unmount the current generation using an already-held lifecycle session."""
     _require_root()
@@ -2744,6 +2757,10 @@ def _unmount_image_and_record_at(
     ):
         raise ValueError("journal does not identify a current latest mount generation")
     generation = history[-1]
+    if mounted_owner_uid is not None and (
+        expected_state != "unmount_intent" or current_generation != 1
+    ):
+        raise ValueError("launcher ownership applies only to normal unmount")
     if generation.get("generation") != current_generation:
         raise ValueError("current mount generation does not match append-only history")
 
@@ -2788,6 +2805,7 @@ def _unmount_image_and_record_at(
             target,
             {"mount": mount_record, "workspace": workspace},
             mountinfo_path=mountinfo_path,
+            **({"mounted_owner_uid": mounted_owner_uid} if mounted_owner_uid is not None else {}),
         )
     except Exception as error:
         raise RuntimeError(
@@ -2868,6 +2886,8 @@ def unmount_exact(
     runner=subprocess.run,
     mountinfo_path: Path = Path("/proc/self/mountinfo"),
     umount_fn=None,
+    *,
+    mounted_owner_uid: int | None = None,
 ) -> None:
     _require_root()
     mount = verify_mount_identity(
@@ -2876,7 +2896,8 @@ def unmount_exact(
     if mount["target"] != str(Path(target)):
         raise ValueError("refusing to unmount a different target")
     parent_fd, target_fd, _target_identity = _open_workspace_target(
-        Path(target), record["workspace"], verify_target_identity=False
+        Path(target), record["workspace"], verify_target_identity=False,
+        mounted_owner_uid=mounted_owner_uid,
     )
     try:
         # Re-read mountinfo after pinning the directory. The mount ID and loop
