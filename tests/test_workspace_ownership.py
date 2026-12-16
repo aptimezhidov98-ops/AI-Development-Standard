@@ -61,6 +61,15 @@ class WorkspaceOwnershipTests(unittest.TestCase):
             },
         }
 
+    def test_finalizer_prefix_does_not_hide_another_runs_journal(self):
+        other = self.journal("finalizer-run-1")
+        helper.write_journal(self.state_dir, "finalizer-run-1", other)
+        with helper.workspace_ownership_lock(self.state_dir) as directory:
+            with self.assertRaisesRegex(ValueError, "already reserved"):
+                helper.assert_workspace_unowned(
+                    directory, "run-1", other["identity"]["workspace"]["path"], "/other.img"
+                )
+
     def test_initial_journal_reserves_workspace_and_backing_image_paths(self):
         first = self.journal("owner-one")
         helper.write_journal(self.state_dir, "owner-one", first)

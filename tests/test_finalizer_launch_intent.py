@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from scripts import finalizer_launch_intent as intent
-from scripts import finalizer_process_scope
+from scripts import ext4_workspace_helper as helper
+from scripts import finalizer_process_scope, recovery_freeze_snapshot as snapshot
 
 
 class FinalizerLaunchIntentTests(unittest.TestCase):
@@ -52,12 +53,12 @@ class FinalizerLaunchIntentTests(unittest.TestCase):
         self.assertEqual(read, created)
         self.assertEqual(read["state"], "launch_intent")
         self.assertEqual(read["scope_unit"], finalizer_process_scope.finalizer_scope_unit("run-1", "a" * 64))
-        self.assertNotIn("a" * 64, (self.state / "finalizer-run-1.json").read_text())
-        self.assertEqual((self.state / "finalizer-run-1.json").stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("a" * 64, (self.state / "finalizer-run-1.intent").read_text())
+        self.assertEqual((self.state / "finalizer-run-1.intent").stat().st_mode & 0o777, 0o600)
 
     def test_intent_is_one_way_and_existing_record_survives_duplicate_create(self):
         self._create()
-        path = self.state / "finalizer-run-1.json"
+        path = self.state / "finalizer-run-1.intent"
         original = path.read_bytes()
         with self.assertRaises(FileExistsError):
             self._create()
@@ -69,6 +70,53 @@ class FinalizerLaunchIntentTests(unittest.TestCase):
             )["launcher"]["start_time_ticks"],
             12345,
         )
+
+    def test_real_intent_does_not_enter_either_journal_inventory(self):
+        self._create()
+        with helper.workspace_ownership_lock(self.state) as directory:
+            helper.assert_workspace_unowned(directory, "run-1", "/work/run-1", "/images/run-1")
+            snapshot._assert_snapshot_unreserved(directory, "run-1", self.root / "snapshot")
+
+    def test_legacy_record_stays_readable_but_prevents_duplicate_launch(self):
+        created = self._create()
+        current = self.state / "finalizer-run-1.intent"
+        legacy = self.state / "finalizer-run-1.json"
+        current.rename(legacy)
+        original = legacy.read_bytes()
+        with self.assertRaises(FileExistsError):
+            self._create()
+        self.assertFalse(current.exists())
+        self.assertEqual(legacy.read_bytes(), original)
+        self.assertEqual(intent.read_finalizer_launch_intent(
+            self.state, "run-1", "a" * 64, owner_uid=self.uid,
+        ), created)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            intent.read_finalizer_launch_intent(
+                self.state, "run-1", "b" * 64, owner_uid=self.uid,
+            )
+
+    def test_coexisting_names_are_ambiguous_even_with_identical_bytes(self):
+        self._create()
+        current = self.state / "finalizer-run-1.intent"
+        legacy = self.state / "finalizer-run-1.json"
+        legacy.write_bytes(current.read_bytes())
+        legacy.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            intent.read_finalizer_launch_intent(
+                self.state, "run-1", "a" * 64, owner_uid=self.uid,
+            )
+        with self.assertRaises(FileExistsError):
+            self._create()
+
+    def test_dangling_legacy_symlink_cannot_look_like_missing_intent(self):
+        legacy = self.state / "finalizer-run-1.json"
+        legacy.symlink_to(self.root / "absent")
+        with self.assertRaises(FileExistsError):
+            self._create()
+        with self.assertRaises(ValueError):
+            intent.read_finalizer_launch_intent(
+                self.state, "run-1", "a" * 64, owner_uid=self.uid,
+            )
 
     def test_read_rejects_wrong_run_token(self):
         self._create()
