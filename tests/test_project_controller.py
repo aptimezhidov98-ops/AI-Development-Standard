@@ -234,3 +234,53 @@ class ComparisonTests(unittest.TestCase):
                      [a, dict(b, seconds=float("nan"))], [a, dict(b, passed=1)]):
             with self.assertRaises(ValueError):
                 pc.compare(rows)
+
+
+class LivePullRequestTests(unittest.TestCase):
+    def setUp(self):
+        self.pr = {
+            "number": 33, "state": "open", "draft": True, "changed_files": 1,
+            "head": {"sha": HEAD, "ref": "feature"},
+            "base": {"sha": "b" * 40, "ref": "main"},
+        }
+        self.files = [{"filename": "notes.md", "previous_filename": "scripts/workspace_helper.py"}]
+        self.run = run(repository={"full_name": pc.REPO},
+                       pull_requests=[{"number": 33, "head": {"sha": HEAD}}])
+
+    def read(self, *runs, current=None):
+        from unittest.mock import Mock
+        page = {"workflow_runs": list(runs), "total_count": len(runs)}
+        return Mock(side_effect=[self.pr, self.files, page, current or self.pr])
+
+    def test_pr_command_reports_latest_attempt_without_codex(self):
+        retry = dict(self.run, run_attempt=2, conclusion="failure")
+        read = self.read(self.run, retry, dict(self.run, id=3, pull_requests=[]))
+        output = io.StringIO()
+        with (patch.object(sys, "argv", ["project_controller.py", "pr", "33"]),
+              patch.object(pc, "read_public", read), patch.object(pc.subprocess, "run") as process,
+              redirect_stdout(output)):
+            self.assertEqual(pc.main(), 0)
+        process.assert_not_called()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["next"], "inspect:ci")
+        self.assertEqual(result["run_id"], 1)
+        self.assertEqual(result["attempt"], 2)
+        self.assertTrue(result["requires_gate_e_on_main"])
+        self.assertEqual(read.call_args_list[0].args[0], "pulls/33")
+        self.assertIn(HEAD, read.call_args_list[2].args[0])
+
+    def test_unrelated_run_cannot_confirm_ci(self):
+        other = dict(self.run, pull_requests=[{"number": 34, "head": {"sha": HEAD}}])
+        result = pc.live_pr(33, self.read(other, dict(self.run, id=2, head_sha="c" * 40)))
+        self.assertIsNone(result["run_id"])
+        self.assertEqual(result["next"], "wait:ci")
+
+    def test_moving_head_base_or_incomplete_files_stop_the_report(self):
+        for field in ("head", "base"):
+            current = copy.deepcopy(self.pr)
+            current[field]["sha"] = "c" * 40
+            with self.assertRaises(ValueError):
+                pc.live_pr(33, self.read(self.run, current=current))
+        self.pr["changed_files"] = 2
+        with self.assertRaises(ValueError):
+            pc.live_pr(33, self.read(self.run))

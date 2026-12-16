@@ -75,7 +75,7 @@ def classify(paths, minimum):
     return LEVELS[max(inferred, LEVELS.index(minimum))], lifecycle, android
 
 
-def run_state(item, path, event):
+def latest_run(item, path, event):
     matches = {}
     for run in item["runs"]:
         require(isinstance(run, dict) and isinstance(run.get("repository"), dict), "run")
@@ -86,9 +86,13 @@ def run_state(item, path, event):
         key = (run.get("id"), run.get("run_attempt", 1))
         require(all(natural(n) and n > 0 for n in key) and key not in matches, "run identity")
         matches[key] = run
-    if not matches:
+    return matches[max(matches)] if matches else None
+
+
+def run_state(item, path, event):
+    latest = latest_run(item, path, event)
+    if latest is None:
         return "missing"
-    latest = matches[max(matches)]
     if latest.get("status") != "completed":
         return "pending"
     return "success" if latest.get("conclusion") == "success" else "failed"
@@ -212,24 +216,75 @@ def read_public(path):
         return json.load(response, object_pairs_hook=unique)
 
 
+def changed_paths(entries):
+    files = []
+    for entry in entries:
+        require(isinstance(entry, dict) and "filename" in entry, "changed file")
+        files.append(entry["filename"])
+        if "previous_filename" in entry:
+            files.append(entry["previous_filename"])
+    return files
+
+
+def workflow_runs(read, head, *, pull_request=False):
+    event = "&event=pull_request" if pull_request else ""
+    data = read(f"actions/runs?head_sha={head}{event}&per_page=100")
+    require(isinstance(data, dict) and isinstance(data.get("workflow_runs"), list)
+            and data.get("total_count") == len(data["workflow_runs"]), "workflow page")
+    return data["workflow_runs"]
+
+
+def pr_snapshot(pr, number):
+    require(isinstance(pr, dict) and pr.get("number") == number and pr.get("state") == "open"
+            and type(pr.get("draft")) is bool and natural(pr.get("changed_files")), "open PR")
+    for side in ("base", "head"):
+        ref = pr.get(side)
+        require(isinstance(ref, dict) and sha(ref.get("sha"))
+                and isinstance(ref.get("ref"), str), "PR ref")
+    return (pr["head"]["sha"], pr["head"]["ref"], pr["base"]["sha"], pr["base"]["ref"],
+            pr["draft"], pr["changed_files"])
+
+
+def live_pr(number, read):
+    require(natural(number) and number > 0, "PR number")
+    path = f"pulls/{number}"
+    pr = read(path)
+    snapshot = pr_snapshot(pr, number)
+    head = pr["head"]["sha"]
+    entries = read(path + "/files?per_page=100")
+    require(isinstance(entries, list) and len(entries) == pr["changed_files"], "complete PR files")
+    runs = []
+    for run in workflow_runs(read, head, pull_request=True):
+        require(isinstance(run, dict) and isinstance(run.get("pull_requests"), list), "PR links")
+        for link in run["pull_requests"]:
+            require(isinstance(link, dict) and isinstance(link.get("head"), dict), "PR link")
+            if link.get("number") == number and link["head"].get("sha") == head:
+                runs.append(run)
+                break
+    require(pr_snapshot(read(path), number) == snapshot, "stable PR")
+    item = dict(repository=REPO, head=head, files=changed_paths(entries), event="pull_request",
+                runs=runs, checks=[])
+    latest = latest_run(item, CI, "pull_request")
+    result = plan(item, {"budget": 0, "models": []})
+    return {"pr": number, "branch": pr["head"]["ref"], "head": head, "base": pr["base"]["ref"],
+            "draft": pr["draft"], "changed_files": len(entries),
+            "run_id": latest["id"] if latest else None,
+            "attempt": latest.get("run_attempt", 1) if latest else None,
+            "checks": result["checks"], "next": result["next"],
+            "requires_gate_e_on_main": result["requires_gate_e_on_main"]}
+
+
 def live_main(read=read_public, policy=None):
     commit = read("commits/main")
     require(isinstance(commit, dict) and sha(commit.get("sha"))
             and isinstance(commit.get("files"), list), "main commit")
     head = commit["sha"]
-    files = []
-    for entry in commit["files"]:
-        require(isinstance(entry, dict) and "filename" in entry, "changed file")
-        files.append(entry["filename"])
-        if "previous_filename" in entry:
-            files.append(entry["previous_filename"])
-    data = read("actions/runs?head_sha=" + head + "&per_page=100")
-    require(isinstance(data, dict) and isinstance(data.get("workflow_runs"), list)
-            and data.get("total_count") == len(data["workflow_runs"]), "workflow page")
+    files = changed_paths(commit["files"])
+    runs = workflow_runs(read, head)
     current = read("commits/main")
     require(isinstance(current, dict) and current.get("sha") == head, "stable HEAD")
     item = dict(repository=REPO, head=head, files=files, event="push",
-                runs=data["workflow_runs"], checks=[])
+                runs=runs, checks=[])
     if policy is None:
         policy = {"budget": 0, "models": []}
     return plan(item, policy)
@@ -237,12 +292,16 @@ def live_main(read=read_public, policy=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("plan", "compare", "main", "run"))
-    parser.add_argument("input", nargs="?", type=Path)
+    parser.add_argument("command", choices=("plan", "compare", "main", "run", "pr"))
+    parser.add_argument("input", nargs="?", help="PR number or JSON file")
     args = parser.parse_args()
     try:
         require(args.command == "main" or args.input is not None, "input file")
-        data = (json.loads(args.input.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
+        if args.command == "pr":
+            require(re.fullmatch(r"[1-9][0-9]*", args.input), "PR number")
+            print(json.dumps(live_pr(int(args.input), read_public)))
+            return 0
+        data = (json.loads(Path(args.input).read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
                 if args.input else None)
         if args.command == "main":
             result = live_main(policy=data)
