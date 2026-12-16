@@ -129,6 +129,7 @@ def unmount_and_detach_recovery_workspace(
     state_dir: Path,
     run_id: str,
     *,
+    mounted_owner_uid: int | None = None,
     systemd_runner=subprocess.run,
     cgroup_root: Path = Path("/sys/fs/cgroup"),
     image_verifier: Callable = helper.verify_image_identity,
@@ -182,6 +183,8 @@ def unmount_and_detach_recovery_workspace(
             if generation.get("generation") != len(history):
                 raise ValueError("latest mount generation is inconsistent with append-only history")
             normal_finalization = len(history) == 1
+            if mounted_owner_uid is not None and not normal_finalization:
+                raise ValueError("launcher ownership requires normal finalization")
             if normal_finalization:
                 if generation.get("generation") != 1:
                     raise ValueError("normal finalization requires the immutable initial mount generation")
@@ -274,7 +277,11 @@ def unmount_and_detach_recovery_workspace(
                     intent = session.read()
                     if intent.get("state") != "unmount_intent":
                         raise RuntimeError("unmount intent was not durably verified")
-                    unmount_operation(session, Path(workspace["path"]))
+                    if mounted_owner_uid is None:
+                        unmount_operation(session, Path(workspace["path"]))
+                    else:
+                        unmount_operation(session, Path(workspace["path"]),
+                                          mounted_owner_uid=mounted_owner_uid)
                     after_unmount = session.read()
                     if (
                         after_unmount.get("state") != "unmounted"

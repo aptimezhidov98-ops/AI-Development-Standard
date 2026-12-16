@@ -426,6 +426,20 @@ class RecoveryUnmountDetachTests(unittest.TestCase):
             1 if state in {"snapshot_verified", "unmount_intent"} else None
         )
 
+    def test_normal_unmount_forwards_exact_owner(self):
+        self._use_normal_initial_generation()
+        dependencies, _ = self.dependencies()
+
+        def unmount(session, target, *, mounted_owner_uid):
+            self.assertEqual(mounted_owner_uid, 1001)
+            return self.unmount(session, target)
+
+        dependencies["unmount_operation"] = unmount
+        actor.unmount_and_detach_recovery_workspace(
+            self.state_dir, self.run_id, mounted_owner_uid=1001, **dependencies
+        )
+        self.assertIn("exact-unmount", self.events)
+
     def test_normal_snapshot_unmounts_and_detaches_exact_initial_generation(self):
         self._use_normal_initial_generation()
         dependencies, attachment = self.dependencies()

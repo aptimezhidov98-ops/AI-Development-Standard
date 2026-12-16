@@ -21,6 +21,58 @@ from scripts import (
     workspace_snapshot,
 )
 
+_DIAGNOSTIC_STAGES = frozenset({
+    "acquire_lifecycle_lock",
+    "acquire_ownership_lock",
+    "cleanup_thaw",
+    "close_descriptors",
+    "close_loop_attachment",
+    "create_snapshot",
+    "duplicate_state_directory",
+    "freeze_filesystem",
+    "inspect_candidate_quiescence",
+    "inspect_snapshot_destination",
+    "inventory_source",
+    "open_loop_device",
+    "open_mounted_root",
+    "open_workspace_target",
+    "persist_freeze_intent",
+    "persist_frozen_state",
+    "persist_snapshot_copy_intent",
+    "persist_snapshot_verified",
+    "publish_source_manifest",
+    "read_journal",
+    "read_source_manifest",
+    "sync_filesystem",
+    "thaw_filesystem",
+    "validate_journal",
+    "validate_run_id",
+    "verify_final_live_mount",
+    "verify_frozen_source",
+    "verify_image_identity",
+    "verify_initial_live_mount",
+    "verify_lease_identity",
+    "verify_loop_attachment",
+    "verify_mount_before_freeze",
+    "verify_parent_identity",
+    "verify_snapshot",
+    "verify_snapshot_directory",
+    "verify_snapshot_reservation",
+    "verify_snapshot_verified_journal",
+    "verify_source_manifest",
+    "verify_watchdog_quiescence",
+    "verify_workspace_ownership",
+})
+
+
+def _observe_stage(observer: Callable | None, stage: str) -> None:
+    """Report only fixed, non-sensitive actor stages to a trusted observer."""
+    if stage not in _DIAGNOSTIC_STAGES:
+        raise ValueError("snapshot diagnostic stage is not allowlisted")
+    if observer is not None:
+        observer(stage)
+
+
 # Linux fs.h: _IOWR('X', 119/120, int).
 _FIFREEZE = 0xC0045877
 _FITHAW = 0xC0045878
@@ -256,17 +308,24 @@ def freeze_and_snapshot_recovery_workspace(
     syncfs_fn: Callable = _syncfs,
     ioctl_fn: Callable = _ioctl,
     open_fn: Callable = os.open,
+    mounted_owner_uid: int | None = None,
+    stage_observer: Callable[[str], None] | None = None,
 ) -> dict:
     """Freeze the exact normal or recovery mount and persist a verified snapshot."""
+    _observe_stage(stage_observer, "validate_run_id")
     if not isinstance(run_id, str) or not helper._RUN_ID.fullmatch(run_id):
         raise ValueError("a valid run identifier is required")
     if systemd_runner is None:
         import subprocess
         systemd_runner = subprocess.run
 
+    _observe_stage(stage_observer, "acquire_ownership_lock")
     with helper.workspace_ownership_lock(state_dir) as ownership_dir_fd:
+        _observe_stage(stage_observer, "acquire_lifecycle_lock")
         with helper.lifecycle_session(state_dir, run_id) as session:
+            _observe_stage(stage_observer, "read_journal")
             journal = session.read()
+            _observe_stage(stage_observer, "validate_journal")
             if journal.get("schema_version") != 8 or journal.get("run_id") != run_id:
                 raise ValueError("recovery freeze/snapshot requires the exact schema-v8 journal")
             state = journal.get("state")
@@ -278,6 +337,8 @@ def freeze_and_snapshot_recovery_workspace(
                 "recovery_frozen", "recovery_snapshot_copying",
             }
             normal = state in normal_states
+            if mounted_owner_uid is not None and not normal:
+                raise ValueError("launcher ownership requires normal finalization")
             if not normal and state not in recovery_states:
                 raise ValueError("journal is not at a retryable normal/recovery freeze/snapshot boundary")
             prefix = "" if normal else "recovery_"
@@ -311,11 +372,14 @@ def freeze_and_snapshot_recovery_workspace(
             if destination.parent != Path(workspace["path"]).parent:
                 raise ValueError("recovery snapshot must be an external sibling of the workspace")
 
+            _observe_stage(stage_observer, "verify_workspace_ownership")
             helper.assert_workspace_unowned(
                 ownership_dir_fd, run_id, workspace["path"], image["path"],
                 workspace, image,
             )
+            _observe_stage(stage_observer, "verify_snapshot_reservation")
             _assert_snapshot_unreserved(ownership_dir_fd, run_id, destination)
+            _observe_stage(stage_observer, "verify_lease_identity")
             expected_lease = systemd_lease.systemd_lease_identity(run_id, journal["run_token"])
             if lease != expected_lease:
                 raise ValueError("watchdog lease pair differs from the exact run identity")
@@ -324,22 +388,30 @@ def freeze_and_snapshot_recovery_workspace(
             # verify its parent, then prove the mounted root by mount ID/device.
             parent_fd = target_fd = mount_fd = state_fd = loop_attachment = None
             frozen = False
+            verified_snapshot = False
             try:
+                _observe_stage(stage_observer, "open_workspace_target")
                 parent_fd, target_fd, _ = helper._open_workspace_target(
-                    Path(workspace["path"]), workspace, verify_target_identity=False
+                    Path(workspace["path"]), workspace, verify_target_identity=False,
+                    mounted_owner_uid=mounted_owner_uid,
                 )
+                _observe_stage(stage_observer, "verify_parent_identity")
                 workspace_verifier_result = os.fstat(parent_fd)
                 if (workspace_verifier_result.st_dev, workspace_verifier_result.st_ino) != (
                     workspace["parent_device"], workspace["parent_inode"]
                 ):
                     raise ValueError("workspace parent identity changed")
+                _observe_stage(stage_observer, "verify_image_identity")
                 image_verifier(Path(image["path"]), image)
+                _observe_stage(stage_observer, "open_loop_device")
                 loop_attachment = loop_opener(journal)
+                _observe_stage(stage_observer, "verify_loop_attachment")
                 live_loop = loop_verifier(loop_attachment, {
                     "device": image["device"], "inode": image["inode"], "size": image["size"],
                 })
                 if live_loop != loop:
                     raise ValueError("live loop attachment differs from immutable journal identity")
+                _observe_stage(stage_observer, "verify_watchdog_quiescence")
                 lease_observation = lease_verifier(
                     lease, run_id, journal["run_token"], runner=systemd_runner
                 )
@@ -347,6 +419,7 @@ def freeze_and_snapshot_recovery_workspace(
                     raise ValueError("watchdog lease is not proven quiescent")
                 candidate_observation = None
                 if candidate is not None:
+                    _observe_stage(stage_observer, "inspect_candidate_quiescence")
                     candidate_observation = candidate_inspector(
                         candidate, run_id, journal["run_token"],
                         cgroup_root=cgroup_root, runner=systemd_runner,
@@ -359,13 +432,16 @@ def freeze_and_snapshot_recovery_workspace(
                     ):
                         raise ValueError("candidate process scope is not proven quiescent and empty")
 
+                _observe_stage(stage_observer, "open_mounted_root")
                 mount_fd = open_fn(
                     workspace["path"], _MOUNT_ROOT_FLAGS
                 )
+                _observe_stage(stage_observer, "verify_initial_live_mount")
                 mount_observation = _verify_live_mount(
                     mount_fd, Path(workspace["path"]), loop, generation, mount_observer
                 )
                 # Reuse the directory inode protected by the global ownership lock.
+                _observe_stage(stage_observer, "duplicate_state_directory")
                 state_fd = os.dup(ownership_dir_fd)
 
                 # A retry may have died after the kernel freeze but before the
@@ -373,9 +449,12 @@ def freeze_and_snapshot_recovery_workspace(
                 # mount first, then safely thaw before establishing a fresh
                 # write barrier. EINVAL means already thawed; other errors block.
                 if state in {freeze_intent_state, frozen_state, copying_state}:
+                    _observe_stage(stage_observer, "cleanup_thaw")
                     _thaw_if_frozen(mount_fd, ioctl_fn)
+                _observe_stage(stage_observer, "sync_filesystem")
                 if state == mounted_state:
                     syncfs_fn(mount_fd)
+                    _observe_stage(stage_observer, "persist_freeze_intent")
                     session.transition(mounted_state, freeze_intent_state)
                     journal = session.read()
                     if journal["state"] != freeze_intent_state:
@@ -384,16 +463,20 @@ def freeze_and_snapshot_recovery_workspace(
                     syncfs_fn(mount_fd)
 
                 # Revalidate the exact mount immediately before the write barrier.
+                _observe_stage(stage_observer, "verify_mount_before_freeze")
                 _verify_live_mount(mount_fd, Path(workspace["path"]), loop, generation, mount_observer)
+                _observe_stage(stage_observer, "freeze_filesystem")
                 ioctl_fn(mount_fd, _FIFREEZE)
                 frozen = True
                 if state in {mounted_state, freeze_intent_state}:
+                    _observe_stage(stage_observer, "persist_frozen_state")
                     session.transition(freeze_intent_state, frozen_state)
                     journal = session.read()
                     if journal["state"] != frozen_state:
                         raise RuntimeError("frozen state was not durably verified")
 
                 manifest_name = _manifest_name(run_id)
+                _observe_stage(stage_observer, "read_source_manifest")
                 entries = _read_manifest(
                     state_fd, manifest_name, run_id, journal["run_token"], destination
                 )
@@ -402,6 +485,7 @@ def freeze_and_snapshot_recovery_workspace(
                     raise ValueError("source manifest exists before the durable frozen boundary")
                 if state == copying_state and not manifest_preexisting:
                     raise ValueError("retryable snapshot-copy state has no durable source manifest")
+                _observe_stage(stage_observer, "inventory_source")
                 current_entries = inventory(Path(workspace["path"]))
                 if entries is None:
                     # A destination without a previously published manifest is
@@ -413,6 +497,7 @@ def freeze_and_snapshot_recovery_workspace(
                     else:
                         raise ValueError("snapshot destination exists without a durable source manifest")
                     entries = current_entries
+                    _observe_stage(stage_observer, "publish_source_manifest")
                     _publish_manifest(
                         state_fd, manifest_name, run_id, journal["run_token"],
                         destination, entries,
@@ -420,10 +505,12 @@ def freeze_and_snapshot_recovery_workspace(
                     entries = _read_manifest(
                         state_fd, manifest_name, run_id, journal["run_token"], destination
                     )
+                _observe_stage(stage_observer, "verify_source_manifest")
                 if entries != current_entries:
                     raise ValueError("frozen workspace differs from its durable source manifest")
 
                 if journal["state"] == frozen_state:
+                    _observe_stage(stage_observer, "persist_snapshot_copy_intent")
                     session.transition(frozen_state, copying_state)
                     journal = session.read()
                     if journal["state"] != copying_state:
@@ -432,29 +519,38 @@ def freeze_and_snapshot_recovery_workspace(
                 # Existing destinations are never overwritten or removed. A
                 # complete interrupted copy may be accepted only if it matches
                 # the durable source manifest exactly.
+                _observe_stage(stage_observer, "inspect_snapshot_destination")
                 try:
                     os.stat(destination.name, dir_fd=parent_fd, follow_symlinks=False)
                 except FileNotFoundError:
+                    _observe_stage(stage_observer, "create_snapshot")
                     snapshot_creator(Path(workspace["path"]), destination)
                 else:
                     if state != copying_state or not manifest_preexisting:
                         raise ValueError("snapshot destination exists outside a retryable copy boundary")
                     snapshot_verifier(entries, destination)
+                _observe_stage(stage_observer, "verify_snapshot")
                 snapshot_verifier(entries, destination)
+                _observe_stage(stage_observer, "verify_snapshot_directory")
                 snapshot_identity = _verify_snapshot_directory(parent_fd, destination)
                 # Recheck source while still frozen; no writer can change it.
+                _observe_stage(stage_observer, "verify_frozen_source")
                 if inventory(Path(workspace["path"])) != entries:
                     raise ValueError("frozen workspace changed during recovery snapshot")
+                _observe_stage(stage_observer, "verify_final_live_mount")
                 _verify_live_mount(mount_fd, Path(workspace["path"]), loop, generation, mount_observer)
 
                 # Release the write barrier before declaring snapshot success.
+                _observe_stage(stage_observer, "thaw_filesystem")
                 _thaw_if_frozen(mount_fd, ioctl_fn)
                 frozen = False
+                _observe_stage(stage_observer, "persist_snapshot_verified")
                 completed = session.transition(
                     copying_state,
                     verified_state,
                     {"snapshot": snapshot_identity},
                 )
+                _observe_stage(stage_observer, "verify_snapshot_verified_journal")
                 verified = session.read()
                 if (
                     verified["state"] != verified_state
@@ -463,6 +559,7 @@ def freeze_and_snapshot_recovery_workspace(
                     or verified["identity"]["current_mount"] != len(history)
                 ):
                     raise RuntimeError("verified snapshot was not durably recorded")
+                verified_snapshot = True
                 return {
                     "run_id": run_id,
                     "state": verified["state"],
@@ -480,10 +577,15 @@ def freeze_and_snapshot_recovery_workspace(
                         _thaw_if_frozen(mount_fd, ioctl_fn)
                     except BaseException as error:
                         thaw_error = error
+                # Do not replace a failed operation with successful cleanup diagnostics.
+                if verified_snapshot:
+                    _observe_stage(stage_observer, "close_descriptors")
                 for descriptor in (state_fd, mount_fd, target_fd, parent_fd):
                     if descriptor is not None:
                         os.close(descriptor)
                 if loop_attachment is not None:
+                    if verified_snapshot:
+                        _observe_stage(stage_observer, "close_loop_attachment")
                     loop_attachment.close()
                 if thaw_error is not None:
                     raise RuntimeError("failed to release the recovery filesystem freeze") from thaw_error

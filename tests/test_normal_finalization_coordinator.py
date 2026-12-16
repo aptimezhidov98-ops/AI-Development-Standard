@@ -101,6 +101,28 @@ class NormalFinalizationCoordinatorTests(unittest.TestCase):
         self.journal["revision"] += 2
         return {"state": "lease_stopped", "revision": self.journal["revision"]}
 
+    def test_verified_owner_reaches_both_default_mount_consumers(self):
+        def step(name, state):
+            def run(directory, run_id, *, mounted_owner_uid, **kwargs):
+                self.assertEqual(mounted_owner_uid, 1001)
+                if name == "snapshot":
+                    kwargs["stage_observer"]("open_workspace_target")
+                return self._actor(name, state)(directory, run_id)
+            return run
+
+        stages = []
+        with mock.patch.object(
+            coordinator.recovery_freeze_snapshot, "freeze_and_snapshot_recovery_workspace",
+            side_effect=step("snapshot", "snapshot_verified"),
+        ) as snapshot, mock.patch.object(
+            coordinator.recovery_unmount_detach, "unmount_and_detach_recovery_workspace",
+            side_effect=step("unmount", "loop_detached"),
+        ) as unmount:
+            self._run(snapshot_actor=None, unmount_actor=None, stage_observer=stages.append)
+        snapshot.assert_called_once()
+        unmount.assert_called_once()
+        self.assertIn("snapshot_open_workspace_target", stages)
+
     def test_normal_path_stops_lease_then_runs_existing_actors_in_order(self):
         result = self._run()
         self.assertEqual(result["state"], "complete")
