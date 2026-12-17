@@ -32,7 +32,21 @@ python scripts/project_controller.py pr 33 --wait 600 --head 9f7f97dd80572e505da
 
 ## Извлечь ошибки из журнала CI
 
-Получите текст упавших заданий через GitHub CLI. Подставьте `run_id` и `attempt` из отчёта `pr`. В оболочке Bash выполните:
+Для скачивания журнала установите GitHub CLI и проверьте вход командой `gh auth status`. При необходимости выполните `gh auth login` для github.com. Для чтения публичных статусов командами `main` и `pr` достаточно Python.
+
+**После `pr`** возьмите `head`, `run_id` и `attempt` из отчёта. Если ID запуска равен `null`, сначала проверьте привязку запуска к PR и SHA.
+
+**После `main` с результатом `inspect:gate_e`** скопируйте полный SHA из поля `head`. В Bash найдите ручные запуски Gate E на этом коммите.
+
+```sh
+head='ВСТАВЬТЕ_ПОЛНЫЙ_SHA'
+gh api --paginate "repos/aptimezhidov98-ops/AI-Development-Standard/actions/runs?head_sha=$head&per_page=100" \
+  --jq '.workflow_runs[] | select(.path == ".github/workflows/gate-e-privileged-acceptance.yml" and .event == "workflow_dispatch" and .head_branch == "main") | [.id, .run_attempt, .status, .conclusion] | @tsv'
+```
+
+Столбцы показывают ID запуска, номер попытки, статус и результат. Контроллер выбирает наибольший ID и последнюю попытку этого запуска. При пустом выводе или смене результата повторите проверку `main`.
+
+**Для обоих случаев** задайте переменные Bash `run_id` и `attempt` по выбранному запуску. Например, для [исторического сбоя Gate E](https://github.com/aptimezhidov98-ops/AI-Development-Standard/actions/runs/49890860786) это `run_id=49890860786` и `attempt=1`. Скачайте журнал и передайте его контроллеру.
 
 ```sh
 gh run view "$run_id" --repo aptimezhidov98-ops/AI-Development-Standard --attempt "$attempt" --log-failed > ci.log &&
@@ -47,7 +61,7 @@ gh run view "$run_id" --repo aptimezhidov98-ops/AI-Development-Standard --attemp
 python scripts/project_controller.py logs ci.log --cache .local-ci-cache --head "$head" --run-id "$run_id" --attempt "$attempt"
 ```
 
-Возьмите все три значения из отчёта `pr`. При совпадении полного SHA, запуска, попытки и SHA-256 содержимого журнала команда вернёт сохранённую сводку с `cache_hit: true`. Новая попытка, изменённый журнал или некорректный формат записи приводят к повторному разбору. Контроллер проверяет структуру кеша. Содержимое корректно оформленной записи берётся из локального каталога как есть. Для проверки совпадения контроллер читает журнал и вычисляет хеш. Кеш хранит только сводку в выбранном локальном каталоге. Каталог можно удалить, чтобы сбросить кеш. Используйте собственный каталог вне публикуемых файлов проекта, так как сводки могут содержать чувствительные данные.
+Используйте `head`, `run_id` и `attempt` для той же попытки, из которой получен журнал. При совпадении полного SHA, запуска, попытки и SHA-256 содержимого журнала команда вернёт сохранённую сводку с `cache_hit: true`. Новая попытка, изменённый журнал или некорректный формат записи приводят к повторному разбору. Контроллер проверяет структуру кеша. Содержимое корректно оформленной записи берётся из локального каталога как есть. Для проверки совпадения контроллер читает журнал и вычисляет хеш. Кеш хранит только сводку в выбранном локальном каталоге. Каталог можно удалить, чтобы сбросить кеш. Используйте собственный каталог вне публикуемых файлов проекта, так как сводки могут содержать чувствительные данные.
 
 ## Разобрать сохранённый пример без сети
 
@@ -138,5 +152,7 @@ python scripts/project_controller.py compare trials.json
 | Запросы к GitHub, полнота ответа или повторная сверка main | [project_controller_github.py](../scripts/project_controller_github.py) |
 | Выбор запуска, трактовка статусов CI, Gate E и Android | [project_controller_checks.py](../scripts/project_controller_checks.py) |
 | Общая проверка входных полей и JSON | [project_controller_validation.py](../scripts/project_controller_validation.py) |
+
+Запустите [тесты контроллера](../tests/test_project_controller.py) из корня репозитория командой `python -m unittest discover -s tests -p test_project_controller.py`. Тесты подставляют ответы GitHub и Codex локально.
 
 Для команд `main` и `pr` CLI получает метаданные через модуль GitHub, затем передаёт их в планировщик. Правила оценки проверок работают с переданными данными и могут тестироваться без сети.
