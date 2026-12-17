@@ -215,6 +215,16 @@ class CodexRunTests(unittest.TestCase):
                 process.assert_called_once()
 
 
+class GitHubResponseTests(unittest.TestCase):
+    def test_paginated_response_does_not_reach_json_decoding(self):
+        with patch("scripts.project_controller_github.urlopen") as urlopen:
+            response = urlopen.return_value.__enter__.return_value
+            response.headers = {"Link": '<https://api.github.com/next>; rel="next"'}
+            with self.assertRaisesRegex(ValueError, "complete GitHub page"):
+                pc.read_public("commits/main")
+            response.read.assert_not_called()
+
+
 class LiveMainTests(unittest.TestCase):
     def setUp(self):
         self.commit = {"sha": HEAD, "files": [

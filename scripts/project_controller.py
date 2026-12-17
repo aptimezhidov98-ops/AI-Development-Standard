@@ -14,13 +14,20 @@ if __package__:
     from .project_controller_checks import (
         CI, GATE, evaluate_checks, latest_run, next_action, run_state,
     )
+    from .project_controller_github import (
+        REPO, linked_runs, pr_snapshot, read_main_item, read_pr_files, read_public,
+    )
+    from .project_controller_validation import natural, require, sha, unique
 else:
     from project_controller_checks import (
         CI, GATE, evaluate_checks, latest_run, next_action, run_state,
     )
+    from project_controller_github import (
+        REPO, linked_runs, pr_snapshot, read_main_item, read_pr_files, read_public,
+    )
+    from project_controller_validation import natural, require, sha, unique
 
 
-REPO = "aptimezhidov98-ops/AI-Development-Standard"
 LEVELS = ("light", "standard", "strict")
 CODEX_EFFORT = {"light": "low", "standard": "medium", "strict": "high"}
 CODEX_POLICY = {"budget": 3, "models": [
@@ -31,19 +38,6 @@ LIFECYCLE = ("ext4_", "workspace_", "recovery_", "finaliz", "normal_finalization
              "watchdog_", "systemd_", "mount_", "loop_", "candidate_", "process_scope",
              "agent_benchmark_generic", "sandbox_backend", "initial_image_")
 METRICS = ("passed", "seconds", "tokens", "interventions", "regressions", "defects")
-
-
-def require(ok, label):
-    if not ok:
-        raise ValueError("Invalid or missing " + label)
-
-
-def sha(value):
-    return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value)
-
-
-def natural(value):
-    return type(value) is int and value >= 0
 
 
 def route(level, policy):
@@ -170,60 +164,6 @@ def compare(rows):
     return result
 
 
-def unique(pairs):
-    require(len(dict(pairs)) == len(pairs), "unique JSON fields")
-    return dict(pairs)
-
-
-def read_public(path):
-    """Fixed public repository only. No credentials or commands."""
-    from urllib.request import urlopen
-    with urlopen("https://api.github.com/repos/" + REPO + "/" + path, timeout=15) as response:
-        require('rel="next"' not in response.headers.get("Link", ""), "complete GitHub page")
-        return json.load(response, object_pairs_hook=unique)
-
-
-def changed_paths(entries):
-    files = []
-    for entry in entries:
-        require(isinstance(entry, dict) and "filename" in entry, "changed file")
-        files.append(entry["filename"])
-        if "previous_filename" in entry:
-            files.append(entry["previous_filename"])
-    return files
-
-
-def workflow_runs(read, head, *, pull_request=False):
-    event = "&event=pull_request" if pull_request else ""
-    data = read(f"actions/runs?head_sha={head}{event}&per_page=100")
-    require(isinstance(data, dict) and isinstance(data.get("workflow_runs"), list)
-            and data.get("total_count") == len(data["workflow_runs"]), "workflow page")
-    return data["workflow_runs"]
-
-
-def pr_snapshot(pr, number):
-    require(isinstance(pr, dict) and pr.get("number") == number and pr.get("state") == "open"
-            and type(pr.get("draft")) is bool and natural(pr.get("changed_files")), "open PR")
-    for side in ("base", "head"):
-        ref = pr.get(side)
-        require(isinstance(ref, dict) and sha(ref.get("sha"))
-                and isinstance(ref.get("ref"), str), "PR ref")
-    return (pr["head"]["sha"], pr["head"]["ref"], pr["base"]["sha"], pr["base"]["ref"],
-            pr["draft"], pr["changed_files"])
-
-
-def linked_runs(read, number, head):
-    runs = []
-    for run in workflow_runs(read, head, pull_request=True):
-        require(isinstance(run, dict) and isinstance(run.get("pull_requests"), list), "PR links")
-        for link in run["pull_requests"]:
-            require(isinstance(link, dict) and isinstance(link.get("head"), dict), "PR link")
-            if link.get("number") == number and link["head"].get("sha") == head:
-                runs.append(run)
-                break
-    return runs
-
-
 def live_pr(number, read, *, wait=None, expected_head=None):
     require(wait is None or (natural(wait) and 0 < wait <= 3600), "wait seconds (1-3600)")
     require(expected_head is None or sha(expected_head), "expected HEAD")
@@ -234,10 +174,8 @@ def live_pr(number, read, *, wait=None, expected_head=None):
     snapshot = pr_snapshot(pr, number)
     head = pr["head"]["sha"]
     require(expected_head is None or head == expected_head, "expected HEAD")
-    entries = read(path + "/files?per_page=100")
-    require(isinstance(entries, list) and len(entries) == pr["changed_files"], "complete PR files")
-    item = dict(repository=REPO, head=head, files=changed_paths(entries), event="pull_request",
-                runs=[], checks=[])
+    files = read_pr_files(read, path, pr["changed_files"])
+    item = dict(repository=REPO, head=head, files=files, event="pull_request", runs=[], checks=[])
     while deadline is None or time.monotonic() < deadline:
         item["runs"] = linked_runs(read, number, head)
         require(pr_snapshot(read(path), number) == snapshot, "stable PR")
@@ -251,7 +189,7 @@ def live_pr(number, read, *, wait=None, expected_head=None):
     result = plan(item, {"budget": 0, "models": []})
     latest = latest_run(item, CI, "pull_request")
     return {"pr": number, "branch": pr["head"]["ref"], "head": head, "base": pr["base"]["ref"],
-            "draft": pr["draft"], "changed_files": len(entries),
+            "draft": pr["draft"], "changed_files": pr["changed_files"],
             "run_id": latest["id"] if latest else None,
             "attempt": latest.get("run_attempt", 1) if latest else None,
             "checks": result["checks"], "next": result["next"],
@@ -259,16 +197,7 @@ def live_pr(number, read, *, wait=None, expected_head=None):
 
 
 def live_main(read=read_public, policy=None):
-    commit = read("commits/main")
-    require(isinstance(commit, dict) and sha(commit.get("sha"))
-            and isinstance(commit.get("files"), list), "main commit")
-    head = commit["sha"]
-    files = changed_paths(commit["files"])
-    runs = workflow_runs(read, head)
-    current = read("commits/main")
-    require(isinstance(current, dict) and current.get("sha") == head, "stable HEAD")
-    item = dict(repository=REPO, head=head, files=files, event="push",
-                runs=runs, checks=[])
+    item = read_main_item(read)
     if policy is None:
         policy = {"budget": 0, "models": []}
     return plan(item, policy)
