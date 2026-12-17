@@ -1,0 +1,59 @@
+{
+  "task": {
+    "repository": "aptimezhidov98-ops/AI-Development-Standard",
+    "head": "f5ccf910be1c795b348eef6d0a42264a26797b81",
+    "event": "push",
+    "files": [
+      "scripts/normal_finalization_coordinator.py",
+      "scripts/workspace_helper.py",
+      "tests/test_normal_finalization_coordinator.py",
+      "tests/test_workspace_helper.py"
+    ],
+    "runs": [
+      {
+        "id": 48964165621,
+        "path": ".github/workflows/validate-docs.yml",
+        "head_sha": "f5ccf910be1c795b348eef6d0a42264a26797b81",
+        "head_branch": "main",
+        "event": "push",
+        "status": "completed",
+        "conclusion": "success",
+        "run_attempt": 1,
+        "repository": {
+          "full_name": "aptimezhidov98-ops/AI-Development-Standard"
+        }
+      },
+      {
+        "id": 48965298399,
+        "path": ".github/workflows/gate-e-privileged-acceptance.yml",
+        "head_sha": "f5ccf910be1c795b348eef6d0a42264a26797b81",
+        "head_branch": "main",
+        "event": "workflow_dispatch",
+        "status": "completed",
+        "conclusion": "failure",
+        "run_attempt": 1,
+        "repository": {
+          "full_name": "aptimezhidov98-ops/AI-Development-Standard"
+        }
+      }
+    ],
+    "checks": []
+  },
+  "policy": {
+    "budget": 3,
+    "models": [
+      {
+        "name": "example-small",
+        "level": "light",
+        "cost": 1,
+        "available": true
+      },
+      {
+        "name": "example-large",
+        "level": "strict",
+        "cost": 3,
+        "available": true
+      }
+    ]
+  }
+}
